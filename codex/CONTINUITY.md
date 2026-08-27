@@ -2,6 +2,11 @@
 
 ## 会话日志
 
+### 2026-08-27 — 从远程仓库移除 Excel 工作簿
+
+- 已将受控 `.xlsm` 工作簿从 Git 索引移除，使其不再随后续提交推送至远程仓库；本地工作簿文件保留不变。
+- `.gitignore` 现明确忽略 `.xls`、`.xlsx`、`.xlsm` 与 `.xlsb` 文件，避免将本地交付工件重新纳入版本控制。
+
 ### 2026-08-27 — 初始化 GitHub 远程仓库
 
 - 已在项目根目录初始化 Git 仓库，默认分支为 `main`，并配置远程仓库 `origin` 指向 `https://github.com/godiegege/report_generator-plug.git`。

@@ -4,3 +4,9 @@
 # Windows Explorer metadata
 Thumbs.db
 Desktop.ini
+
+# Excel workbooks are local delivery artifacts and must not be pushed.
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb

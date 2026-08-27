@@ -1,0 +1,17743 @@
+Attribute VB_Name = "modEmissionReportCore"
+Option Explicit
+Option Private Module
+
+' V99: two- and three-character report identifiers are treated as intentionally
+' excluded from generation (for example, D2, 74 and D33).
+' V98: PDF validation removed. PDF export only requires that Excel creates a
+' non-empty output file; page-object, page-count and content checks are not run.
+' V96 package: safe continuous external-link replacement on top of V95.
+' - synchronizes stale A->B mappings before a second source selection;
+' - replacement success requires both zero old-source residuals and confirmed new-source presence;
+' - after successful validation the mapping baseline is rebased automatically (A->B becomes current B).
+' V97：设备校准有效期仅使用关联报告的车辆试验结束日期，不从设备字段或记录单日期回退。
+' V94 package: selected-record equipment calibration validity proofreading on top of V93.
+' V93 package: stability fixes on top of V92; one visible entry macro; no console worksheet is created
+' - removes the external Python PDF validator from the blocking export path;
+' - fixes one-level source-file matching by replacing nested Dir enumeration with FileSystemObject scanning;
+' - detects duplicate same-name source files and requires manual resolution instead of silently selecting the first match;
+' - treats duplicate report worksheets, report numbers and PDF output paths as blocking preflight configuration errors;
+' - keeps the final full recalculation before report generation, while preserving the fast non-recalculating template-save behavior.
+' V78 compile-order repair and non-blocking template-save repair
+' - moves FAST_SAVE module constants into the declaration section before all procedures;
+' - all automatic Save/SaveAs/SaveCopyAs calls suppress CalculateBeforeSave and workbook events;
+' - avoids a second full recalculation while serializing linked formulas and VBA;
+' - adds a user-facing SafeSaveTemplate macro and verifies that the target file was written.
+' V76 historical behavior (superseded by V92 PDF validation simplification):
+' - verifies that every replaced old external-link source has zero residual references after refresh/recalculation;
+' - validates every generated PDF for file integrity, actual page count and rendered blank pages before commit;
+' - PDF validation failures keep the new PDF temporary and trigger the existing batch rollback.
+' V75 strict output-scope validation repair
+' - proofreading and generation checks consider only each visible worksheet's effective Page Layout output area;
+' - cells outside PrintArea/UsedRange output, hidden worksheets, hidden rows and hidden columns are ignored;
+' - the same scope applies to formula errors, required data, dates, mileage, VIN and cross-report checks.
+' V74 link-replacement compatibility and native Page Layout scaling repair
+' - error 438 is isolated by stage; optional host properties and full recalculation use safe fallbacks;
+' - ChangeLink failures fall back to rewriting Excel formula/name/chart references;
+' - manual printing and record-form preparation preserve each worksheet's existing Page Layout scale.
+' V73 detected-photo-title dynamic positioning and warning repair
+' V72 error-9 and logical-report mapping fixes:
+' - prevents non-short-circuit Worksheets(name) access;
+' - resolves logical settings rows to a unique physical report sheet by report number;
+' - applies the same mapping to proofreading, formula checks, page indexing and PDF export.
+
+' V71 proofreading/generation reliability fixes:
+' - formula-error validation is limited to the effective print/output area;
+' - proofreading addresses fall back to label-based dynamic detection;
+' - proofreading failures show stage and error number and safely restore Excel state.
+
+' V69 photo-import repair: missing WLTC/NEDC report sheets transparently reuse the exhaust photo target,
+' configured photo ranges remain authoritative when a template title moves, and unselected missing rows are skipped silently.
+' V67 legacy print-output update used fixed worksheet-specific scales; V74 now preserves each sheet's own Page Layout scale.
+' V66 reset-button update remains: black bold text with explicit horizontal/vertical centering and fixed centered geometry.
+' V65 print-panel reset-button update: enlarge the per-row reset controls, use a muted red flat style,
+' a fixed height, and controls that move with rows without stretching after Print Preview.
+' V64 print-panel layout update: enlarge and evenly arrange the four toolbar buttons, apply a flat professional style,
+' keep the toolbar row at a fixed height, and restore the exact layout after every preview or print operation.
+' V63 encoding-safe update (retains V62 separate-preview behavior): parameter, cover and new-record-form sheets are previewed one by one.
+' Closing the first preview opens the next selected sheet, so the three worksheets are no longer grouped into one preview window.
+' V61 page-range input repair: force page-range cells to Text before writing values,
+' recover ranges such as 1-2 when Excel has already converted them to a date,
+' and use one centralized reader/writer for preview validation, persistence and job fingerprints.
+' V60 print-preview optimization: use the already selected active printer, skip the expensive full print-settings/page-index rebuild,
+' recalculate page counts only for selected custom page ranges, batch PageSetup communication,
+' and avoid rewriting/recalculating unchanged road-load values.
+' V59 update: before report export or manual printing, read the China-6 road-load A/B/C values from the parameter sheet,
+' write them into every target-resistance row on the new record-form sheet, and use one-page-wide A4 scaling
+' with reduced margins so the printed record form fills the page width instead of retaining the old 79% scale.
+' V58 hard rule: for the same VIN, when the test end date becomes later, the mileage must strictly increase.
+' Equal or lower mileage on a later date is a blocking physical-logic error and cannot be force-exported.
+' V57 repair: compact the second self-check confirmation into short lines with no blank lines.
+' This prevents the final question from being clipped by Windows DPI or enlarged system fonts.
+' V56 repair: a manually hidden report worksheet means "exclude this report from the current run".
+' Hidden reports are skipped by PDF export, single-report selection, proofreading,
+' formula validation and report page indexing; they are never temporarily unhidden for export.
+' V55 repair: unresolved report numbers and duplicate/conflicting export targets are skipped and logged instead of blocking all PDF exports.
+' Missing configured worksheets remain blocking because the export configuration itself is invalid.
+' V54 repair: use one centralized, short, stable confirmation dialog for second self-check warnings.
+' This avoids clipped text/stray title characters under some Windows DPI/font settings.
+' V53 repair: every minimum mileage increase is a post-test requirement.
+' The threshold is determined by the test just completed, and is checked against
+' the mileage of the next test for the same VIN: normal/energy 24 km, RDE 80 km,
+' low-temperature 40 km, evaporative/refuelling 80 km. Mileage-only findings remain
+' force-exportable; date conflicts and all other non-mileage errors remain blocking.
+' Compatibility audit: all Shape, Button and FileDialog objects are late-bound.
+' This avoids compile failures caused by ambiguous or older Office object libraries.
+' Auto-save update: replacement-link and photo-insertion actions persist manually selected source paths.
+' Saved replacement filenames are clickable links; settings persist after the workbook is saved.
+' V51 repair: visible line and connector shapes are included in parameter-obstruction checks.
+' Thin objects use line-aware geometry; hidden rows/columns and manually hidden shapes remain excluded.
+' V50 repair: inserted-photo source paths can be captured and saved.
+' Auto-inserted pictures store their original external file path in
+' AlternativeText; linked pictures can be scanned back into photo settings.
+' V49 repair: WLTC and NEDC fuel-consumption reports share the same
+' new-record-form title occurrence and page range as normal exhaust.
+' V48 repair: WLTC fuel-consumption and normal exhaust reports share the
+' same new-record-form title occurrence and therefore the same page range.
+' V47 repair: unified report-number resolution for export, proofreading,
+' single-report selection and page indexing.
+' V47 repair: duplicate-aware record-form title allocation with specific
+' category precedence for OBD, ORVR, low-temperature, RDE and other forms.
+' V47 repair: external-link refresh failures are logged and raised; PDF
+' completion dialogs show the actual export log and zero-output is an error.
+
+' V46 core module: fixes the single-report button silently exiting when the report-selection prompt exceeds Application.InputBox's 255-character limit.
+' Report-number page indexing still reads the number from each actual report sheet first, fixing NEDC/OBD mapping errors.
+' The new-record-form maximum page count remains user-configurable on the print-settings sheet (default 3 pages).
+' Fix 1: picture scale is applied only once when LockAspectRatio is enabled.
+' Fix 2: manually selected photos are inserted even when the report number is blank.
+' Fix 3: all configured links are replaced silently as one batch; only one Save As dialog is shown after completion.
+' Option Private Module hides implementation procedures from the Excel Macro dialog.
+' Worksheet buttons can continue to call the public procedures in this project.
+' Only the user-facing entry procedures in modEmissionReportMenu remain visible.
+
+
+'====================================================================
+' locale-safe
+'
+' locale-safe
+' locale-safe
+' locale-safe
+' locale-safe
+' locale-safe
+' locale-safe
+'====================================================================
+
+Private Const OLD_SETTINGS_SHEET As String = "AutomationSettings"
+Private Const OLD_CHECK_SHEET As String = "AutomationCheck"
+Private Const OLD_PROOF_SHEET As String = "ReportProofreading"
+Private Const OLD_LINK_MAP_SHEET As String = "LinkReplacementSettings"
+Private Const OLD_PHOTO_MAP_SHEET As String = "PhotoInsertionSettings"
+Private Const OLD_MANUAL_PRINT_SHEET As String = "ManualPrintSettings"
+Private Const OLD_ENERGY_SETTINGS_SHEET As String = "EnergyParameterSettings"
+Private Const PROOF_BUTTON_NAME As String = "btnReportProofreading"
+Private Const REPORT_GENERATE_BUTTON_NAME As String = "btnGenerateFinalReports"
+Private Const SINGLE_REPORT_BUTTON_NAME As String = "btnGenerateSingleReport"
+Private Const PDF_OUTPUT_BUTTON_NAME As String = "btnSelectPdfOutputFolder"
+Private Const PROOF_MIN_YEAR As Long = 2000
+Private Const PROOF_MILEAGE_WARN As Double = 500000#
+Private Const PROOF_MILEAGE_MAX As Double = 1000000#
+Private Const PROOF_VISUAL_LIMIT As Long = 25
+Private Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
+Private Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
+Private Const RECORD_USE_DATE_HEADER_LOOKUP_ROWS As Long = 12
+Private Const RECORD_USE_DATE_NEARBY_ROWS As Long = 12
+Private Const RECORD_USE_DATE_NEARBY_COLS As Long = 24
+Private Const RECORD_USE_DATE_VALUE_RIGHT_COLS As Long = 16
+Private Const RECORD_USE_DATE_VALUE_DOWN_ROWS As Long = 4
+Private Const CROSS_SAME_DAY_MILEAGE_WARN As Double = 300#
+Private Const CROSS_DAILY_MILEAGE_WARN As Double = 1500#
+Private Const MIN_MILEAGE_INCREASE_NORMAL_KM As Double = 24#
+Private Const MIN_MILEAGE_INCREASE_RDE_KM As Double = 80#
+Private Const MIN_MILEAGE_INCREASE_LOW_TEMP_KM As Double = 40#
+Private Const MIN_MILEAGE_INCREASE_EVAP_ORVR_KM As Double = 80#
+Private Const MILEAGE_COMPARE_TOLERANCE_KM As Double = 0.01
+Private Const CROSS_SEND_DATE_WARN_DAYS As Long = 7
+Private Const PHOTO_PREFIX As String = "AUTO_VEHICLE_PHOTO_"
+Private Const PHOTO_SOURCE_META_PREFIX As String = "AUTO_PHOTO_SOURCE="
+Private Const FIRST_CONFIG_ROW As Long = 13
+Private Const LINK_ROW_BUTTON_PREFIX As String = "btnLinkSource_"
+Private Const LINK_ROW_CLEAR_PREFIX As String = "btnLinkClear_"
+Private Const LINK_PANEL_BUTTON_PREFIX As String = "btnLinkPanel_"
+Private Const PHOTO_ROW_SELECT_PREFIX As String = "btnPhotoSelect_"
+Private Const PHOTO_ROW_CLEAR_PREFIX As String = "btnPhotoClear_"
+Private Const PHOTO_PANEL_BUTTON_PREFIX As String = "btnPhotoPanel_"
+Private Const MANUAL_PRINT_BUTTON_NAME As String = "btnManualPrintSettings"
+Private Const MANUAL_PRINT_ROW_SELECT_PREFIX As String = "btnManualPrintRange_"
+Private Const MANUAL_PRINT_ROW_CLEAR_PREFIX As String = "btnManualPrintClear_"
+Private Const MANUAL_PRINT_PANEL_PREFIX As String = "btnManualPrintPanel_"
+Private Const MANUAL_PRINT_TOOLBAR_ROW_HEIGHT As Double = 44#
+Private Const MANUAL_PRINT_TOOLBAR_BUTTON_HEIGHT As Double = 34#
+Private Const MANUAL_PRINT_TOOLBAR_OUTER_MARGIN As Double = 6#
+Private Const MANUAL_PRINT_TOOLBAR_BUTTON_GAP As Double = 7#
+Private Const MANUAL_PRINT_TOOLBAR_FONT_SIZE As Double = 11#
+Private Const MANUAL_PRINT_DATA_ROW_HEIGHT As Double = 27#
+Private Const MANUAL_PRINT_ROW_BUTTON_HEIGHT As Double = 21#
+Private Const MANUAL_PRINT_ROW_BUTTON_SIDE_MARGIN As Double = 5#
+Private Const MANUAL_PRINT_ROW_BUTTON_FONT_SIZE As Double = 9.5
+Private Const FIRST_MANUAL_PRINT_ROW As Long = 5
+Private Const DEFAULT_RECORD_FORM_PAGES_PER_PROJECT As Long = 3
+Private Const MIN_RECORD_FORM_PAGES_PER_PROJECT As Long = 1
+Private Const MAX_RECORD_FORM_PAGE_LIMIT As Long = 20
+Private Const CALCULATION_WAIT_TIMEOUT_SECONDS As Long = 120
+Private Const FAST_SAVE_NORMAL As Long = 0
+Private Const FAST_SAVE_AS As Long = 1
+Private Const FAST_SAVE_COPY As Long = 2
+
+' Shared geometry so every main panel button is the same size regardless of
+' the underlying row heights, and shares one consistent look.
+Private mSuppressInitializationMessage As Boolean
+Private mSuppressWorkflowPreparationMessages As Boolean
+Private mPdfConfigCache As Object
+Private mRecordFormPageSetupKey As String
+Private mReportProofreadChangeTracker As clsReportProofreadChangeTracker
+Private mWritingProofreadingResults As Boolean
+Private mProofreadingSessionRefreshByWorkbook As Object
+Private Const REPORT_DATA_CHANGED_MARKER As String = "__ReportDataChangedAt"
+Private Const REPORT_PROOFREAD_MARKER_PREFIX As String = "__ReportProofreadAt_"
+Private Const REPORT_PROOFREAD_RESULT_SCOPE_MARKER As String = "__ReportProofreadResultScope"
+Private Const REPORT_PROOFREAD_FORMULA_SIGNATURE_MARKER As String = "__ReportProofreadFormulaSignature"
+
+' locale-safe
+' locale-safe
+Private Const ANCHOR_MANUFACTURER_CELL As String = "H6"
+
+Private Const ANCHOR_WLTC_GAS_SHEET As String = "DATE"
+Private Const ANCHOR_WLTC_GAS_CELL As String = "P2"
+
+Private Const ANCHOR_WLTC_DIESEL_SHEET As String = "DATE"
+Private Const ANCHOR_WLTC_DIESEL_CELL As String = "T2"
+
+Private Const ANCHOR_NEDC_GAS_SHEET As String = "DATE"
+Private Const ANCHOR_NEDC_GAS_CELL As String = "U2"
+
+Private Const ANCHOR_NEDC_DIESEL_SHEET As String = "DATE"
+Private Const ANCHOR_NEDC_DIESEL_CELL As String = "V2"
+
+Private Const ANCHOR_VETS_SHEET As String = "DATE"
+Private Const ANCHOR_VETS_CELL As String = "W2"
+
+Private Const ANCHOR_HEV_CELL As String = "K96"
+
+Private Const ANCHOR_RAW_TEST_CELL As String = "Z7"
+
+' Locale-independent Unicode string decoder. Source file remains ASCII only.
+Private Function U(ByVal hexUnits As String) As String
+    Static cache As Object
+    Dim parts As Variant
+    Dim i As Long
+    Dim resultText As String
+
+    If Len(hexUnits) = 0 Then
+        U = vbNullString
+        Exit Function
+    End If
+
+    If cache Is Nothing Then Set cache = CreateObject("Scripting.Dictionary")
+
+    ' PERF: reading a missing key returns Empty and costs one COM call instead
+    ' of the Exists + item pair. A decoded name is never a zero length string,
+    ' so Len() is a safe "cache hit" test.
+    resultText = cache(hexUnits)
+    If Len(resultText) > 0 Then
+        U = resultText
+        Exit Function
+    End If
+
+    parts = Split(hexUnits, ",")
+    For i = LBound(parts) To UBound(parts)
+        resultText = resultText & ChrW$(CLng("&H" & CStr(parts(i))))
+    Next i
+
+    cache(hexUnits) = resultText
+    U = resultText
+End Function
+
+Public Function DecodeUnicodeText(ByVal hexUnits As String) As String
+    DecodeUnicodeText = U(hexUnits)
+End Function
+
+' Centralized confirmation shown after the second self-check when there are
+' warnings but no blocking errors. Keep every line short so the native VBA
+' MsgBox is not clipped by Windows DPI/font scaling. The title contains no
+' control characters.
+Private Function ConfirmNonBlockingProofIssues( _
+    ByVal proofIssueCount As Long, _
+    ByVal proofMileageIssueCount As Long, _
+    ByVal continueAction As String) As Boolean
+
+    Dim messageText As String
+    Dim titleText As String
+
+    ' Keep the dialog compact: native VBA MsgBox can clip its final line when
+    ' Windows display scaling or system text size is enlarged. Do not insert
+    ' blank lines here.
+    messageText = _
+        U("7B2C,4E8C,6B21,81EA,68C0,5DF2,5B8C,6210,3002") & vbCrLf & _
+        U("9700,8981,786E,8BA4") & " " & CStr(proofIssueCount) & " " & U("9879,FF0C,5176,4E2D,91CC,7A0B,63D0,9192") & _
+        " " & CStr(proofMileageIssueCount) & " " & U("9879,3002") & vbCrLf & _
+        U("5F53,524D,65E0,963B,65AD,9519,8BEF,3002") & vbCrLf & _
+        U("91CC,7A0B,95EE,9898,53EA,63D0,9192,FF0C,4E0D,963B,6B62,751F,6210,3002") & vbCrLf & _
+        U("662F,5426,7EE7,7EED") & continueAction & U("FF1F")
+
+    titleText = U("62A5,544A,751F,6210,786E,8BA4")
+
+    ConfirmNonBlockingProofIssues = _
+        (MsgBox(messageText, _
+                vbQuestion + vbYesNo + vbDefaultButton2, _
+                titleText) = vbYes)
+End Function
+
+' Chinese helper worksheet names. The BAS source remains ASCII-only.
+' PERF: these accessors are called inside loops. The decoded value is a
+' compile time constant in practice, so it is decoded once per session and
+' then returned from a Static local. Return values are unchanged.
+Private Function SETTINGS_SHEET() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("81EA,52A8,5316,8BBE,7F6E")
+    SETTINGS_SHEET = cachedName
+End Function
+
+Private Function CHECK_SHEET() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("81EA,52A8,5316,68C0,67E5")
+    CHECK_SHEET = cachedName
+End Function
+
+Private Function PROOF_SHEET() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("62A5,544A,6821,5BF9")
+    PROOF_SHEET = cachedName
+End Function
+
+Private Function PHOTO_MAP_SHEET() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("7167,7247,63D2,5165,8BBE,7F6E")
+    PHOTO_MAP_SHEET = cachedName
+End Function
+
+Private Function MANUAL_PRINT_SHEET() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("6253,5370,8BBE,7F6E")
+    MANUAL_PRINT_SHEET = cachedName
+End Function
+
+Private Function PRINT_LOG_SHEET() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("6253,5370,65E5,5FD7")
+    PRINT_LOG_SHEET = cachedName
+End Function
+
+Private Function ENERGY_SETTINGS_SHEET_NAME() As String
+    Static cachedName As String
+    If Len(cachedName) = 0 Then cachedName = U("80FD,8017,53C2,6570,8BBE,7F6E")
+    ENERGY_SETTINGS_SHEET_NAME = cachedName
+End Function
+
+Public Sub EnsureChineseHelperSheetNames()
+    Dim oldDisplayAlerts As Boolean
+    Dim stateCaptured As Boolean
+    Dim warningText As String
+
+    On Error GoTo FatalError
+
+    oldDisplayAlerts = Application.DisplayAlerts
+    stateCaptured = True
+    Application.DisplayAlerts = False
+
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_SETTINGS_SHEET, SETTINGS_SHEET, warningText
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_CHECK_SHEET, CHECK_SHEET, warningText
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_PROOF_SHEET, PROOF_SHEET, warningText
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_LINK_MAP_SHEET, LinkMapSheetName(), warningText
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_PHOTO_MAP_SHEET, PHOTO_MAP_SHEET, warningText
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_MANUAL_PRINT_SHEET, MANUAL_PRINT_SHEET, warningText
+    TryRenameHelperSheetIfNeeded ThisWorkbook, OLD_ENERGY_SETTINGS_SHEET, ENERGY_SETTINGS_SHEET_NAME(), warningText
+
+SafeExit:
+    On Error Resume Next
+    If stateCaptured Then Application.DisplayAlerts = oldDisplayAlerts
+    On Error GoTo 0
+
+    If Len(warningText) > 0 Then
+        MsgBox U("8F85,52A9,5DE5,4F5C,8868,540D,79F0,8FC1,79FB,672A,5168,90E8,5B8C,6210,FF1A") & _
+               vbCrLf & warningText, vbExclamation
+    End If
+    Exit Sub
+
+FatalError:
+    warningText = warningText & IIf(Len(warningText) > 0, vbCrLf, vbNullString) & _
+                  CStr(Err.Number) & " - " & Err.Description
+    Resume SafeExit
+End Sub
+
+Private Sub TryRenameHelperSheetIfNeeded( _
+    ByVal wb As Workbook, _
+    ByVal oldName As String, _
+    ByVal newName As String, _
+    ByRef warningText As String)
+
+    On Error GoTo RenameError
+    RenameHelperSheetIfNeeded wb, oldName, newName
+    Exit Sub
+
+RenameError:
+    warningText = warningText & IIf(Len(warningText) > 0, vbCrLf, vbNullString) & _
+                  oldName & " -> " & newName & ": " & _
+                  CStr(Err.Number) & " - " & Err.Description
+    Err.Clear
+End Sub
+
+Private Sub RenameHelperSheetIfNeeded( _
+    ByVal wb As Workbook, _
+    ByVal oldName As String, _
+    ByVal newName As String)
+
+    Dim oldSheet As Worksheet
+    Dim newSheet As Worksheet
+
+    If StrComp(oldName, newName, vbBinaryCompare) = 0 Then Exit Sub
+    If Not WorksheetExists(wb, oldName) Then Exit Sub
+
+    Set oldSheet = wb.Worksheets(oldName)
+
+    If Not WorksheetExists(wb, newName) Then
+        oldSheet.Name = newName
+        Exit Sub
+    End If
+
+    Set newSheet = wb.Worksheets(newName)
+
+    ' If a Chinese sheet already exists, keep it and hide the obsolete English sheet.
+    ' This avoids deleting user settings or mappings during an upgrade.
+    oldSheet.Visible = xlSheetVeryHidden
+End Sub
+
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Public Sub GenerateEmissionReportLegacy()
+
+    Dim wbTemplate As Workbook
+    Dim wbReport As Workbook
+    Dim manufacturerFile As String
+    Dim resultFiles As Collection
+    Dim photoFolder As String
+    Dim outputFolder As String
+    Dim tempWorkingPath As String
+    Dim finalWorkingPath As String
+    Dim archivePath As String
+    Dim reportBaseName As String
+    Dim importLog As String
+    Dim issueLog As String
+    Dim photoLog As String
+    Dim updatedTypes As Object
+    Dim formulaIssueCount As Long
+    Dim proofIssueCount As Long
+    Dim proofErrorCount As Long
+    Dim proofLog As String
+    Dim validationLog As String
+    Dim pdfCount As Long
+    Dim pdfExportLog As String
+
+    Dim oldCalculation As XlCalculation
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim oldDisplayAlerts As Boolean
+    Dim appStateChanged As Boolean
+    Dim finalWorkingCreated As Boolean
+    Dim archiveCreated As Boolean
+
+    On Error GoTo ErrorHandler
+
+    Set wbTemplate = ThisWorkbook
+
+    If wbTemplate.Path = vbNullString Then
+        MsgBox U("8BF7,5148,4FDD,5B58,6A21,677F,6587,4EF6,3002,6A21,677F,5FC5,987B,5148,4FDD,5B58,4E3A,0020,002E,0078,006C,0073,006D,0020,683C,5F0F,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    If LCase$(Right$(wbTemplate.Name, 5)) <> ".xlsm" And _
+       LCase$(Right$(wbTemplate.Name, 5)) <> ".xlsb" Then
+        MsgBox U("5F53,524D,6A21,677F,4E0D,662F,542F,7528,5B8F,7684,5DE5,4F5C,7C3F,3002") & vbCrLf & _
+               U("8BF7,5148,6267,884C,201C,6587,4EF6,0020,2192,0020,53E6,5B58,4E3A,0020,2192,0020,0045,0078,0063,0065,006C,542F,7528,5B8F,7684,5DE5,4F5C,7C3F,FF08,002A,002E,0078,006C,0073,006D,FF09,201D,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    If Not WorksheetExists(wbTemplate, SETTINGS_SHEET) Then
+        InitializeAndScanExternalLinks
+        Exit Sub
+    End If
+
+    ' locale-safe
+    manufacturerFile = PickOneExcelFile(U("8BF7,9009,62E9,5382,5BB6,53C2,6570,8868"))
+    If manufacturerFile = vbNullString Then Exit Sub
+
+    If Not SourceContainsSheet(manufacturerFile, U("5E38,6E29,002B,4F4E,6E29,002B,66F2,8F74,7BB1")) Then
+        MsgBox U("6240,9009,5382,5BB6,53C2,6570,8868,7F3A,5C11,5DE5,4F5C,8868,FF1A,201C,5E38,6E29,002B,4F4E,6E29,002B,66F2,8F74,7BB1,201D,3002") & vbCrLf & _
+               U("8BE5,6A21,677F,7684,53C2,6570,5DE5,4F5C,8868,5171,6709,7EA6,0032,0032,0039,4E2A,516C,5F0F,5F15,7528,6B64,5DE5,4F5C,8868,FF0C,4E0D,80FD,7EE7,7EED,3002"), vbCritical
+        Exit Sub
+    End If
+
+    ' locale-safe
+    Set resultFiles = PickMultipleExcelFiles( _
+        U("8BF7,9009,62E9,8BD5,9A8C,7ED3,679C,6587,4EF6,FF08,53EF,6309,0043,0074,0072,006C,6216,0053,0068,0069,0066,0074,4E00,6B21,9009,62E9,591A,4E2A,6587,4EF6,FF09"))
+
+    If resultFiles Is Nothing Then Exit Sub
+    If resultFiles.Count = 0 Then Exit Sub
+
+    photoFolder = PickFolder(U("8BF7,9009,62E9,8F66,8F86,7167,7247,6587,4EF6,5939,FF1B,4E0D,63D2,5165,7167,7247,53EF,53D6,6D88"))
+
+    outputFolder = PickFolder(U("8BF7,9009,62E9,62A5,544A,8F93,51FA,6587,4EF6,5939"))
+    If outputFolder = vbNullString Then Exit Sub
+
+    oldCalculation = Application.Calculation
+    oldScreenUpdating = Application.ScreenUpdating
+    oldEnableEvents = Application.EnableEvents
+    oldDisplayAlerts = Application.DisplayAlerts
+
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationManual
+    Application.StatusBar = U("6B63,5728,521B,5EFA,5DE5,4F5C,526F,672C,2026,2026")
+    appStateChanged = True
+
+    tempWorkingPath = BuildUniqueTemporaryPath( _
+        outputFolder, U("007E,6392,653E,62A5,544A,81EA,52A8,751F,6210,005F"), ".xlsm")
+    SaveWorkbookCopyOrRaise wbTemplate, tempWorkingPath
+
+    Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
+        tempWorkingPath, 0, False, True, False, False)
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,66F4,6362,5382,5BB6,53C2,6570,94FE,63A5,2026,2026")
+
+    If Not ReplaceLinkByAnchor( _
+        wbReport, _
+        U("53C2,6570"), _
+        ANCHOR_MANUFACTURER_CELL, _
+        manufacturerFile, _
+        importLog) Then
+
+        Err.Raise vbObjectError + 1101, , _
+            U("672A,80FD,901A,8FC7,201C,53C2,6570,0021,0048,0036,201D,8BC6,522B,5E76,66F4,6362,5382,5BB6,53C2,6570,94FE,63A5,3002")
+    End If
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,8BC6,522B,5E76,66F4,6362,8BD5,9A8C,7ED3,679C,94FE,63A5,2026,2026")
+    Set updatedTypes = CreateObject("Scripting.Dictionary")
+
+    ImportTestResultFiles wbReport, resultFiles, updatedTypes, importLog, issueLog
+
+    If updatedTypes.Count = 0 Then
+        Err.Raise vbObjectError + 1102, , _
+            U("9009,62E9,7684,6587,4EF6,672A,5339,914D,672C,6A21,677F,652F,6301,7684,4EFB,4F55,8BD5,9A8C,7ED3,679C,683C,5F0F,3002")
+    End If
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,5237,65B0,5916,90E8,94FE,63A5,5E76,5B8C,6574,8BA1,7B97,62A5,544A,2026,2026")
+    RefreshAndRecalculate wbReport
+    PrepareRecordFormForOutput wbReport, validationLog
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,68C0,67E5,516C,5F0F,548C,6570,636E,5B8C,6574,6027,2026,2026")
+    CheckCoreParameters wbReport, validationLog
+    CheckImportedResultData wbReport, updatedTypes, validationLog
+    formulaIssueCount = CheckFormulaErrors(wbReport, validationLog)
+
+    If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
+        Err.Raise vbObjectError + 1103, , _
+            U("62A5,544A,5B58,5728,5FC5,586B,9879,6216,516C,5F0F,9519,8BEF,FF0C,5DF2,505C,6B62,751F,6210,FF1A") & _
+            vbCrLf & BuildLogPreview(validationLog)
+    End If
+
+    ' locale-safe
+    If photoFolder <> vbNullString Then
+        Application.StatusBar = U("6B63,5728,63D2,5165,8F66,8F86,7167,7247,2026,2026")
+        InsertVehiclePhotos wbReport, photoFolder, photoLog
+        AppendLog issueLog, photoLog
+    Else
+        AppendLog issueLog, U("672A,9009,62E9,8F66,8F86,7167,7247,6587,4EF6,5939,FF0C,62A5,544A,672A,63D2,5165,8F66,8F86,7167,7247,3002")
+    End If
+
+    RunReportProofreadingIfRequired wbReport, proofLog, proofIssueCount
+    AppendLog issueLog, proofLog
+    proofErrorCount = CountProofreadingErrors(wbReport)
+
+    If proofErrorCount > 0 Then
+        Err.Raise vbObjectError + 1104, , _
+            U("62A5,544A,6821,5BF9,53D1,73B0") & " " & CStr(proofErrorCount) & _
+            U("0020,9879,9519,8BEF,FF0C,5FC5,987B,4FEE,540E,518D,751F,6210,3002")
+    End If
+
+    WriteCheckSheet wbReport, manufacturerFile, resultFiles, importLog, issueLog
+
+    ' locale-safe
+    reportBaseName = BuildDefaultReportName(wbReport)
+
+    Application.ScreenUpdating = True
+    reportBaseName = InputBox( _
+        Prompt:=U("8BF7,8F93,5165,62A5,544A,6587,4EF6,540D,FF08,65E0,9700,6269,5C55,540D,FF09,FF1A"), _
+        Title:=U("62A5,544A,6587,4EF6,540D"), _
+        Default:=reportBaseName)
+    Application.ScreenUpdating = False
+
+    reportBaseName = CleanFileName(Trim$(reportBaseName))
+    If reportBaseName = vbNullString Then GoTo UserCancelled
+
+    finalWorkingPath = CombinePath(outputFolder, reportBaseName & U("005F,5DE5,4F5C,7248,002E,0078,006C,0073,006D"))
+    archivePath = CombinePath(outputFolder, reportBaseName & U("005F,5F52,6863,7248,002E,0078,006C,0073,0078"))
+    If Not ConfirmOverwrite(finalWorkingPath, archivePath) Then
+        GoTo UserCancelled
+    End If
+
+    ' locale-safe
+    If Trim$(issueLog) <> vbNullString Then
+        Application.ScreenUpdating = True
+
+        If MsgBox( _
+            U("81EA,52A8,68C0,67E5,53D1,73B0,5F02,5E38,6216,5F85,786E,8BA4,9879,76EE,3002") & vbCrLf & _
+            U("8BE6,7EC6,5185,5BB9,5DF2,5199,5165,201C,81EA,52A8,5316,68C0,67E5,201D,5DE5,4F5C,8868,3002") & vbCrLf & vbCrLf & _
+            U("662F,5426,4ECD,7136,7EE7,7EED,751F,6210,5DE5,4F5C,7248,3001,5F52,6863,7248,548C,0050,0044,0046,FF1F"), _
+            vbQuestion + vbYesNo, _
+            U("68C0,67E5,7ED3,679C")) = vbNo Then
+
+            Application.ScreenUpdating = False
+            GoTo UserCancelled
+        End If
+
+        Application.ScreenUpdating = False
+    End If
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,4FDD,5B58,5DE5,4F5C,7248,62A5,544A,2026,2026")
+    SaveWorkbookAsOrRaise wbReport, finalWorkingPath, _
+        xlOpenXMLWorkbookMacroEnabled
+    VerifyNonEmptyFile finalWorkingPath, U("5DE5,4F5C,7248")
+    finalWorkingCreated = (Dir(finalWorkingPath) <> vbNullString)
+    DeleteFileIfExists tempWorkingPath
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,751F,6210,65E0,94FE,63A5,5F52,6863,7248,2026,2026")
+    CreateArchiveWithoutLinks wbReport, archivePath
+    archiveCreated = (Dir(archivePath) <> vbNullString)
+
+    ' locale-safe
+    Application.StatusBar = U("6B63,5728,6309,62A5,544A,7F16,53F7,5BFC,51FA,0050,0044,0046,2026,2026")
+    pdfCount = ExportReportsByReportNumber(wbReport, outputFolder, pdfExportLog)
+    AppendLog issueLog, pdfExportLog
+    If pdfCount = 0 And GetConfiguredReportSheets(wbReport).Count > 0 Then
+        Err.Raise vbObjectError + 1802, , _
+            U("672A,751F,6210,4EFB,4F55,0050,0044,0046,3002") & vbCrLf & _
+            BuildLogPreview(pdfExportLog)
+    End If
+
+    RestoreApplicationState oldCalculation, oldScreenUpdating, _
+        oldEnableEvents, oldDisplayAlerts
+    appStateChanged = False
+
+    wbReport.Activate
+
+    MsgBox U("62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
+           U("5DE5,4F5C,7248,FF1A") & vbCrLf & finalWorkingPath & vbCrLf & vbCrLf & _
+           U("65E0,94FE,63A5,5F52,6863,7248,FF1A") & vbCrLf & archivePath & vbCrLf & vbCrLf & _
+           U("0050,0044,0046,6587,4EF6,5939,FF1A") & vbCrLf & wbTemplate.Path & vbCrLf & _
+           U("5DF2,751F,6210,0050,0044,0046,6570,91CF,FF1A") & CStr(pdfCount) & vbCrLf & vbCrLf & _
+           U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & BuildLogPreview(pdfExportLog), _
+           vbInformation, U("5B8C,6210")
+
+    Exit Sub
+
+UserCancelled:
+    On Error Resume Next
+
+    If Not wbReport Is Nothing Then
+        wbReport.Close SaveChanges:=False
+    End If
+
+    DeleteFileIfExists tempWorkingPath
+
+    If appStateChanged Then
+        RestoreApplicationState oldCalculation, oldScreenUpdating, _
+            oldEnableEvents, oldDisplayAlerts
+    End If
+
+    MsgBox U("64CD,4F5C,5DF2,53D6,6D88,FF0C,539F,59CB,6A21,677F,672A,88AB,4FEE,6539,3002"), vbInformation
+    Exit Sub
+
+ErrorHandler:
+    Dim errorText As String
+
+    errorText = U("751F,6210,5931,8D25,FF1A") & vbCrLf & _
+                Err.Number & " - " & Err.Description
+
+    On Error Resume Next
+
+    If Not wbReport Is Nothing Then
+        wbReport.Close SaveChanges:=False
+    End If
+
+    DeleteFileIfExists tempWorkingPath
+
+    If appStateChanged Then
+        RestoreApplicationState oldCalculation, oldScreenUpdating, _
+            oldEnableEvents, oldDisplayAlerts
+    End If
+
+    MsgBox errorText, vbCritical, U("6392,653E,62A5,544A,81EA,52A8,5316")
+End Sub
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Sub BuildAutomationSettingsSheet()
+
+    Dim ws As Worksheet
+    Dim data As Variant
+    Dim i As Long
+    Dim j As Long
+    Dim listSeparator As String
+
+    EnsureChineseHelperSheetNames
+
+    If WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+        Set ws = ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        ws.Cells.Clear
+    Else
+        Set ws = ThisWorkbook.Worksheets.Add( _
+            After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+        ws.Name = SETTINGS_SHEET
+    End If
+
+    ws.Range("A1:G1").Merge
+    ws.Range("A1").Value = U("6392,653E,62A5,544A,81EA,52A8,5316,8BBE,7F6E")
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 16
+    ws.Range("A1").HorizontalAlignment = xlCenter
+
+    ws.Range("A3").Value = U("5DE6,4FA7,8F66,8F86,7167,7247,5173,952E,8BCD")
+    ws.Range("B3").Value = U("5DE6,524D,007C,524D,0034,0035,007C,5DE6,524D,0034,0035,007C,8F66,8F86,524D")
+
+    ws.Range("A4").Value = U("53F3,4FA7,8F66,8F86,7167,7247,5173,952E,8BCD")
+    ws.Range("B4").Value = U("53F3,540E,007C,540E,0034,0035,007C,53F3,540E,0034,0035,007C,8F66,8F86,540E")
+
+    ws.Range("A5").Value = U("8BF4,660E")
+    ws.Range("B5:G7").Merge
+    ws.Range("B5").Value = _
+        U("0050,0044,0046,6309,62A5,544A,7F16,53F7,81EA,52A8,751F,6210,FF1A,5BF9,5E94,62A5,544A,7F16,53F7,4E0D,4E3A,7A7A,5219,751F,6210,FF0C,6587,4EF6,540D,4E3A,62A5,544A,7F16,53F7,FF0C,4FDD,5B58,5728,5F53,524D,0058,004C,0053,004D,6587,4EF6,5939,3002") & vbCrLf & _
+        U("63D2,5165,7167,7247,FF1A,662F,002F,5426,002F,81EA,52A8,FF0C,81EA,52A8,8868,793A,8DDF,968F,0050,0044,0046,8F93,51FA,72B6,6001,3002") & vbCrLf & _
+        U("7167,7247,4F1A,6309,6BD4,4F8B,7F29,653E,5E76,5C45,4E2D,FF0C,4E0D,4F1A,62C9,4F38,53D8,5F62,3002")
+    ws.Range("B5").WrapText = True
+
+    ws.Range("A11:G11").Value = Array( _
+        U("5DE5,4F5C,8868"), U("0050,0044,0046,8F93,51FA"), U("63D2,5165,7167,7247"), U("62A5,544A,7F16,53F7,5355,5143,683C"), _
+        U("7167,7247,6807,9898,5355,5143,683C"), U("5DE6,56FE,533A,57DF"), U("53F3,56FE,533A,57DF"))
+
+    ' V45 mapping correction: NEDC shares the WLTC fuel-consumption report number; OBD uses the independent number previously referenced by NEDC.
+    data = Array( _
+        Array(U("5C01,9762"), U("5426"), U("5426"), "", "", "", ""), _
+        Array(U("6392,6C14"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0034"), "B208", "B209:M216", "N209:Y216"), _
+        Array(U("0057,004C,0054,0043,6CB9,8017"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0038"), "B208", "B209:M218", "N209:Y218"), _
+        Array(U("004E,0045,0044,0043,6CB9,8017"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0038"), "B175", "B176:M183", "N176:Y183"), _
+        Array("RDE", U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0035"), "B202", "B203:M214", "N203:Y214"), _
+        Array(U("4F4E,6E29"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0039"), "B188", "B189:M204", "N189:Y204"), _
+        Array(U("66F2,8F74,7BB1"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0036"), "B156", "B157:M159", "N157:Y159"), _
+        Array(U("84B8,53D1"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0037"), "B181", "B182:M193", "N182:Y193"), _
+        Array(U("8010,4E45"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0033"), "B274", "B275:N278", "O275:Z278"), _
+        Array(U("52A0,6CB9"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0031"), "B186", "B187:M200", "N187:Y200"), _
+        Array("OBD", U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0030"), "B214", "B215:M230", "N215:Y230"))
+
+    For i = LBound(data) To UBound(data)
+        For j = LBound(data(i)) To UBound(data(i))
+            ws.Cells(FIRST_CONFIG_ROW + i, j + 1).Value = data(i)(j)
+        Next j
+    Next i
+
+    With ws.Range("A11:G11")
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+    End With
+
+    With ws.Range("A13:G23")
+        .Borders.LineStyle = xlContinuous
+        .VerticalAlignment = xlCenter
+    End With
+
+    listSeparator = Application.International(xlListSeparator)
+    ws.Range("B13:C23").Validation.Delete
+    ws.Range("B13:C23").Validation.Add _
+        Type:=xlValidateList, _
+        AlertStyle:=xlValidAlertStop, _
+        Operator:=xlBetween, _
+        Formula1:=U("662F") & listSeparator & U("5426") & listSeparator & U("81EA,52A8")
+
+    ws.Columns("A").ColumnWidth = 20
+    ws.Columns("B:C").ColumnWidth = 14
+    ws.Columns("D:G").ColumnWidth = 22
+    ws.Rows("5:7").RowHeight = 28
+    RefreshPhotoInsertionSettings
+    RefreshManualPrintSettings False
+    EnsurePrintButtonsOnEligibleSheets ThisWorkbook
+    RemoveReportActionButtonsFromAutomationSheet ws
+    RemovePdfOutputFolderUi ws
+    ws.Activate
+
+End Sub
+
+Public Sub InitializeAutomationSettings()
+    InitializeAndScanExternalLinks
+End Sub
+
+' V89: prepare all user-facing workflow sheets without rebuilding sheets that
+' already exist. This makes OpenEmissionReportConsole a one-click initializer
+' while preserving any mappings/settings/results the operator has already entered.
+Public Sub PrepareWorkflowInteractionSheets()
+
+    Dim oldScreenUpdating As Boolean
+    Dim oldStatusBar As Variant
+    Dim proofWs As Worksheet
+    Dim linkWs As Worksheet
+    Dim photoWs As Worksheet
+    Dim printWs As Worksheet
+    Dim linkLastRow As Long
+    Dim photoLastRow As Long
+    Dim stateCaptured As Boolean
+
+    EnsureChineseHelperSheetNames
+    On Error GoTo ErrorHandler
+
+    oldScreenUpdating = Application.ScreenUpdating
+    oldStatusBar = Application.StatusBar
+    stateCaptured = True
+
+    Application.ScreenUpdating = False
+    Application.StatusBar = U("6B63,5728,51C6,5907,5DE5,4F5C,6D41,7A0B,5DE5,4F5C,8868,2026,2026")
+    mSuppressInitializationMessage = True
+    mSuppressWorkflowPreparationMessages = True
+
+    ' Data preparation configuration. Building it once also creates the photo
+    ' and print setting sheets through the established core routines.
+    If Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+        BuildAutomationSettingsSheet
+    Else
+        RemoveReportActionButtonsFromAutomationSheet ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        RemovePdfOutputFolderUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        EnsurePrintButtonsOnEligibleSheets ThisWorkbook
+    End If
+
+    ' Only create missing operational sheets. Do not overwrite work already
+    ' performed by the operator when the entry macro is run again.
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        RefreshAllExternalLinks
+    Else
+        ' V92: refresh only the visual layout of an existing link sheet.
+        ' Mapping values are left untouched. This also restores normal gridlines
+        ' and reapplies continuous borders to the full operational area.
+        Set linkWs = ThisWorkbook.Worksheets(LinkMapSheetName())
+        linkLastRow = linkWs.Cells(linkWs.Rows.Count, "C").End(xlUp).Row
+        If linkLastRow < FirstLinkMapRow() Then linkLastRow = FirstLinkMapRow()
+        FormatLinkMapSheet linkWs, linkLastRow
+        CreateLinkPanelActionButtons linkWs
+        CreateLinkRowSelectionButtons linkWs, linkLastRow
+    End If
+
+    If Not WorksheetExists(ThisWorkbook, PhotoMapSheetName()) Then
+        RefreshPhotoInsertionSettings
+    Else
+        ' V93: rebuild only photo controls, not mapping data. This refreshes
+        ' OnAction after Save As / workbook rename while preserving selections.
+        Set photoWs = ThisWorkbook.Worksheets(PhotoMapSheetName())
+        CreatePhotoPanelActionButtons photoWs
+        photoLastRow = photoWs.Cells(photoWs.Rows.Count, "B").End(xlUp).Row
+        If photoLastRow < FirstPhotoMapRow() Then photoLastRow = FirstPhotoMapRow()
+        CreatePhotoRowButtons photoWs, photoLastRow
+    End If
+
+    If Not WorksheetExists(ThisWorkbook, MANUAL_PRINT_SHEET) Then
+        RefreshManualPrintSettings False
+    Else
+        ' V92: preserve all print settings and only refresh button geometry.
+        Set printWs = ThisWorkbook.Worksheets(MANUAL_PRINT_SHEET)
+        ApplyManualPrintPanelLayout printWs
+        AlignManualPrintResetButtons printWs
+    End If
+
+    If Not WorksheetExists(ThisWorkbook, PROOF_SHEET) Then
+        Set proofWs = PrepareProofreadingSheet(ThisWorkbook)
+    End If
+
+SafeExit:
+    mSuppressInitializationMessage = False
+    mSuppressWorkflowPreparationMessages = False
+    On Error Resume Next
+    If stateCaptured Then
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.StatusBar = oldStatusBar
+    Else
+        Application.StatusBar = False
+    End If
+    On Error GoTo 0
+    Exit Sub
+
+ErrorHandler:
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    mSuppressInitializationMessage = False
+    mSuppressWorkflowPreparationMessages = False
+    On Error Resume Next
+    If stateCaptured Then
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.StatusBar = oldStatusBar
+    Else
+        Application.StatusBar = False
+    End If
+    On Error GoTo 0
+
+    Err.Raise failureNumber, IIf(failureSource = vbNullString, "PrepareWorkflowInteractionSheets", failureSource), failureText
+End Sub
+
+Public Sub ResetAutomationSettings()
+
+    Dim oldScreenUpdating As Boolean
+    Dim oldStatusBar As Variant
+    Dim stateCaptured As Boolean
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    If MsgBox(U("662F,5426,91CD,7F6E,81EA,52A8,5316,8BBE,7F6E,5E76,91CD,65B0,626B,63CF,5916,90E8,94FE,63A5,FF1F"), _
+              vbQuestion + vbYesNo, U("91CD,7F6E,81EA,52A8,5316,8BBE,7F6E")) = vbNo Then Exit Sub
+
+    oldScreenUpdating = Application.ScreenUpdating
+    oldStatusBar = Application.StatusBar
+    stateCaptured = True
+
+    Application.ScreenUpdating = False
+    Application.StatusBar = U("6B63,5728,91CD,7F6E,81EA,52A8,5316,8BBE,7F6E,5E76,626B,63CF,5916,90E8,94FE,63A5,2026")
+
+    BuildAutomationSettingsSheet
+    RefreshAllExternalLinks
+
+    If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        ThisWorkbook.Worksheets(LinkMapSheetName()).Activate
+    End If
+
+SafeExit:
+    On Error Resume Next
+    If stateCaptured Then
+        Application.StatusBar = oldStatusBar
+        Application.ScreenUpdating = oldScreenUpdating
+    End If
+    On Error GoTo 0
+
+    If Len(failureText) > 0 Then
+        MsgBox U("91CD,7F6E,548C,626B,63CF,5931,8D25,FF1A") & vbCrLf & failureText, vbCritical
+    Else
+        MsgBox U("81EA,52A8,5316,8BBE,7F6E,5DF2,91CD,7F6E,FF0C,5E76,5DF2,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,3002"), vbInformation
+    End If
+    Exit Sub
+
+ErrorHandler:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    Resume SafeExit
+End Sub
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Function PickOneExcelFile(ByVal dialogTitle As String) As String
+
+    Dim fd As Object
+
+    Set fd = Application.FileDialog(msoFileDialogFilePicker)
+
+    With fd
+        .Title = dialogTitle
+        .AllowMultiSelect = False
+        .Filters.Clear
+        .Filters.Add U("0045,0078,0063,0065,006C,6587,4EF6"), "*.xls;*.xlsx;*.xlsm;*.xlsb"
+
+        If .Show = -1 Then
+            PickOneExcelFile = .SelectedItems(1)
+        Else
+            PickOneExcelFile = vbNullString
+        End If
+    End With
+End Function
+
+Private Function PickMultipleExcelFiles(ByVal dialogTitle As String) As Collection
+
+    Dim fd As Object
+    Dim selectedFiles As New Collection
+    Dim item As Variant
+
+    Set fd = Application.FileDialog(msoFileDialogFilePicker)
+
+    With fd
+        .Title = dialogTitle
+        .AllowMultiSelect = True
+        .Filters.Clear
+        .Filters.Add U("0045,0078,0063,0065,006C,6587,4EF6"), "*.xls;*.xlsx;*.xlsm;*.xlsb"
+
+        If .Show <> -1 Then
+            Set PickMultipleExcelFiles = Nothing
+            Exit Function
+        End If
+
+        For Each item In .SelectedItems
+            selectedFiles.Add CStr(item)
+        Next item
+    End With
+
+    Set PickMultipleExcelFiles = selectedFiles
+End Function
+
+Private Function PickFolder(ByVal dialogTitle As String) As String
+
+    Dim fd As Object
+
+    Set fd = Application.FileDialog(msoFileDialogFolderPicker)
+
+    With fd
+        .Title = dialogTitle
+        .AllowMultiSelect = False
+
+        If .Show = -1 Then
+            PickFolder = .SelectedItems(1)
+        Else
+            PickFolder = vbNullString
+        End If
+    End With
+End Function
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Function ReplaceLinkByAnchor( _
+    ByVal wb As Workbook, _
+    ByVal anchorSheet As String, _
+    ByVal anchorCell As String, _
+    ByVal newSourceFile As String, _
+    ByRef importLog As String) As Boolean
+
+    Dim oldLink As String
+    Dim changeDetail As String
+
+    oldLink = GetLinkSourceFromAnchor(wb, anchorSheet, anchorCell)
+
+    If oldLink = vbNullString Then
+        ReplaceLinkByAnchor = False
+        Exit Function
+    End If
+
+    If Not TryChangeWorkbookLink( _
+        wb, oldLink, newSourceFile, xlLinkTypeExcelLinks, changeDetail) Then
+
+        Err.Raise vbObjectError + 1713, , changeDetail
+    End If
+
+    AppendLog importLog, _
+        anchorSheet & "!" & anchorCell & U("FF1A") & vbCrLf & _
+        U("0020,0020,65E7,6E90,003D") & oldLink & vbCrLf & _
+        U("0020,0020,65B0,6E90,003D") & newSourceFile
+
+    If changeDetail <> vbNullString Then
+        AppendLog importLog, U("0020,0020,56DE,9000,65E5,5FD7,003D") & changeDetail
+    End If
+
+    ReplaceLinkByAnchor = True
+End Function
+
+Private Function GetLinkSourceFromAnchor( _
+    ByVal wb As Workbook, _
+    ByVal anchorSheet As String, _
+    ByVal anchorCell As String) As String
+
+    Dim formulaText As String
+    Dim token As String
+    Dim leftBracket As Long
+    Dim rightBracket As Long
+    Dim links As Variant
+    Dim i As Long
+    Dim normalizedLink As String
+    Dim normalizedToken As String
+
+    If Not WorksheetExists(wb, anchorSheet) Then Exit Function
+
+    formulaText = wb.Worksheets(anchorSheet).Range(anchorCell).Formula
+
+    leftBracket = InStr(1, formulaText, "[", vbTextCompare)
+    rightBracket = InStr(leftBracket + 1, formulaText, "]", vbTextCompare)
+
+    If leftBracket = 0 Or rightBracket = 0 Then Exit Function
+
+    token = Mid$(formulaText, leftBracket + 1, rightBracket - leftBracket - 1)
+    links = wb.LinkSources(Type:=xlLinkTypeExcelLinks)
+
+    If IsEmpty(links) Then Exit Function
+
+    ' locale-safe
+    If IsNumeric(token) Then
+        i = CLng(token)
+
+        If i >= LBound(links) And i <= UBound(links) Then
+            GetLinkSourceFromAnchor = CStr(links(i))
+            Exit Function
+        End If
+    End If
+
+    normalizedToken = NormalizeLinkText(token)
+
+    For i = LBound(links) To UBound(links)
+        normalizedLink = NormalizeLinkText(CStr(links(i)))
+
+        If InStr(1, normalizedLink, normalizedToken, vbTextCompare) > 0 Then
+            GetLinkSourceFromAnchor = CStr(links(i))
+            Exit Function
+        End If
+    Next i
+End Function
+
+Private Sub ImportTestResultFiles( _
+    ByVal wbReport As Workbook, _
+    ByVal files As Collection, _
+    ByVal updatedTypes As Object, _
+    ByRef importLog As String, _
+    ByRef issueLog As String)
+
+    Dim fileItem As Variant
+    Dim sourceWb As Workbook
+    Dim matchedCount As Long
+    Dim fileMatched As Boolean
+    Dim filePath As String
+    Dim sourceSheets As Object
+    Dim sourceSheet As Worksheet
+
+    For Each fileItem In files
+
+        filePath = CStr(fileItem)
+        fileMatched = False
+
+        On Error GoTo FileOpenError
+
+        Set sourceWb = modOfficeSafety.OpenWorkbookSafely( _
+            filePath, 0, True, True, False, False)
+
+        ' Index the source sheet names once (trimmed, case-insensitive).
+        Set sourceSheets = CreateObject("Scripting.Dictionary")
+        sourceSheets.CompareMode = vbTextCompare
+        For Each sourceSheet In sourceWb.Worksheets
+            sourceSheets(Trim$(sourceSheet.Name)) = True
+        Next sourceSheet
+
+        ' locale-safe
+        If sourceSheets.Exists(Trim$("Gasoline(E0) 4Phase")) Then
+
+            If ReplaceLinkByAnchor(wbReport, ANCHOR_WLTC_GAS_SHEET, _
+                ANCHOR_WLTC_GAS_CELL, filePath, importLog) Then
+                updatedTypes(U("0057,004C,0054,0043,6C7D,6CB9")) = True
+                fileMatched = True
+            End If
+
+            If ReplaceLinkByAnchor(wbReport, U("65B0,8BB0,5F55,5355"), _
+                ANCHOR_RAW_TEST_CELL, filePath, importLog) Then
+                updatedTypes(U("539F,59CB,8BD5,9A8C,6587,4EF6")) = True
+            End If
+        End If
+
+        ' locale-safe
+        If sourceSheets.Exists(Trim$("Diesel 4Phase")) Then
+            If ReplaceLinkByAnchor(wbReport, ANCHOR_WLTC_DIESEL_SHEET, _
+                ANCHOR_WLTC_DIESEL_CELL, filePath, importLog) Then
+                updatedTypes(U("0057,004C,0054,0043,67F4,6CB9")) = True
+                fileMatched = True
+            End If
+        End If
+
+        ' locale-safe
+        If sourceSheets.Exists(Trim$("Gasoline")) Then
+            If ReplaceLinkByAnchor(wbReport, ANCHOR_NEDC_GAS_SHEET, _
+                ANCHOR_NEDC_GAS_CELL, filePath, importLog) Then
+                updatedTypes(U("004E,0045,0044,0043,6C7D,6CB9")) = True
+                fileMatched = True
+            End If
+        End If
+
+        ' locale-safe
+        If sourceSheets.Exists(Trim$("Diesel")) Then
+            If ReplaceLinkByAnchor(wbReport, ANCHOR_NEDC_DIESEL_SHEET, _
+                ANCHOR_NEDC_DIESEL_CELL, filePath, importLog) Then
+                updatedTypes(U("004E,0045,0044,0043,67F4,6CB9")) = True
+                fileMatched = True
+            End If
+        End If
+
+        ' locale-safe
+        If sourceSheets.Exists(Trim$("VETS Report")) Then
+            If ReplaceLinkByAnchor(wbReport, ANCHOR_VETS_SHEET, _
+                ANCHOR_VETS_CELL, filePath, importLog) Then
+                updatedTypes("4#VETS") = True
+                fileMatched = True
+            End If
+        End If
+
+        ' locale-safe
+        If sourceSheets.Exists(Trim$(U("8BD5,9A8C,7ED3,679C"))) Then
+            If ReplaceLinkByAnchor(wbReport, U("6392,6C14"), _
+                ANCHOR_HEV_CELL, filePath, importLog) Then
+                updatedTypes(U("0048,0045,0056,8BD5,9A8C,7ED3,679C")) = True
+                fileMatched = True
+            End If
+        End If
+
+        sourceWb.Close SaveChanges:=False
+        Set sourceWb = Nothing
+
+        If fileMatched Then
+            matchedCount = matchedCount + 1
+        Else
+            AppendLog issueLog, _
+                U("8BD5,9A8C,7ED3,679C,6587,4EF6,672A,5339,914D,4EFB,4F55,5DF2,652F,6301,683C,5F0F,FF1A") & filePath
+        End If
+
+        GoTo NextFile
+
+FileOpenError:
+        AppendLog issueLog, _
+            U("65E0,6CD5,6253,5F00,8BD5,9A8C,7ED3,679C,6587,4EF6,FF1A") & filePath & _
+            U("FF1B,539F,56E0,FF1A") & Err.Description
+
+        On Error Resume Next
+        If Not sourceWb Is Nothing Then sourceWb.Close SaveChanges:=False
+        Set sourceWb = Nothing
+        Err.Clear
+        On Error GoTo 0
+
+NextFile:
+    Next fileItem
+
+    If matchedCount = 0 Then
+        AppendLog issueLog, U("6CA1,6709,4EFB,4F55,8BD5,9A8C,7ED3,679C,6587,4EF6,6210,529F,5339,914D,3002")
+    End If
+End Sub
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Sub RefreshAndRecalculate(ByVal wb As Workbook)
+
+    Dim links As Variant
+    Dim i As Long
+    Dim failureCount As Long
+    Dim failureDetails As String
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+    Dim refreshAllDetail As String
+
+    On Error GoTo RefreshFailed
+
+    links = wb.LinkSources(Type:=xlLinkTypeExcelLinks)
+
+    If IsArray(links) Then
+        For i = LBound(links) To UBound(links)
+            On Error Resume Next
+            Err.Clear
+            wb.UpdateLink Name:=CStr(links(i)), Type:=xlLinkTypeExcelLinks
+
+            If Err.Number <> 0 Then
+                failureCount = failureCount + 1
+                AppendLog failureDetails, CStr(links(i)) & " - " & Err.Description
+            End If
+
+            Err.Clear
+            On Error GoTo RefreshFailed
+        Next i
+    End If
+
+    If failureCount > 0 Then
+        Err.Raise vbObjectError + 1711, , _
+            U("5916,90E8,94FE,63A5,66F4,65B0,5931,8D25,FF1A") & vbCrLf & _
+            BuildLogPreview(failureDetails)
+    End If
+
+    RunWorkbookRefreshAll wb, refreshAllDetail
+    WaitForAsyncQueries
+
+    Application.Calculation = xlCalculationManual
+    RunFullRecalculation
+    WaitForCalculationComplete
+
+    Application.Calculation = xlCalculationManual
+    Exit Sub
+
+RefreshFailed:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+    Err.Raise failureNumber, failureSource, failureText
+End Sub
+
+Private Function PrepareRecordFormForOutput( _
+    ByVal wb As Workbook, _
+    ByRef preparationLog As String) As Boolean
+
+    Dim parameterWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim coefficientA As Double
+    Dim coefficientB As Double
+    Dim coefficientC As Double
+    Dim roadLoadChanged As Boolean
+
+    On Error GoTo PreparationFailed
+
+    Set recordWs = FindRecordFormWorksheet(wb)
+    If recordWs Is Nothing Then
+        AppendLog preparationLog, _
+            U("672A,627E,5230,201C,65B0,8BB0,5F55,5355,201D,5DE5,4F5C,8868,FF0C,65E0,6CD5,586B,5145,9053,8DEF,963B,529B,3002")
+        Exit Function
+    End If
+
+    ConfigureRecordFormPageSetup recordWs
+
+    Set parameterWs = FindWorksheetByNormalizedName(wb, U("53C2,6570"))
+    If parameterWs Is Nothing Then
+        AppendLog preparationLog, _
+            U("672A,627E,5230,201C,53C2,6570,201D,5DE5,4F5C,8868,FF0C,65E0,6CD5,8BFB,53D6,9053,8DEF,963B,529B,3002")
+        Exit Function
+    End If
+
+    If Not ReadChina6RoadLoadCoefficients( _
+        parameterWs, coefficientA, coefficientB, coefficientC) Then
+
+        AppendLog preparationLog, _
+            U("672A,80FD,4ECE,201C,53C2,6570,201D,8868,8BFB,53D6,5B8C,6574,7684,56FD,516D,9053,8DEF,963B,529B,0020,0041,002F,0042,002F,0043,3002")
+        Exit Function
+    End If
+
+    If Not WriteRoadLoadToEveryRecordForm( _
+        recordWs, coefficientA, coefficientB, coefficientC, roadLoadChanged) Then
+
+        AppendLog preparationLog, _
+            U("201C,65B0,8BB0,5F55,5355,201D,4E2D,672A,627E,5230,201C,76EE,6807,963B,529B,7CFB,6570,201D,9879,76EE,3002")
+        Exit Function
+    End If
+
+    ' Recalculate only when at least one road-load target actually changed.
+    ' Repeated print previews therefore do not trigger a full record-form recalc.
+    If roadLoadChanged Then recordWs.Calculate
+
+    PrepareRecordFormForOutput = True
+    Exit Function
+
+PreparationFailed:
+    AppendLog preparationLog, _
+        U("65B0,8BB0,5F55,5355,51C6,5907,5931,8D25,FF1A") & Err.Description
+End Function
+
+Private Sub ConfigureRecordFormPageSetup(ByVal ws As Worksheet)
+
+    Dim setupKey As String
+    Dim printCommunicationSuspended As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    setupKey = ws.Parent.FullName & "|" & ws.CodeName
+
+    ' Page setup is stable during one Excel session. Reapplying it before every
+    ' preview forces the printer driver to paginate the entire record form again.
+    If StrComp(mRecordFormPageSetupKey, setupKey, vbBinaryCompare) = 0 Then Exit Sub
+
+    On Error Resume Next
+    Err.Clear
+    Application.PrintCommunication = False
+    printCommunicationSuspended = (Err.Number = 0)
+    Err.Clear
+    On Error GoTo SetupFailed
+
+    ' Keep all existing manual page breaks, print area and Page Layout scaling.
+    ' V74 changes paper/margins only; the worksheet's current Zoom or Fit-to-page
+    ' mode remains exactly as configured by the user in Page Layout.
+    With ws.PageSetup
+        .PaperSize = xlPaperA4
+        .Orientation = xlPortrait
+        .LeftMargin = Application.CentimetersToPoints(0.7)
+        .RightMargin = Application.CentimetersToPoints(0.7)
+        .TopMargin = Application.CentimetersToPoints(0.7)
+        .BottomMargin = Application.CentimetersToPoints(0.7)
+        .HeaderMargin = Application.CentimetersToPoints(0.3)
+        .FooterMargin = Application.CentimetersToPoints(0.3)
+        .CenterHorizontally = True
+        .CenterVertically = False
+        .Order = xlDownThenOver
+    End With
+
+    If printCommunicationSuspended Then Application.PrintCommunication = True
+    mRecordFormPageSetupKey = setupKey
+    Exit Sub
+
+SetupFailed:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    On Error Resume Next
+    If printCommunicationSuspended Then Application.PrintCommunication = True
+    On Error GoTo 0
+
+    Err.Raise failureNumber, failureSource, failureText
+End Sub
+
+Private Function ReadChina6RoadLoadCoefficients( _
+    ByVal parameterWs As Worksheet, _
+    ByRef coefficientA As Double, _
+    ByRef coefficientB As Double, _
+    ByRef coefficientC As Double) As Boolean
+
+    Dim usedArea As Range
+    Dim oneCell As Range
+    Dim anchorRow As Long
+    Dim sourceRow As Long
+    Dim firstColumn As Long
+    Dim lastColumn As Long
+    Dim rowIndex As Long
+    Dim columnIndex As Long
+    Dim rowHasChina6 As Boolean
+
+    Set usedArea = parameterWs.UsedRange
+    firstColumn = usedArea.Column
+    lastColumn = usedArea.Column + usedArea.Columns.Count - 1
+
+    For Each oneCell In usedArea.Cells
+        If Not IsError(oneCell.Value) Then
+            If InStr(1, Trim$(CStr(oneCell.Value2)), _
+                     U("9053,8DEF,963B,529B"), vbTextCompare) > 0 Then
+                anchorRow = oneCell.Row
+                Exit For
+            End If
+        End If
+    Next oneCell
+
+    If anchorRow = 0 Then Exit Function
+
+    sourceRow = anchorRow
+
+    For rowIndex = anchorRow To _
+        Application.Min(anchorRow + 5, usedArea.Row + usedArea.Rows.Count - 1)
+
+        rowHasChina6 = False
+
+        For columnIndex = firstColumn To lastColumn
+            If Not IsError(parameterWs.Cells(rowIndex, columnIndex).Value) Then
+                If InStr(1, Trim$(CStr(parameterWs.Cells(rowIndex, columnIndex).Value2)), _
+                         U("56FD,516D"), vbTextCompare) > 0 Then
+                    rowHasChina6 = True
+                    Exit For
+                End If
+            End If
+        Next columnIndex
+
+        If rowHasChina6 Then
+            sourceRow = rowIndex
+            Exit For
+        End If
+    Next rowIndex
+
+    If Not FindRoadLoadCoefficientOnRow( _
+        parameterWs, sourceRow, firstColumn, lastColumn, "A", coefficientA) Then Exit Function
+
+    If Not FindRoadLoadCoefficientOnRow( _
+        parameterWs, sourceRow, firstColumn, lastColumn, "B", coefficientB) Then Exit Function
+
+    If Not FindRoadLoadCoefficientOnRow( _
+        parameterWs, sourceRow, firstColumn, lastColumn, "C", coefficientC) Then Exit Function
+
+    ReadChina6RoadLoadCoefficients = True
+End Function
+
+Private Function FindRoadLoadCoefficientOnRow( _
+    ByVal ws As Worksheet, _
+    ByVal sourceRow As Long, _
+    ByVal firstColumn As Long, _
+    ByVal lastColumn As Long, _
+    ByVal coefficientName As String, _
+    ByRef coefficientValue As Double) As Boolean
+
+    Dim columnIndex As Long
+    Dim offsetIndex As Long
+    Dim cellText As String
+    Dim adjacentValue As Variant
+
+    For columnIndex = firstColumn To lastColumn
+        If Not IsError(ws.Cells(sourceRow, columnIndex).Value) Then
+            cellText = Trim$(CStr(ws.Cells(sourceRow, columnIndex).Value2))
+
+            If TryExtractNamedRoadLoadCoefficient( _
+                cellText, coefficientName, coefficientValue) Then
+
+                FindRoadLoadCoefficientOnRow = True
+                Exit Function
+            End If
+
+            If IsRoadLoadCoefficientLabel(cellText, coefficientName) Then
+                For offsetIndex = 1 To 5
+                    If columnIndex + offsetIndex > lastColumn Then Exit For
+
+                    adjacentValue = ws.Cells(sourceRow, columnIndex + offsetIndex).Value2
+                    If TryParseRoadLoadCellValue( _
+                        adjacentValue, coefficientValue) Then
+
+                        FindRoadLoadCoefficientOnRow = True
+                        Exit Function
+                    End If
+                Next offsetIndex
+            End If
+        End If
+    Next columnIndex
+End Function
+
+Private Function TryExtractNamedRoadLoadCoefficient( _
+    ByVal sourceText As String, _
+    ByVal coefficientName As String, _
+    ByRef coefficientValue As Double) As Boolean
+
+    Dim normalizedText As String
+    Dim valueText As String
+
+    normalizedText = UCase$(Trim$(sourceText))
+    normalizedText = Replace(normalizedText, vbTab, vbNullString)
+    normalizedText = Replace(normalizedText, " ", vbNullString)
+    normalizedText = Replace(normalizedText, ChrW$(160), vbNullString)
+    normalizedText = Replace(normalizedText, U("3000"), vbNullString)
+    normalizedText = Replace(normalizedText, U("FF1A"), ":")
+    normalizedText = Replace(normalizedText, "=", ":")
+
+    If Left$(normalizedText, 2) <> UCase$(coefficientName) & ":" Then Exit Function
+
+    valueText = Mid$(normalizedText, 3)
+    If TryParseRoadLoadNumber(valueText, coefficientValue) Then
+        TryExtractNamedRoadLoadCoefficient = True
+    End If
+End Function
+
+Private Function TryParseRoadLoadNumber( _
+    ByVal sourceText As String, _
+    ByRef coefficientValue As Double) As Boolean
+
+    Static regexObject As Object
+    Dim matches As Object
+    Dim normalizedText As String
+
+    normalizedText = Replace(sourceText, ",", vbNullString)
+    normalizedText = Replace(normalizedText, U("FF0C"), vbNullString)
+
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = "[-+]?[0-9]+([.][0-9]+)?"
+    End If
+
+    Set matches = regexObject.Execute(normalizedText)
+    If matches.Count > 0 Then
+        coefficientValue = Val(matches(0).Value)
+        TryParseRoadLoadNumber = True
+    End If
+End Function
+
+Private Function TryParseRoadLoadCellValue( _
+    ByVal sourceValue As Variant, _
+    ByRef coefficientValue As Double) As Boolean
+
+    Static regexObject As Object
+    Dim normalizedText As String
+
+    If IsError(sourceValue) Or IsEmpty(sourceValue) Then Exit Function
+
+    If VarType(sourceValue) <> vbString Then
+        If IsNumeric(sourceValue) Then
+            coefficientValue = CDbl(sourceValue)
+            TryParseRoadLoadCellValue = True
+        End If
+        Exit Function
+    End If
+
+    normalizedText = Trim$(CStr(sourceValue))
+    normalizedText = Replace(normalizedText, " ", vbNullString)
+    normalizedText = Replace(normalizedText, ",", vbNullString)
+    normalizedText = Replace(normalizedText, U("FF0C"), vbNullString)
+
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = "^[-+]?[0-9]+([.][0-9]+)?$"
+    End If
+
+    If regexObject.Test(normalizedText) Then
+        coefficientValue = Val(normalizedText)
+        TryParseRoadLoadCellValue = True
+    End If
+End Function
+
+Private Function IsRoadLoadCoefficientLabel( _
+    ByVal sourceText As String, _
+    ByVal coefficientName As String) As Boolean
+
+    Dim normalizedText As String
+
+    normalizedText = UCase$(Trim$(sourceText))
+    normalizedText = Replace(normalizedText, vbTab, vbNullString)
+    normalizedText = Replace(normalizedText, " ", vbNullString)
+    normalizedText = Replace(normalizedText, ChrW$(160), vbNullString)
+    normalizedText = Replace(normalizedText, U("3000"), vbNullString)
+    normalizedText = Replace(normalizedText, U("FF1A"), ":")
+
+    IsRoadLoadCoefficientLabel = _
+        (normalizedText = UCase$(coefficientName) Or _
+         normalizedText = UCase$(coefficientName) & ":")
+End Function
+
+Private Function WriteRoadLoadToEveryRecordForm( _
+    ByVal recordWs As Worksheet, _
+    ByVal coefficientA As Double, _
+    ByVal coefficientB As Double, _
+    ByVal coefficientC As Double, _
+    ByRef valuesChanged As Boolean) As Boolean
+
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim targetText As String
+    Dim targetCount As Long
+    Dim roadLoadValueArea As Range
+    Dim displayText As String
+
+    valuesChanged = False
+    displayText = BuildRoadLoadDisplayText( _
+        coefficientA, coefficientB, coefficientC)
+    lastRow = recordWs.UsedRange.Row + recordWs.UsedRange.Rows.Count - 1
+
+    For rowIndex = 1 To lastRow
+        If Not IsError(recordWs.Cells(rowIndex, "B").Value) Then
+            targetText = Trim$(CStr(recordWs.Cells(rowIndex, "B").Value2))
+
+            If InStr(1, targetText, _
+                     U("76EE,6807,963B,529B,7CFB,6570"), vbTextCompare) > 0 Then
+
+                Set roadLoadValueArea = recordWs.Cells(rowIndex, "H").MergeArea
+
+                If roadLoadValueArea.Column = 8 And _
+                   roadLoadValueArea.Columns.Count >= 10 Then
+
+                    If StrComp(CStr(recordWs.Cells(rowIndex, "H").Value2), _
+                               displayText, vbBinaryCompare) <> 0 Then
+                        recordWs.Cells(rowIndex, "H").Value = displayText
+                        valuesChanged = True
+                    End If
+                Else
+                    If WriteRoadLoadNumericCell( _
+                        recordWs.Cells(rowIndex, "I"), coefficientA) Then
+                        valuesChanged = True
+                    End If
+                    If WriteRoadLoadNumericCell( _
+                        recordWs.Cells(rowIndex, "M"), coefficientB) Then
+                        valuesChanged = True
+                    End If
+                    If WriteRoadLoadNumericCell( _
+                        recordWs.Cells(rowIndex, "R"), coefficientC) Then
+                        valuesChanged = True
+                    End If
+                End If
+
+                targetCount = targetCount + 1
+            End If
+        End If
+    Next rowIndex
+
+    WriteRoadLoadToEveryRecordForm = (targetCount > 0)
+End Function
+
+Private Function WriteRoadLoadNumericCell( _
+    ByVal targetCell As Range, _
+    ByVal coefficientValue As Double) As Boolean
+
+    Dim currentValue As Variant
+
+    currentValue = targetCell.Value2
+
+    If IsNumeric(currentValue) Then
+        If Abs(CDbl(currentValue) - coefficientValue) < 0.000000001 Then
+            If StrComp(targetCell.NumberFormat, "0.#####", vbBinaryCompare) = 0 Then
+                Exit Function
+            End If
+        End If
+    End If
+
+    targetCell.Value2 = coefficientValue
+    targetCell.NumberFormat = "0.#####"
+    WriteRoadLoadNumericCell = True
+End Function
+
+Private Function BuildRoadLoadDisplayText( _
+    ByVal coefficientA As Double, _
+    ByVal coefficientB As Double, _
+    ByVal coefficientC As Double) As String
+
+    BuildRoadLoadDisplayText = _
+        "A" & U("FF1A") & Format$(coefficientA, "0.#####") & " N    " & _
+        "B" & U("FF1A") & Format$(coefficientB, "0.#####") & " N/(km/h)    " & _
+        "C" & U("FF1A") & Format$(coefficientC, "0.#####") & " N/(km/h)2"
+End Function
+
+Private Function TryGetApplicationBooleanProperty( _
+    ByVal propertyName As String, _
+    ByRef propertyValue As Boolean) As Boolean
+
+    Dim rawValue As Variant
+
+    On Error Resume Next
+    Err.Clear
+    rawValue = CallByName(Application, propertyName, VbGet)
+
+    If Err.Number = 0 Then
+        propertyValue = CBool(rawValue)
+        TryGetApplicationBooleanProperty = True
+    End If
+
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Sub TrySetApplicationBooleanProperty( _
+    ByVal propertyName As String, _
+    ByVal propertyValue As Boolean)
+
+    On Error Resume Next
+    Err.Clear
+    CallByName Application, propertyName, VbLet, propertyValue
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
+Private Sub RunFullRecalculation()
+
+    Dim rebuildFailureNumber As Long
+    Dim rebuildFailureDescription As String
+    Dim fullFailureNumber As Long
+    Dim fullFailureDescription As String
+
+    On Error Resume Next
+    Err.Clear
+    CallByName Application, "CalculateFullRebuild", VbMethod
+    rebuildFailureNumber = Err.Number
+    rebuildFailureDescription = Err.Description
+    Err.Clear
+
+    If rebuildFailureNumber = 0 Then
+        On Error GoTo 0
+        Exit Sub
+    End If
+
+    CallByName Application, "CalculateFull", VbMethod
+    fullFailureNumber = Err.Number
+    fullFailureDescription = Err.Description
+    Err.Clear
+
+    If fullFailureNumber = 0 Then
+        On Error GoTo 0
+        Exit Sub
+    End If
+
+    Application.Calculate
+    fullFailureNumber = Err.Number
+    If Err.Description <> vbNullString Then _
+        fullFailureDescription = Err.Description
+    Err.Clear
+    On Error GoTo 0
+
+    If fullFailureNumber <> 0 Then
+        Err.Raise fullFailureNumber, , _
+            fullFailureDescription & U("FF1B,0043,0061,006C,0063,0075,006C,0061,0074,0065,0046,0075,006C,006C,0052,0065,0062,0075,0069,006C,0064,5931,8D25,FF1A") & _
+            CStr(rebuildFailureNumber) & " - " & rebuildFailureDescription
+    End If
+End Sub
+
+Private Function TryGetCalculationState( _
+    ByRef calculationStateValue As Long) As Boolean
+
+    Dim rawValue As Variant
+
+    On Error Resume Next
+    Err.Clear
+    rawValue = CallByName(Application, "CalculationState", VbGet)
+
+    If Err.Number = 0 Then
+        calculationStateValue = CLng(rawValue)
+        TryGetCalculationState = True
+    End If
+
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Sub WaitForAsyncQueries()
+
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    ' CalculateUntilAsyncQueriesDone is unavailable in some older Excel
+    ' object libraries. Error 438 means "not supported" and is harmless.
+    On Error Resume Next
+    Err.Clear
+    CallByName Application, "CalculateUntilAsyncQueriesDone", VbMethod
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+    Err.Clear
+    On Error GoTo 0
+
+    If failureNumber <> 0 And failureNumber <> 438 Then
+        Err.Raise failureNumber, failureSource, failureText
+    End If
+End Sub
+
+Private Function RunWorkbookRefreshAll( _
+    ByVal wb As Workbook, _
+    ByRef detailText As String) As Boolean
+
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureDescription As String
+
+    detailText = vbNullString
+
+    On Error Resume Next
+    Err.Clear
+    CallByName wb, "RefreshAll", VbMethod
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureDescription = Err.Description
+    Err.Clear
+    On Error GoTo 0
+
+    If failureNumber = 0 Then
+        RunWorkbookRefreshAll = True
+        Exit Function
+    End If
+
+    If failureNumber = 438 Then
+        detailText = CStr(failureNumber) & " - " & failureDescription
+        Exit Function
+    End If
+
+    Err.Raise failureNumber, failureSource, failureDescription
+End Function
+
+Private Sub WaitForCalculationComplete()
+
+    Dim startedAt As Date
+    Dim calculationStateValue As Long
+
+    ' Some compatible VBA hosts do not expose CalculationState. In that
+    ' case the calculation command itself has already run, so do not turn
+    ' an optional status property into error 438.
+    If Not TryGetCalculationState(calculationStateValue) Then
+        DoEvents
+        Exit Sub
+    End If
+
+    startedAt = Now
+
+    Do While calculationStateValue <> xlDone
+        DoEvents
+
+        If DateDiff("s", startedAt, Now) >= CALCULATION_WAIT_TIMEOUT_SECONDS Then
+            Err.Raise vbObjectError + 1712, , _
+                U("7B49,5F85,0045,0078,0063,0065,006C,8BA1,7B97,5B8C,6210,8D85,65F6,FF0C,5DF2,505C,6B62,751F,6210,3002")
+        End If
+
+        If Not TryGetCalculationState(calculationStateValue) Then Exit Do
+    Loop
+End Sub
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Sub CheckCoreParameters( _
+    ByVal wb As Workbook, _
+    ByRef issueLog As String)
+
+    CheckRequiredCell wb, U("53C2,6570"), "H6", U("4EFB,52A1,5355,7F16,53F7"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H9", U("53D7,68C0,5355,4F4D"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H14", U("8F66,8F86,7C7B,578B"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H15", U("6837,54C1,540D,79F0"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H16", U("6837,54C1,578B,53F7"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H21", U("6574,5907,8D28,91CF"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H22", U("6D4B,8BD5,8D28,91CF"), issueLog
+    CheckRequiredCell wb, U("53C2,6570"), "H31", U("53D1,52A8,673A,578B,53F7"), issueLog
+End Sub
+
+Private Sub CheckImportedResultData( _
+    ByVal wb As Workbook, _
+    ByVal updatedTypes As Object, _
+    ByRef issueLog As String)
+
+    Dim dateOutputRange As Range
+    Dim validateDateOutput As Boolean
+
+    If WorksheetExists(wb, "DATE") Then
+        If wb.Worksheets("DATE").Visible = xlSheetVisible Then
+            Set dateOutputRange = GetEffectiveReportOutputRange(wb.Worksheets("DATE"))
+            If Not dateOutputRange Is Nothing Then
+                validateDateOutput = True
+            End If
+        End If
+    End If
+
+    ' Imported helper data is checked only when it belongs to a visible Page
+    ' Layout output area. Hidden DATE sheets and non-print helper cells do not
+    ' block report generation; visible report formulas remain checked separately.
+    If validateDateOutput Then
+        If updatedTypes.Exists(U("0057,004C,0054,0043,6C7D,6CB9")) Then
+            CheckRequiredCell wb, "DATE", "P2", U("0057,004C,0054,0043,6C7D,6CB9,0056,0049,004E"), issueLog
+            CheckRequiredCell wb, "DATE", "P5", U("0057,004C,0054,0043,6C7D,6CB9,8BD5,9A8C,65E5,671F"), issueLog
+            CheckRequiredCell wb, "DATE", "P6", U("0057,004C,0054,0043,6C7D,6CB9,91CC,7A0B"), issueLog
+            CheckRequiredRange wb, "DATE", "P10:P16", U("0057,004C,0054,0043,6C7D,6CB9,6392,653E,7ED3,679C"), issueLog
+        End If
+
+        If updatedTypes.Exists(U("0057,004C,0054,0043,67F4,6CB9")) Then
+            CheckRequiredCell wb, "DATE", "T2", U("0057,004C,0054,0043,67F4,6CB9,0056,0049,004E"), issueLog
+            CheckRequiredCell wb, "DATE", "T5", U("0057,004C,0054,0043,67F4,6CB9,8BD5,9A8C,65E5,671F"), issueLog
+            CheckRequiredCell wb, "DATE", "T6", U("0057,004C,0054,0043,67F4,6CB9,91CC,7A0B"), issueLog
+            CheckRequiredRange wb, "DATE", "T10:T16", U("0057,004C,0054,0043,67F4,6CB9,6392,653E,7ED3,679C"), issueLog
+        End If
+
+        If updatedTypes.Exists(U("004E,0045,0044,0043,6C7D,6CB9")) Then
+            CheckRequiredCell wb, "DATE", "U2", U("004E,0045,0044,0043,6C7D,6CB9,0056,0049,004E"), issueLog
+            CheckRequiredCell wb, "DATE", "U5", U("004E,0045,0044,0043,6C7D,6CB9,8BD5,9A8C,65E5,671F"), issueLog
+            CheckRequiredRange wb, "DATE", "U10:U15", U("004E,0045,0044,0043,6C7D,6CB9,7ED3,679C"), issueLog
+        End If
+
+        If updatedTypes.Exists(U("004E,0045,0044,0043,67F4,6CB9")) Then
+            CheckRequiredCell wb, "DATE", "V2", U("004E,0045,0044,0043,67F4,6CB9,0056,0049,004E"), issueLog
+            CheckRequiredCell wb, "DATE", "V5", U("004E,0045,0044,0043,67F4,6CB9,8BD5,9A8C,65E5,671F"), issueLog
+            CheckRequiredRange wb, "DATE", "V10:V16", U("004E,0045,0044,0043,67F4,6CB9,7ED3,679C"), issueLog
+        End If
+
+        If updatedTypes.Exists("4#VETS") Then
+            CheckRequiredCell wb, "DATE", "W2", U("0034,0023,8BD5,9A8C,0056,0049,004E"), issueLog
+            CheckRequiredCell wb, "DATE", "W5", U("0034,0023,8BD5,9A8C,65E5,671F"), issueLog
+            CheckRequiredRange wb, "DATE", "W10:W16", U("0034,0023,8BD5,9A8C,7ED3,679C"), issueLog
+        End If
+    End If
+
+    If updatedTypes.Exists(U("0048,0045,0056,8BD5,9A8C,7ED3,679C")) Then
+        CheckRequiredRange wb, U("6392,6C14"), "K96:K102", U("6392,6C14,6C61,67D3,7269,7ED3,679C"), issueLog
+        CheckRequiredRange wb, U("6392,6C14"), "K109:W109", U("0043,004F,0032,5206,9636,6BB5,53CA,7EFC,5408,7ED3,679C"), issueLog
+    End If
+End Sub
+Private Function CheckFormulaErrors( _
+    ByVal wb As Workbook, _
+    ByRef issueLog As String) As Long
+
+    Dim ws As Worksheet
+    Dim validationRange As Range
+    Dim errorCells As Range
+    Dim cell As Range
+    Dim shown As Long
+    Dim countAll As Long
+    Dim errorCellCount As Long
+
+    Set mPdfConfigCache = CreateObject("Scripting.Dictionary")
+
+    For Each ws In wb.Worksheets
+        If ShouldCheckFormulaSheet(wb, ws.Name) Then
+            Set validationRange = Nothing
+            Set errorCells = Nothing
+
+            On Error Resume Next
+            Set validationRange = GetEffectiveReportOutputRange(ws)
+            If Not validationRange Is Nothing Then
+                Set validationRange = Intersect(validationRange, ws.UsedRange)
+            End If
+            On Error GoTo 0
+
+            ' A hidden sheet or a sheet with no effective output area is not
+            ' part of the generated report and therefore cannot block export.
+            If Not validationRange Is Nothing Then
+                On Error Resume Next
+                Set errorCells = validationRange.SpecialCells( _
+                    Type:=xlCellTypeFormulas, _
+                    Value:=xlErrors)
+                On Error GoTo 0
+            End If
+
+            If Not errorCells Is Nothing Then
+                errorCellCount = 0
+                shown = 0
+
+                For Each cell In errorCells.Cells
+                    If IsRangeEligibleForReportOutput(ws, cell) Then
+                        errorCellCount = errorCellCount + 1
+                        If shown < 20 Then
+                            AppendLog issueLog, _
+                                U("516C,5F0F,9519,8BEF,FF1A") & ws.Name & "!" & _
+                                cell.Address(False, False) & " = " & _
+                                CStr(cell.Text)
+                            shown = shown + 1
+                        End If
+                    End If
+                Next cell
+
+                countAll = countAll + errorCellCount
+                If errorCellCount > 20 Then
+                    AppendLog issueLog, _
+                        U("5DE5,4F5C,8868,201C") & ws.Name & U("201D,8FD8,6709") & _
+                        (errorCellCount - 20) & U("4E2A,516C,5F0F,9519,8BEF,672A,9010,9879,5217,51FA,3002")
+                End If
+            End If
+        End If
+    Next ws
+
+    CheckFormulaErrors = countAll
+End Function
+
+Private Function ShouldCheckFormulaSheet( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String) As Boolean
+
+    If Not WorksheetExists(wb, sheetName) Then Exit Function
+    If wb.Worksheets(sheetName).Visible <> xlSheetVisible Then Exit Function
+
+    If sheetName = U("53C2,6570") Then
+        ShouldCheckFormulaSheet = True
+        Exit Function
+    End If
+
+    ShouldCheckFormulaSheet = IsConfiguredForPdf(wb, sheetName)
+End Function
+
+Private Sub CheckRequiredCell( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String, _
+    ByVal itemName As String, _
+    ByRef issueLog As String)
+
+    Dim ws As Worksheet
+    Dim targetCell As Range
+
+    If Not WorksheetExists(wb, sheetName) Then
+        AppendLog issueLog, U("7F3A,5C11,5DE5,4F5C,8868,FF1A,201C") & sheetName & U("201D,3002")
+        Exit Sub
+    End If
+
+    Set ws = wb.Worksheets(sheetName)
+    If ws.Visible <> xlSheetVisible Then Exit Sub
+
+    On Error GoTo InvalidTarget
+    Set targetCell = ws.Range(cellAddress)
+    If Not IsRangeEligibleForReportOutput(ws, targetCell) Then Exit Sub
+
+    If Not CellHasValidValue(targetCell) Then
+        AppendLog issueLog, _
+            U("5FC5,586B,9879,4E3A,7A7A,6216,9519,8BEF,FF1A") & itemName & _
+            U("FF08") & sheetName & "!" & cellAddress & U("FF09")
+    End If
+    Exit Sub
+
+InvalidTarget:
+    ' Invalid or non-output addresses are outside the report-validation scope.
+End Sub
+
+Private Sub CheckRequiredRange( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String, _
+    ByVal rangeAddress As String, _
+    ByVal itemName As String, _
+    ByRef issueLog As String)
+
+    Dim ws As Worksheet
+    Dim rng As Range
+    Dim cell As Range
+    Dim invalidCount As Long
+    Dim eligibleCount As Long
+
+    If Not WorksheetExists(wb, sheetName) Then
+        AppendLog issueLog, U("7F3A,5C11,5DE5,4F5C,8868,FF1A,201C") & sheetName & U("201D,3002")
+        Exit Sub
+    End If
+
+    Set ws = wb.Worksheets(sheetName)
+    If ws.Visible <> xlSheetVisible Then Exit Sub
+
+    On Error GoTo InvalidTarget
+    Set rng = ws.Range(rangeAddress)
+
+    For Each cell In rng.Cells
+        If IsRangeEligibleForReportOutput(ws, cell) Then
+            eligibleCount = eligibleCount + 1
+            If Not CellHasValidValue(cell) Then invalidCount = invalidCount + 1
+        End If
+    Next cell
+
+    If eligibleCount = 0 Then Exit Sub
+
+    If invalidCount > 0 Then
+        AppendLog issueLog, _
+            U("6570,636E,533A,57DF,4E3A,7A7A,6216,5305,542B,9519,8BEF,FF1A") & itemName & _
+            U("FF08") & sheetName & "!" & rangeAddress & U("FF0C,65E0,6548,5355,5143,683C,6570,FF1A") & _
+            CStr(invalidCount) & U("FF09")
+    End If
+    Exit Sub
+
+InvalidTarget:
+    ' Invalid or non-output ranges are outside the report-validation scope.
+End Sub
+
+Private Function CellHasValidValue(ByVal targetCell As Range) As Boolean
+
+    Dim valueText As String
+
+    If IsError(targetCell.Value) Then Exit Function
+    If IsEmpty(targetCell.Value) Then Exit Function
+
+    valueText = Trim$(CStr(targetCell.Value2))
+
+    If valueText = vbNullString Then Exit Function
+    If valueText = "-" Or valueText = "--" Or valueText = U("2014") Or valueText = U("2014,2014") Then Exit Function
+
+    CellHasValidValue = True
+End Function
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Sub InsertVehiclePhotos( _
+    ByVal wb As Workbook, _
+    ByVal photoFolder As String, _
+    ByRef photoLog As String)
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim sheetName As String
+    Dim targetReportName As String
+    Dim photoMode As String
+    Dim headerCell As String
+    Dim configuredLeftArea As String
+    Dim configuredRightArea As String
+    Dim leftArea As String
+    Dim rightArea As String
+    Dim leftKeywords As String
+    Dim rightKeywords As String
+    Dim leftPhoto As String
+    Dim rightPhoto As String
+    Dim allPhotos As Collection
+    Dim ws As Worksheet
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    leftKeywords = CStr(settingsWs.Range("B3").Value)
+    rightKeywords = CStr(settingsWs.Range("B4").Value)
+
+    Set allPhotos = ListImageFiles(photoFolder)
+
+    If allPhotos.Count = 0 Then
+        AppendLog photoLog, U("7167,7247,6587,4EF6,5939,4E2D,6CA1,6709,627E,5230,004A,0050,0047,3001,004A,0050,0045,0047,3001,0050,004E,0047,6216,0042,004D,0050,56FE,7247,3002")
+        Exit Sub
+    End If
+
+    leftPhoto = FindPhotoByKeywords(allPhotos, leftKeywords)
+    rightPhoto = FindPhotoByKeywords(allPhotos, rightKeywords)
+
+    If leftPhoto = vbNullString Then leftPhoto = CStr(allPhotos(1))
+
+    If rightPhoto = vbNullString And allPhotos.Count >= 2 Then
+        If StrComp(CStr(allPhotos(2)), leftPhoto, vbTextCompare) <> 0 Then
+            rightPhoto = CStr(allPhotos(2))
+        End If
+    End If
+
+    If rightPhoto = leftPhoto Then rightPhoto = vbNullString
+
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        sheetName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        photoMode = Trim$(CStr(settingsWs.Cells(rowIndex, "C").Value))
+        configuredLeftArea = Trim$(CStr(settingsWs.Cells(rowIndex, "F").Value))
+        configuredRightArea = Trim$(CStr(settingsWs.Cells(rowIndex, "G").Value))
+
+        If sheetName <> vbNullString And _
+           ShouldInsertPhoto(wb, rowIndex, photoMode) Then
+
+            If ResolvePhotoTargetConfiguration( _
+                wb, sheetName, configuredLeftArea, configuredRightArea, _
+                targetReportName, headerCell, leftArea, rightArea) Then
+
+                Set ws = wb.Worksheets(targetReportName)
+
+                If ws.Visible = xlSheetVisible Then
+                    ReplaceAutoPhotosSafely ws, leftPhoto, rightPhoto, _
+                        leftArea, rightArea
+                End If
+            Else
+                AppendLog photoLog, _
+                    BuildPhotoTargetWarning(wb, sheetName, targetReportName)
+            End If
+        End If
+
+        Set ws = Nothing
+        targetReportName = vbNullString
+        headerCell = vbNullString
+        leftArea = vbNullString
+        rightArea = vbNullString
+    Next rowIndex
+End Sub
+
+Private Function ShouldInsertPhoto( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long, _
+    ByVal photoMode As String) As Boolean
+
+    Select Case LCase$(Trim$(photoMode))
+        Case U("662F"), "yes", "y", "1", "true"
+            ShouldInsertPhoto = True
+        Case U("81EA,52A8")
+            ShouldInsertPhoto = ShouldExportConfigRow(wb, configRow)
+        Case Else
+            ShouldInsertPhoto = False
+    End Select
+End Function
+
+' Manual photo selection has priority over report-number-based automatic output.
+' A selected photo should be inserted immediately so the operator can adjust
+' the report layout before the final PDF is generated.  Only an explicit No
+' setting disables insertion.  Whether a PDF is exported is still controlled
+' separately by the report number on the Parameters sheet.
+Private Function ShouldInsertSelectedPhoto( _
+    ByVal photoMode As String, _
+    ByVal leftPath As String, _
+    ByVal rightPath As String) As Boolean
+
+    If Trim$(leftPath) = vbNullString And Trim$(rightPath) = vbNullString Then
+        ShouldInsertSelectedPhoto = False
+        Exit Function
+    End If
+
+    Select Case LCase$(Trim$(photoMode))
+        Case U("5426"), "no", "n", "0", "false"
+            ShouldInsertSelectedPhoto = False
+        Case Else
+            ShouldInsertSelectedPhoto = True
+    End Select
+End Function
+
+Private Sub InsertPictureIntoRange( _
+    ByVal ws As Worksheet, _
+    ByVal picturePath As String, _
+    ByVal targetAddress As String, _
+    ByVal shapeName As String)
+
+    Dim targetRange As Range
+    Dim pic As Object
+    Dim widthRatio As Double
+    Dim heightRatio As Double
+    Dim scaleRatio As Double
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    If Trim$(picturePath) = vbNullString Then Exit Sub
+    If Trim$(targetAddress) = vbNullString Then Exit Sub
+
+    On Error GoTo InsertFailed
+
+    If Not FilePathExists(picturePath) Then
+        Err.Raise vbObjectError + 1410, , _
+            U("7167,7247,6587,4EF6,4E0D,5B58,5728,FF1A") & picturePath
+    End If
+
+    Set targetRange = ws.Range(targetAddress)
+    If targetRange Is Nothing Then
+        Err.Raise vbObjectError + 1411, , _
+            U("7167,7247,63D2,5165,533A,57DF,65E0,6548,FF1A") & targetAddress
+    End If
+
+    If targetRange.Width <= 0 Or targetRange.Height <= 0 Then
+        Err.Raise vbObjectError + 1412, , _
+            U("7167,7247,63D2,5165,533A,57DF,5C3A,5BF8,65E0,6548,FF1A") & targetAddress
+    End If
+
+    Set pic = ws.Shapes.AddPicture( _
+        Filename:=picturePath, _
+        LinkToFile:=msoFalse, _
+        SaveWithDocument:=msoTrue, _
+        Left:=targetRange.Left, _
+        Top:=targetRange.Top, _
+        Width:=-1, _
+        Height:=-1)
+
+    pic.Name = shapeName
+
+    ' Preserve the original source path inside the embedded picture.
+    On Error Resume Next
+    pic.AlternativeText = PHOTO_SOURCE_META_PREFIX & picturePath
+    Err.Clear
+    On Error GoTo InsertFailed
+
+    pic.LockAspectRatio = msoTrue
+
+    ' Placement is optional. Invoke it late so an older object library cannot
+    ' stop the project at compile time or block picture insertion at run time.
+    On Error Resume Next
+    CallByName pic, "Placement", VbLet, xlMoveAndSize
+    Err.Clear
+    On Error GoTo InsertFailed
+
+    If pic.Width <= 0 Or pic.Height <= 0 Then
+        Err.Raise vbObjectError + 1413, , _
+            U("7167,7247,539F,59CB,5C3A,5BF8,65E0,6548,3002")
+    End If
+
+    widthRatio = targetRange.Width / pic.Width
+    heightRatio = targetRange.Height / pic.Height
+
+    If widthRatio < heightRatio Then
+        scaleRatio = widthRatio
+    Else
+        scaleRatio = heightRatio
+    End If
+
+    If scaleRatio <= 0 Then
+        Err.Raise vbObjectError + 1414, , _
+            U("7167,7247,7F29,653E,6BD4,4F8B,65E0,6548,3002")
+    End If
+
+    ' LockAspectRatio is enabled, so changing Width scales both dimensions.
+    pic.Width = pic.Width * scaleRatio
+    pic.Left = targetRange.Left + (targetRange.Width - pic.Width) / 2
+    pic.Top = targetRange.Top + (targetRange.Height - pic.Height) / 2
+    Exit Sub
+
+InsertFailed:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    On Error Resume Next
+    If Not pic Is Nothing Then pic.Delete
+    On Error GoTo 0
+
+    Err.Raise failureNumber, failureSource, failureText
+End Sub
+
+Private Sub DeleteAutoPhotos(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim allShapes As Object
+    Dim oneShape As Object
+
+    ' PERF: the Shapes collection and each item are resolved once instead of
+    ' twice per iteration. The deleted shapes are exactly the same.
+    Set allShapes = ws.Shapes
+
+    For i = allShapes.Count To 1 Step -1
+        Set oneShape = allShapes(i)
+        If Left$(oneShape.Name, Len(PHOTO_PREFIX)) = PHOTO_PREFIX Then
+            oneShape.Delete
+        End If
+    Next i
+End Sub
+
+Private Sub ReplaceAutoPhotosSafely( _
+    ByVal ws As Worksheet, _
+    ByVal leftPhoto As String, _
+    ByVal rightPhoto As String, _
+    ByVal leftArea As String, _
+    ByVal rightArea As String)
+
+    Const STAGING_PREFIX As String = "ER88_PHOTO_STAGE_"
+
+    If Trim$(leftPhoto) = vbNullString And Trim$(rightPhoto) = vbNullString Then Exit Sub
+    If leftPhoto <> vbNullString And Not FilePathExists(leftPhoto) Then
+        Err.Raise vbObjectError + 1415, "ReplaceAutoPhotosSafely", _
+            U("672A,627E,5230,914D,7F6E,7684,5DE6,4FA7,7167,7247,FF1A") & leftPhoto
+    End If
+    If rightPhoto <> vbNullString And Not FilePathExists(rightPhoto) Then
+        Err.Raise vbObjectError + 1416, "ReplaceAutoPhotosSafely", _
+            U("672A,627E,5230,914D,7F6E,7684,53F3,4FA7,7167,7247,FF1A") & rightPhoto
+    End If
+
+    On Error GoTo ReplaceFailed
+
+    If rightPhoto = vbNullString Or leftPhoto = vbNullString Then
+        If leftPhoto = vbNullString Then leftPhoto = rightPhoto
+        InsertPictureIntoRange ws, leftPhoto, _
+            RangeUnionAddress(leftArea, rightArea), STAGING_PREFIX & "ONE"
+    Else
+        InsertPictureIntoRange ws, leftPhoto, leftArea, STAGING_PREFIX & "LEFT"
+        InsertPictureIntoRange ws, rightPhoto, rightArea, STAGING_PREFIX & "RIGHT"
+    End If
+
+    DeleteAutoPhotosExcept ws, STAGING_PREFIX
+    If rightPhoto = vbNullString Or leftPhoto = vbNullString Then
+        ws.Shapes(STAGING_PREFIX & "ONE").Name = PHOTO_PREFIX & "ONE"
+    Else
+        ws.Shapes(STAGING_PREFIX & "LEFT").Name = PHOTO_PREFIX & "LEFT"
+        ws.Shapes(STAGING_PREFIX & "RIGHT").Name = PHOTO_PREFIX & "RIGHT"
+    End If
+    Exit Sub
+
+ReplaceFailed:
+    DeletePhotosWithPrefix ws, STAGING_PREFIX
+    Err.Raise Err.Number, "ReplaceAutoPhotosSafely", Err.Description
+End Sub
+
+Private Sub DeletePhotosWithPrefix(ByVal ws As Worksheet, ByVal namePrefix As String)
+
+    Dim i As Long
+
+    For i = ws.Shapes.Count To 1 Step -1
+        If Left$(ws.Shapes(i).Name, Len(namePrefix)) = namePrefix Then
+            ws.Shapes(i).Delete
+        End If
+    Next i
+End Sub
+
+Private Sub DeleteAutoPhotosExcept(ByVal ws As Worksheet, ByVal retainedPrefix As String)
+
+    Dim i As Long
+
+    For i = ws.Shapes.Count To 1 Step -1
+        If Left$(ws.Shapes(i).Name, Len(PHOTO_PREFIX)) = PHOTO_PREFIX And _
+           (retainedPrefix = vbNullString Or _
+            Left$(ws.Shapes(i).Name, Len(retainedPrefix)) <> retainedPrefix) Then
+
+            ws.Shapes(i).Delete
+        End If
+    Next i
+End Sub
+
+Private Function ListImageFiles(ByVal folderPath As String) As Collection
+
+    Dim files As New Collection
+    Dim fileName As String
+    Dim extensionName As String
+
+    folderPath = RemoveTrailingSlash(folderPath)
+    fileName = Dir(folderPath & "\*.*")
+
+    Do While fileName <> vbNullString
+        extensionName = LCase$(Mid$(fileName, InStrRev(fileName, ".") + 1))
+
+        If extensionName = "jpg" Or extensionName = "jpeg" Or _
+           extensionName = "png" Or extensionName = "bmp" Then
+            files.Add folderPath & "\" & fileName
+        End If
+
+        fileName = Dir
+    Loop
+
+    Set ListImageFiles = files
+End Function
+
+Private Function FindPhotoByKeywords( _
+    ByVal files As Collection, _
+    ByVal keywordExpression As String) As String
+
+    Dim keywords As Variant
+    Dim keywordItem As Variant
+    Dim fileItem As Variant
+    Dim normalizedExpression As String
+
+    normalizedExpression = Replace(keywordExpression, U("FF5C"), "|")
+    keywords = Split(normalizedExpression, "|")
+
+    For Each fileItem In files
+        For Each keywordItem In keywords
+            If Trim$(CStr(keywordItem)) <> vbNullString Then
+                If InStr(1, GetFileName(CStr(fileItem)), _
+                    Trim$(CStr(keywordItem)), vbTextCompare) > 0 Then
+
+                    FindPhotoByKeywords = CStr(fileItem)
+                    Exit Function
+                End If
+            End If
+        Next keywordItem
+    Next fileItem
+End Function
+
+Private Function RangeUnionAddress( _
+    ByVal leftAddress As String, _
+    ByVal rightAddress As String) As String
+
+    Dim leftStart As String
+    Dim rightEnd As String
+
+    leftStart = Split(leftAddress, ":")(0)
+    rightEnd = Split(rightAddress, ":")(1)
+    RangeUnionAddress = leftStart & ":" & rightEnd
+End Function
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Sub CreateArchiveWithoutLinks( _
+    ByVal sourceWb As Workbook, _
+    ByVal archivePath As String)
+
+    Dim tempArchivePath As String
+    Dim archiveWb As Workbook
+    Dim oldDisplayAlerts As Boolean
+    Dim failureNumber As Long
+    Dim failureDescription As String
+
+    oldDisplayAlerts = Application.DisplayAlerts
+    On Error GoTo ArchiveFailed
+
+    If Dir(archivePath) <> vbNullString Then
+        Err.Raise vbObjectError + 1202, , _
+            U("5F52,6863,76EE,6807,6587,4EF6,5DF2,5B58,5728,FF0C,4E0D,4F1A,8986,76D6,FF1A") & archivePath
+    End If
+
+    tempArchivePath = BuildUniqueTemporaryPath( _
+        GetFolderPath(archivePath), _
+        U("007E,5F52,6863,4E34,65F6,6587,4EF6,005F"), ".xlsm")
+
+    SaveWorkbookCopyOrRaise sourceWb, tempArchivePath
+
+    Set archiveWb = modOfficeSafety.OpenWorkbookSafely( _
+        tempArchivePath, 0, False, True, False, False)
+
+    BreakAllExcelLinks archiveWb
+    RemoveArchiveExternalMetadata archiveWb
+    VerifyArchiveWithoutExternalReferences archiveWb
+
+    Application.DisplayAlerts = False
+    SaveWorkbookAsOrRaise archiveWb, archivePath, _
+        xlOpenXMLWorkbook
+    VerifyNonEmptyFile archivePath, U("65E0,94FE,63A5,5F52,6863,7248")
+    Application.DisplayAlerts = oldDisplayAlerts
+
+    archiveWb.Close SaveChanges:=False
+    DeleteFileIfExists tempArchivePath
+    Exit Sub
+
+ArchiveFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+
+    On Error Resume Next
+    Application.DisplayAlerts = oldDisplayAlerts
+    If Not archiveWb Is Nothing Then archiveWb.Close SaveChanges:=False
+    If tempArchivePath <> vbNullString Then DeleteFileIfExists tempArchivePath
+    On Error GoTo 0
+
+    Err.Raise failureNumber, , failureDescription
+End Sub
+
+Private Sub BreakAllExcelLinks(ByVal wb As Workbook)
+
+    BreakLinksByType wb, xlLinkTypeExcelLinks
+    BreakLinksByType wb, xlLinkTypeOLELinks
+End Sub
+
+Private Sub BreakLinksByType(ByVal wb As Workbook, ByVal linkType As XlLinkType)
+
+    Dim links As Variant
+    Dim i As Long
+
+    On Error Resume Next
+    links = wb.LinkSources(Type:=linkType)
+    On Error GoTo 0
+    If IsEmpty(links) Then Exit Sub
+
+    For i = LBound(links) To UBound(links)
+        wb.BreakLink Name:=CStr(links(i)), Type:=linkType
+    Next i
+End Sub
+
+Private Sub RemoveArchiveExternalMetadata(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim oneShape As Object
+
+    modReportPackage.RemoveReportPackageLogForArchive wb
+
+    For Each ws In wb.Worksheets
+        On Error Resume Next
+        ws.Hyperlinks.Delete
+        For Each oneShape In ws.Shapes
+            oneShape.AlternativeText = vbNullString
+            oneShape.Title = vbNullString
+        Next oneShape
+        On Error GoTo 0
+    Next ws
+
+    ScrubArchiveStoredPathMetadata wb
+End Sub
+
+Private Sub ScrubArchiveStoredPathMetadata(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim oneCell As Range
+
+    For Each ws In wb.Worksheets
+        If IsArchivePathMetadataSheet(ws.Name) Then
+            For Each oneCell In ws.UsedRange.Cells
+                If Not IsError(oneCell.Value2) Then
+                    If TextContainsStoredFilePath(CStr(oneCell.Value2)) Then
+                        If oneCell.MergeCells Then
+                            oneCell.MergeArea.ClearContents
+                        Else
+                            oneCell.ClearContents
+                        End If
+                    End If
+                End If
+            Next oneCell
+        End If
+    Next ws
+End Sub
+
+Private Function IsArchivePathMetadataSheet(ByVal sheetName As String) As Boolean
+
+    IsArchivePathMetadataSheet = _
+        (StrComp(sheetName, SETTINGS_SHEET, vbTextCompare) = 0 Or _
+         StrComp(sheetName, LinkMapSheetName(), vbTextCompare) = 0 Or _
+         StrComp(sheetName, PhotoMapSheetName(), vbTextCompare) = 0 Or _
+         StrComp(sheetName, CHECK_SHEET, vbTextCompare) = 0 Or _
+         StrComp(sheetName, _
+             U("80FD,8017,53C2,6570,8BBE,7F6E"), vbTextCompare) = 0)
+End Function
+
+Private Function TextContainsStoredFilePath(ByVal valueText As String) As Boolean
+
+    Dim characterIndex As Long
+    Dim currentCharacter As String
+    Dim followingCharacters As String
+
+    valueText = Trim$(valueText)
+    If valueText = vbNullString Then Exit Function
+
+    If InStr(1, valueText, "\\", vbBinaryCompare) > 0 Or _
+       InStr(1, valueText, "file://", vbTextCompare) > 0 Then
+
+        TextContainsStoredFilePath = True
+        Exit Function
+    End If
+
+    For characterIndex = 1 To Len(valueText) - 2
+        currentCharacter = Mid$(valueText, characterIndex, 1)
+        followingCharacters = Mid$(valueText, characterIndex + 1, 2)
+        If currentCharacter Like "[A-Za-z]" And _
+           (followingCharacters = ":\" Or followingCharacters = ":/") Then
+
+            TextContainsStoredFilePath = True
+            Exit Function
+        End If
+    Next characterIndex
+End Function
+
+Private Sub VerifyArchiveWithoutExternalReferences(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim links As Variant
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=xlLinkTypeExcelLinks)
+    On Error GoTo 0
+    If Not IsEmpty(links) Then
+        Err.Raise vbObjectError + 1203, "VerifyArchiveWithoutExternalReferences", _
+            U("5F52,6863,4E2D,4ECD,5B58,5728,0020,0045,0078,0063,0065,006C,0020,5916,90E8,94FE,63A5,3002")
+    End If
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=xlLinkTypeOLELinks)
+    On Error GoTo 0
+    If Not IsEmpty(links) Then
+        Err.Raise vbObjectError + 1204, "VerifyArchiveWithoutExternalReferences", _
+            U("5F52,6863,4E2D,4ECD,5B58,5728,0020,004F,004C,0045,0020,5916,90E8,94FE,63A5,3002")
+    End If
+
+    For Each ws In wb.Worksheets
+        If ws.Hyperlinks.Count > 0 Then
+            Err.Raise vbObjectError + 1205, "VerifyArchiveWithoutExternalReferences", _
+                U("5F52,6863,4E2D,4ECD,5B58,5728,8D85,94FE,63A5,3002")
+        End If
+    Next ws
+
+    VerifyArchiveStoredPathMetadata wb
+End Sub
+
+Private Sub VerifyArchiveStoredPathMetadata(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim oneCell As Range
+
+    For Each ws In wb.Worksheets
+        If IsArchivePathMetadataSheet(ws.Name) Then
+            For Each oneCell In ws.UsedRange.Cells
+                If Not IsError(oneCell.Value2) Then
+                    If TextContainsStoredFilePath(CStr(oneCell.Value2)) Then
+                        Err.Raise vbObjectError + 1206, _
+                            "VerifyArchiveStoredPathMetadata", _
+                            U("5F52,6863,4E2D,4ECD,5B58,5728,8DEF,5F84,5143,6570,636E,FF0C,4F4D,7F6E,4E3A,0020") & _
+                            ws.Name & "!" & oneCell.Address(False, False) & "."
+                    End If
+                End If
+            Next oneCell
+        End If
+    Next ws
+End Sub
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Public Sub ExportNumberedPdfReports()
+
+    Dim exportLog As String
+    Dim exportCount As Long
+    Dim pdfOutputFolder As String
+    Dim oldScreenUpdating As Boolean
+    Dim oldDisplayAlerts As Boolean
+    Dim stateCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureText As String
+    Dim oldCalculation As XlCalculation
+    Dim validationLog As String
+    Dim linkResidualLog As String
+    Dim proofLog As String
+    Dim formulaIssueCount As Long
+    Dim proofIssueCount As Long
+    Dim proofErrorCount As Long
+    Dim proofMileageIssueCount As Long
+
+    If ThisWorkbook.Path = vbNullString Then
+        MsgBox U("8BF7,5148,4FDD,5B58,5F53,524D,0058,004C,0053,004D,6587,4EF6,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    pdfOutputFolder = PickFolder(U("8BF7,9009,62E9,0050,0044,0046,62A5,544A,8F93,51FA,6587,4EF6,5939"))
+    If pdfOutputFolder = vbNullString Then Exit Sub
+
+    On Error GoTo ExportError
+
+    oldScreenUpdating = Application.ScreenUpdating
+    oldDisplayAlerts = Application.DisplayAlerts
+    oldCalculation = Application.Calculation
+    stateCaptured = True
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Application.StatusBar = U("6B63,5728,6309,62A5,544A,7F16,53F7,5BFC,51FA,0050,0044,0046,2026,2026")
+
+    Application.Calculation = xlCalculationAutomatic
+    RunFullRecalculation
+    WaitForCalculationComplete
+
+    If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        If Not ValidateNoResidualReplacedLinks( _
+            ThisWorkbook, linkResidualLog) Then
+
+            Err.Raise vbObjectError + 1821, , _
+                U("62A5,544A,751F,6210,524D,68C0,53D1,73B0,65E7,94FE,63A5,6B8B,7559,FF0C,5DF2,505C,6B62,751F,6210,3002") & vbCrLf & _
+                BuildLogPreview(linkResidualLog)
+        End If
+    End If
+
+    PrepareRecordFormForOutput ThisWorkbook, validationLog
+    CheckCoreParameters ThisWorkbook, validationLog
+    formulaIssueCount = CheckFormulaErrors(ThisWorkbook, validationLog)
+
+    If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
+        Err.Raise vbObjectError + 1220, , _
+            U("62A5,544A,5B58,5728,5FC5,586B,9879,6216,516C,5F0F,9519,8BEF,FF0C,5DF2,505C,6B62,751F,6210,FF1A") & _
+            vbCrLf & BuildLogPreview(validationLog)
+    End If
+
+    Application.Calculation = xlCalculationManual
+    RunReportProofreadingIfRequired ThisWorkbook, proofLog, proofIssueCount
+    proofErrorCount = CountProofreadingErrors(ThisWorkbook)
+    proofMileageIssueCount = CountMileageProofreadingIssues(ThisWorkbook)
+
+    If proofErrorCount > 0 Then
+        Err.Raise vbObjectError + 1221, , _
+            U("7B2C,4E8C,6B21,81EA,68C0,53D1,73B0") & " " & CStr(proofErrorCount) & _
+            U("0020,9879,963B,65AD,9519,8BEF,3002,65E5,671F,51B2,7A81,3001,65E5,671F,91CC,7A0B,7269,7406,903B,8F91,9519,8BEF,53CA,5176,4ED6,975E,91CC,7A0B,9519,8BEF,5FC5,987B,5B8C,5168,89E3,51B3,540E,624D,53EF,751F,6210,62A5,544A,3002")
+    End If
+
+    If proofIssueCount > 0 Then
+        Application.ScreenUpdating = True
+        If Not ConfirmNonBlockingProofIssues( _
+            proofIssueCount, proofMileageIssueCount, _
+            U("5BFC,51FA,0050,0044,0046")) Then
+            Application.StatusBar = False
+            Application.ScreenUpdating = oldScreenUpdating
+            Application.DisplayAlerts = oldDisplayAlerts
+            Application.Calculation = oldCalculation
+            Exit Sub
+        End If
+        Application.ScreenUpdating = False
+    End If
+
+    exportCount = ExportReportsByReportNumber( _
+        ThisWorkbook, pdfOutputFolder, exportLog)
+
+    If exportCount = 0 Then
+        Err.Raise vbObjectError + 1211, , _
+            U("6CA1,6709,751F,6210,4EFB,4F55,0050,0044,0046,3002") & vbCrLf & BuildLogPreview(exportLog)
+    End If
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.DisplayAlerts = oldDisplayAlerts
+    Application.Calculation = oldCalculation
+
+    MsgBox U("0050,0044,0046,5BFC,51FA,5B8C,6210,3002") & vbCrLf & vbCrLf & _
+           U("0050,0044,0046,6587,4EF6,5939,FF1A") & vbCrLf & pdfOutputFolder & vbCrLf & _
+           U("5DF2,751F,6210,0050,0044,0046,6570,91CF,FF1A") & CStr(exportCount) & vbCrLf & vbCrLf & _
+           U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & BuildLogPreview(exportLog), _
+           vbInformation, U("5B8C,6210")
+    Exit Sub
+
+ExportError:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    On Error Resume Next
+    Application.StatusBar = False
+    If stateCaptured Then
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.DisplayAlerts = oldDisplayAlerts
+        Application.Calculation = oldCalculation
+    End If
+    On Error GoTo 0
+
+    MsgBox U("0050,0044,0046,5BFC,51FA,5931,8D25,FF1A") & vbCrLf & _
+           CStr(failureNumber) & " - " & failureText & _
+           IIf(exportLog = vbNullString, vbNullString, _
+               vbCrLf & vbCrLf & U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & _
+               BuildLogPreview(exportLog)), _
+           vbCritical, U("9519,8BEF")
+End Sub
+Private Function ExportReportsByReportNumber( _
+    ByVal wb As Workbook, _
+    ByVal outputFolder As String, _
+    ByRef exportLog As String) As Long
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportNumberReference As String
+    Dim reportNumber As String
+    Dim cleanReportNumber As String
+    Dim pdfPath As String
+    Dim seenNumbers As Object
+    Dim seenSheets As Object
+    Dim seenPaths As Object
+    Dim exportTasks As New Collection
+    Dim createdPaths As New Collection
+    Dim backupRecords As New Collection
+    Dim exportTask As Variant
+    Dim createdPath As Variant
+    Dim backupRecord As Variant
+    Dim backupPath As String
+    Dim restoreTargetPath As String
+    Dim restoreBackupPath As String
+    Dim backupIndex As Long
+    Dim exportCount As Long
+    Dim preflightIssues As String
+    Dim failureNumber As Long
+    Dim failureDescription As String
+    Dim rollbackIssues As String
+
+    exportLog = vbNullString
+    Set seenNumbers = CreateObject("Scripting.Dictionary")
+    seenNumbers.CompareMode = vbTextCompare
+    Set seenSheets = CreateObject("Scripting.Dictionary")
+    seenSheets.CompareMode = vbTextCompare
+    Set seenPaths = CreateObject("Scripting.Dictionary")
+    seenPaths.CompareMode = vbTextCompare
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then
+        AppendLog exportLog, U("7F3A,5C11,81EA,52A8,5316,8BBE,7F6E,5DE5,4F5C,8868,FF1A") & SETTINGS_SHEET
+        ExportReportsByReportNumber = 0
+        Exit Function
+    End If
+
+    If outputFolder = vbNullString Then outputFolder = wb.Path
+    If outputFolder = vbNullString Then outputFolder = ThisWorkbook.Path
+
+    If outputFolder = vbNullString Then
+        Err.Raise vbObjectError + 1212, , _
+            U("0050,0044,0046,8F93,51FA,6587,4EF6,5939,4E0D,5B58,5728,6216,65E0,6548,FF1A") & outputFolder
+    End If
+
+    If Dir(outputFolder, vbDirectory) = vbNullString Then
+        Err.Raise vbObjectError + 1212, , _
+            U("0050,0044,0046,8F93,51FA,6587,4EF6,5939,4E0D,5B58,5728,6216,65E0,6548,FF1A") & outputFolder
+    End If
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    ' V72: column A may contain a logical project name rather than a physical
+    ' worksheet name. Resolve it before any Worksheets(name) access.
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+        reportSheetName = ResolveConfiguredReportSheetName( _
+            wb, configuredReportName, reportNumberReference)
+
+        If configuredReportName <> vbNullString Then
+            If reportSheetName = vbNullString Then
+                If IsOptionalLogicalEnergyReportName(configuredReportName) Then
+                    AppendLog exportLog, _
+                        "Skipped logical energy project without a matching worksheet: " & _
+                        configuredReportName
+                Else
+                    AppendLog preflightIssues, _
+                        U("62A5,544A,5DE5,4F5C,8868,4E0D,5B58,5728,FF1A") & _
+                        configuredReportName
+                End If
+
+            ElseIf IsExcludedPdfSheet(reportSheetName) Then
+                AppendLog exportLog, U("5DF2,8DF3,8FC7,4E0D,5141,8BB8,5BFC,51FA,7684,5DE5,4F5C,8868,FF1A") & reportSheetName
+
+            ElseIf wb.Worksheets(reportSheetName).Visible <> xlSheetVisible Then
+                AppendLog exportLog, _
+                    U("5DF2,8DF3,8FC7,624B,52A8,9690,85CF,7684,62A5,544A,5DE5,4F5C,8868,FF1A") & reportSheetName
+
+            Else
+                reportNumber = ResolveReportNumber( _
+                    wb, reportSheetName, reportNumberReference)
+
+                If reportNumber = vbNullString Then
+                    AppendLog exportLog, _
+                        U("5DF2,8DF3,8FC7,672A,89E3,6790,5230,62A5,544A,7F16,53F7,7684,5DE5,4F5C,8868,FF1A") & reportSheetName & _
+                        IIf(reportNumberReference = vbNullString, _
+                            U("FF08,8BBE,7F6E,5F15,7528,4E3A,7A7A,FF09"), _
+                            U("FF08,8BBE,7F6E,5F15,7528,FF1A") & reportNumberReference & U("FF09"))
+
+                ElseIf seenSheets.Exists(reportSheetName) Then
+                    AppendLog exportLog, _
+                        U("5DF2,8DF3,8FC7,91CD,590D,914D,7F6E,7684,62A5,544A,5DE5,4F5C,8868,FF1A") & reportSheetName
+
+                ElseIf seenNumbers.Exists(reportNumber) Then
+                    AppendLog preflightIssues, _
+                        U("62A5,544A,7F16,53F7,51B2,7A81,FF1A") & reportNumber & _
+                        U("FF08,5DF2,7528,4E8E,FF1A") & CStr(seenNumbers(reportNumber)) & _
+                        U("FF1B,51B2,7A81,FF1A") & reportSheetName & U("FF09")
+                Else
+                    cleanReportNumber = CleanFileName(reportNumber)
+                    pdfPath = CombinePath(outputFolder, cleanReportNumber & ".pdf")
+
+                    If cleanReportNumber = vbNullString Then
+                        AppendLog exportLog, _
+                            U("5DF2,8DF3,8FC7,65E0,6CD5,8F6C,6362,4E3A,6709,6548,6587,4EF6,540D,7684,62A5,544A,7F16,53F7,FF1A") & reportNumber
+                    ElseIf seenPaths.Exists(pdfPath) Then
+                        AppendLog preflightIssues, _
+                            U("0050,0044,0046,6587,4EF6,540D,51B2,7A81,7684,62A5,544A,7F16,53F7,FF1A") & _
+                            reportNumber & U("0020,548C,0020") & CStr(seenPaths(pdfPath))
+                    Else
+                        seenSheets.Add reportSheetName, True
+                        seenNumbers.Add reportNumber, reportSheetName
+                        seenPaths.Add pdfPath, reportNumber
+                        exportTasks.Add Array(reportSheetName, reportNumber, pdfPath)
+                    End If
+                End If
+            End If
+        End If
+    Next rowIndex
+    If preflightIssues <> vbNullString Then
+        AppendLog exportLog, U("0050,0044,0046,5BFC,51FA,9884,68C0,672A,901A,8FC7,FF1A")
+        AppendLog exportLog, preflightIssues
+        Err.Raise vbObjectError + 1213, , _
+            U("0050,0044,0046,5BFC,51FA,9884,68C0,672A,901A,8FC7,FF0C,672A,751F,6210,4EFB,4F55,6587,4EF6,3002") & _
+            vbCrLf & BuildLogPreview(preflightIssues)
+    End If
+
+    If exportTasks.Count = 0 Then
+        AppendLog exportLog, U("672A,751F,6210,4EFB,4F55,0050,0044,0046,3002")
+        ExportReportsByReportNumber = 0
+        Exit Function
+    End If
+
+    On Error GoTo ExportFailed
+
+    For Each exportTask In exportTasks
+        backupPath = vbNullString
+        pdfPath = CStr(exportTask(2))
+
+        If Dir(pdfPath) <> vbNullString Then
+            backupPath = BuildUniqueTemporaryPath( _
+                GetFolderPath(pdfPath), "~PDF_BACKUP_", ".pdf")
+            Name pdfPath As backupPath
+            backupRecords.Add Array(pdfPath, backupPath)
+        End If
+
+        ExportOneNumberedReportPdf wb, CStr(exportTask(0)), pdfPath
+        createdPaths.Add pdfPath
+        exportCount = exportCount + 1
+
+        If backupPath = vbNullString Then
+            AppendLog exportLog, _
+                U("5DF2,751F,6210,0050,0044,0046,FF1A") & CStr(exportTask(0)) & _
+                " [" & CStr(exportTask(1)) & "] -> " & CStr(exportTask(2))
+        Else
+            AppendLog exportLog, _
+                U("5DF2,8986,76D6,0050,0044,0046,FF1A") & CStr(exportTask(0)) & _
+                " [" & CStr(exportTask(1)) & "] -> " & CStr(exportTask(2))
+        End If
+    Next exportTask
+
+    For Each backupRecord In backupRecords
+        DeleteFileIfExists CStr(backupRecord(1))
+    Next backupRecord
+
+    ExportReportsByReportNumber = exportCount
+    Exit Function
+
+ExportFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+
+    For Each createdPath In createdPaths
+        AppendLog rollbackIssues, _
+            U("5DF2,4FDD,7559,672C,6B21,5DF2,6210,529F,7684,0050,0044,0046,FF1A") & _
+            CStr(createdPath)
+    Next createdPath
+
+    On Error Resume Next
+    For backupIndex = backupRecords.Count To 1 Step -1
+        backupRecord = backupRecords(backupIndex)
+        restoreTargetPath = CStr(backupRecord(0))
+        restoreBackupPath = CStr(backupRecord(1))
+
+        Err.Clear
+        If Dir(restoreBackupPath) <> vbNullString Then
+            If Dir(restoreTargetPath) = vbNullString Then
+                Name restoreBackupPath As restoreTargetPath
+                If Err.Number <> 0 Then
+                    AppendLog rollbackIssues, _
+                        restoreTargetPath & " - " & Err.Description
+                End If
+            Else
+                AppendLog rollbackIssues, _
+                    U("65E7,7248,672C,6B21,5DF2,4FDD,7559,4E8E,6062,590D,6587,4EF6,FF1A") & _
+                    restoreBackupPath
+            End If
+        End If
+    Next backupIndex
+    On Error GoTo 0
+
+    AppendLog exportLog, _
+        U("6279,91CF,5BFC,51FA,5931,8D25,FF0C,5DF2,4FDD,7559,672C,6B21,5DF2,6210,529F,5E76,6062,590D,6587,4EF6,4EE5,4F9B,6062,590D,3002")
+
+    If rollbackIssues <> vbNullString Then
+        AppendLog exportLog, _
+            U("5931,8D25,5F85,6062,590D,4FE1,606F,FF1A") & vbCrLf & rollbackIssues
+        failureDescription = failureDescription & vbCrLf & _
+            U("5DF2,4FDD,7559,672C,6B21,5B8C,6210,4EA7,7269,548C,6062,590D,6587,4EF6,FF1A") & _
+            vbCrLf & rollbackIssues
+    End If
+
+    Err.Raise failureNumber, , failureDescription
+End Function
+
+Private Function TryExportNumberedReportPdf( _
+    ByVal wb As Workbook, _
+    ByVal reportSheetName As String, _
+    ByVal pdfPath As String, _
+    ByRef failureText As String) As Boolean
+
+    Dim failureNumber As Long
+    Dim failureDescription As String
+
+    On Error GoTo ExportFailed
+
+    ExportOneNumberedReportPdf wb, reportSheetName, pdfPath
+    TryExportNumberedReportPdf = True
+    Exit Function
+
+ExportFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+    failureText = CStr(failureNumber) & " - " & failureDescription
+    TryExportNumberedReportPdf = False
+End Function
+Private Function GetReportNumberFromReference( _
+    ByVal wb As Workbook, _
+    ByVal referenceText As String, _
+    Optional ByVal requireOutputEligibility As Boolean = False) As String
+
+    Dim separatorPos As Long
+    Dim sheetName As String
+    Dim cellAddress As String
+    Dim valueText As String
+    Dim ws As Worksheet
+    Dim targetCell As Range
+
+    separatorPos = InStrRev(referenceText, "!")
+    If separatorPos = 0 Then Exit Function
+
+    sheetName = Replace( _
+        Left$(referenceText, separatorPos - 1), "'", vbNullString)
+    cellAddress = Replace( _
+        Mid$(referenceText, separatorPos + 1), "$", vbNullString)
+
+    If Not WorksheetExists(wb, sheetName) Then Exit Function
+
+    On Error GoTo InvalidReference
+
+    Set ws = wb.Worksheets(sheetName)
+    Set targetCell = ws.Range(cellAddress)
+
+    If requireOutputEligibility Then
+        If Not IsRangeEligibleForReportOutput(ws, targetCell) Then Exit Function
+    End If
+
+    If IsError(targetCell.Value) Then Exit Function
+
+    valueText = Trim$(CStr(targetCell.Value2))
+
+    If valueText = vbNullString Or _
+       valueText = U("2014,2014") Or _
+       valueText = "-" Then Exit Function
+
+    GetReportNumberFromReference = valueText
+    Exit Function
+
+InvalidReference:
+    GetReportNumberFromReference = vbNullString
+End Function
+
+Private Function IsExcludedPdfSheet( _
+    ByVal sheetName As String) As Boolean
+
+    Dim normalizedName As String
+
+    normalizedName = Trim$(sheetName)
+
+    IsExcludedPdfSheet = _
+        (InStr(1, normalizedName, U("64CD,4F5C,63A7,5236,53F0"), vbTextCompare) = 1) Or _
+        (InStr(1, normalizedName, U("751F,6210,0050,0044,0046"), vbTextCompare) = 1) Or _
+        (StrComp(normalizedName, U("5C01,9762"), vbTextCompare) = 0) Or _
+        (InStr(1, normalizedName, U("65B0,8BB0,5F55,5355"), vbTextCompare) > 0) Or _
+        (InStr(1, normalizedName, U("539F,59CB,8BB0,5F55"), vbTextCompare) > 0) Or _
+        (InStr(1, normalizedName, U("8BB0,5F55,5355"), vbTextCompare) > 0)
+End Function
+
+Private Function IsExcludedProofreadingSheet( _
+    ByVal sheetName As String) As Boolean
+
+    Dim normalizedName As String
+
+    normalizedName = Trim$(sheetName)
+
+    If IsExcludedPdfSheet(normalizedName) Then
+        IsExcludedProofreadingSheet = True
+        Exit Function
+    End If
+
+    IsExcludedProofreadingSheet = _
+        (InStr(1, normalizedName, U("539F,59CB,6570,636E"), vbTextCompare) > 0) Or _
+        (InStr(1, normalizedName, U("539F,59CB,8BD5,9A8C,6570,636E"), vbTextCompare) > 0)
+End Function
+
+
+Private Sub ExportOneNumberedReportPdf( _
+    ByVal wb As Workbook, _
+    ByVal reportSheetName As String, _
+    ByVal pdfPath As String)
+
+    Dim reportWs As Worksheet
+    Dim oldReportVisibility As XlSheetVisibility
+    Dim activeSheetName As String
+    Dim errorNumber As Long
+    Dim errorDescription As String
+    Dim temporaryPdfPath As String
+    Dim backupPdfPath As String
+    Dim restoreFailureText As String
+    On Error GoTo ExportError
+
+    If IsExcludedPdfSheet(reportSheetName) Then
+        Err.Raise vbObjectError + 1210, , _
+            U("8BE5,5DE5,4F5C,8868,4E0D,5141,8BB8,5BFC,51FA,4E3A,0050,0044,0046,FF1A") & _
+            reportSheetName
+    End If
+
+    Set reportWs = wb.Worksheets(reportSheetName)
+
+    If reportWs.Visible <> xlSheetVisible Then
+        Err.Raise vbObjectError + 1214, , _
+            U("62A5,544A,5DE5,4F5C,8868,5904,4E8E,9690,85CF,72B6,6001,FF0C,672C,6B21,4E0D,751F,6210,0050,0044,0046,FF1A") & _
+            reportSheetName
+    End If
+
+    activeSheetName = wb.ActiveSheet.Name
+    oldReportVisibility = reportWs.Visible
+
+    If Dir(pdfPath) <> vbNullString Then
+        backupPdfPath = BuildUniqueTemporaryPath( _
+            GetFolderPath(pdfPath), "~PDF_BACKUP_", ".pdf")
+        Name pdfPath As backupPdfPath
+    End If
+
+    temporaryPdfPath = pdfPath & ".tmp_" & Format$(Now, "yyyymmdd_hhnnss") & _
+                       "_" & Format$(CLng(Timer * 100), "00000000") & ".pdf"
+
+    ' Export only the report worksheet. Cover and raw-record sheets are never selected.
+    reportWs.ExportAsFixedFormat _
+        Type:=xlTypePDF, _
+        Filename:=temporaryPdfPath, _
+        Quality:=xlQualityStandard, _
+        IncludeDocProperties:=True, _
+        IgnorePrintAreas:=False, _
+        OpenAfterPublish:=False
+
+    If Dir(temporaryPdfPath) = vbNullString Then
+        Err.Raise vbObjectError + 1215, , _
+            U("0050,0044,0046,5BFC,51FA,540E,672A,751F,6210,6587,4EF6,FF1A") & temporaryPdfPath
+    End If
+
+    If FileLen(temporaryPdfPath) <= 0 Then
+        Err.Raise vbObjectError + 1216, , _
+            U("0050,0044,0046,5BFC,51FA,7ED3,679C,4E3A,7A7A,6587,4EF6,3002")
+    End If
+
+    Name temporaryPdfPath As pdfPath
+    If backupPdfPath <> vbNullString Then DeleteFileIfExists backupPdfPath
+
+RestoreState:
+    On Error Resume Next
+
+    reportWs.Visible = oldReportVisibility
+
+    If WorksheetExists(wb, activeSheetName) Then
+        wb.Worksheets(activeSheetName).Activate
+    End If
+
+    On Error GoTo 0
+    Exit Sub
+
+ExportError:
+    errorNumber = Err.Number
+    errorDescription = Err.Description
+
+    On Error Resume Next
+    If temporaryPdfPath <> vbNullString Then DeleteFileIfExists temporaryPdfPath
+
+    If backupPdfPath <> vbNullString Then
+        If Dir(backupPdfPath) <> vbNullString Then
+            If Dir(pdfPath) <> vbNullString Then DeleteFileIfExists pdfPath
+            Err.Clear
+            Name backupPdfPath As pdfPath
+            If Err.Number <> 0 Then restoreFailureText = Err.Description
+        End If
+    End If
+
+    reportWs.Visible = oldReportVisibility
+
+    If WorksheetExists(wb, activeSheetName) Then
+        wb.Worksheets(activeSheetName).Activate
+    End If
+
+    On Error GoTo 0
+
+    If restoreFailureText <> vbNullString Then
+        errorDescription = errorDescription & vbCrLf & _
+            U("65E7,0050,0044,0046,6062,590D,5931,8D25,FF1A") & restoreFailureText
+    End If
+
+    Err.Raise errorNumber, , errorDescription
+End Sub
+
+'====================================================================
+' Legacy combined-PDF helper retained for compatibility.
+'====================================================================
+
+Private Sub ExportConfiguredSheetsToPdf( _
+    ByVal wb As Workbook, _
+    ByVal pdfPath As String)
+
+    Dim sheetNames As Collection
+    Dim sheetArray As Variant
+    Dim i As Long
+    Dim activeSheetName As String
+    Dim temporaryPdfPath As String
+    Dim backupPdfPath As String
+    Dim failureNumber As Long
+    Dim failureDescription As String
+    Dim restoreFailureText As String
+
+    On Error GoTo ExportFailed
+
+    Set sheetNames = GetConfiguredPdfSheets(wb)
+
+    If sheetNames.Count = 0 Then
+        Err.Raise vbObjectError + 1201, , _
+            U("6CA1,6709,7B26,5408,201C,81EA,52A8,5316,8BBE,7F6E,201D,7684,53EF,89C1,0050,0044,0046,8F93,51FA,5DE5,4F5C,8868,3002")
+    End If
+
+    ReDim sheetArray(1 To sheetNames.Count)
+
+    For i = 1 To sheetNames.Count
+        sheetArray(i) = CStr(sheetNames(i))
+    Next i
+
+    activeSheetName = wb.ActiveSheet.Name
+
+    If Dir(pdfPath) <> vbNullString Then
+        backupPdfPath = BuildUniqueTemporaryPath( _
+            GetFolderPath(pdfPath), "~PDF_BACKUP_", ".pdf")
+        Name pdfPath As backupPdfPath
+    End If
+
+    temporaryPdfPath = BuildUniqueTemporaryPath( _
+        GetFolderPath(pdfPath), U("007E,6279,91CF,0050,0044,0046,005F"), ".pdf")
+
+    wb.Worksheets(sheetArray).Select
+
+    ActiveSheet.ExportAsFixedFormat _
+        Type:=xlTypePDF, _
+        Filename:=temporaryPdfPath, _
+        Quality:=xlQualityStandard, _
+        IncludeDocProperties:=True, _
+        IgnorePrintAreas:=False, _
+        OpenAfterPublish:=False
+
+    If Dir(temporaryPdfPath) = vbNullString Then
+        Err.Raise vbObjectError + 1204, , _
+            U("0050,0044,0046,5BFC,51FA,540E,9A8C,8BC1,5931,8D25,3002")
+    End If
+
+    If FileLen(temporaryPdfPath) <= 0 Then
+        Err.Raise vbObjectError + 1204, , _
+            U("0050,0044,0046,5BFC,51FA,540E,9A8C,8BC1,5931,8D25,3002")
+    End If
+
+    Name temporaryPdfPath As pdfPath
+    If backupPdfPath <> vbNullString Then DeleteFileIfExists backupPdfPath
+    wb.Worksheets(activeSheetName).Select
+    Exit Sub
+
+ExportFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+
+    On Error Resume Next
+    If temporaryPdfPath <> vbNullString Then DeleteFileIfExists temporaryPdfPath
+
+    If backupPdfPath <> vbNullString Then
+        If Dir(backupPdfPath) <> vbNullString Then
+            If Dir(pdfPath) <> vbNullString Then DeleteFileIfExists pdfPath
+            Err.Clear
+            Name backupPdfPath As pdfPath
+            If Err.Number <> 0 Then restoreFailureText = Err.Description
+        End If
+    End If
+
+    If WorksheetExists(wb, activeSheetName) Then wb.Worksheets(activeSheetName).Select
+    On Error GoTo 0
+
+    If restoreFailureText <> vbNullString Then
+        failureDescription = failureDescription & vbCrLf & _
+            U("65E7,0050,0044,0046,6062,590D,5931,8D25,FF1A") & restoreFailureText
+    End If
+
+    Err.Raise failureNumber, , failureDescription
+End Sub
+
+' Returns the logical configured report name only for a formal report worksheet.
+' This is the shared generation and validation eligibility seam.
+Public Function TryGetConfiguredReportNameForWorksheet( _
+    ByVal wb As Workbook, _
+    ByVal reportSheetName As String, _
+    ByRef configuredReportName As String, _
+    Optional ByRef resolvedReportNumber As String) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim candidateName As String
+    Dim reportNumberReference As String
+    Dim resolvedSheetName As String
+
+    configuredReportName = vbNullString
+    resolvedReportNumber = vbNullString
+    If wb Is Nothing Then Exit Function
+    If Trim$(reportSheetName) = vbNullString Then Exit Function
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        candidateName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+        If candidateName <> vbNullString Then
+            resolvedSheetName = ResolveConfiguredReportSheetName( _
+                wb, candidateName, reportNumberReference)
+            If StrComp(resolvedSheetName, reportSheetName, vbTextCompare) = 0 Then
+                resolvedReportNumber = ResolveReportNumber( _
+                    wb, resolvedSheetName, reportNumberReference)
+                If resolvedReportNumber = vbNullString Then
+
+                    Exit Function
+                End If
+                configuredReportName = candidateName
+                TryGetConfiguredReportNameForWorksheet = True
+                Exit Function
+            End If
+        End If
+    Next rowIndex
+End Function
+
+' V72: resolve a logical project row on the settings sheet to the physical
+' report worksheet. Exact worksheet names remain authoritative. When the
+' logical name does not exist (for example WLTC/NEDC in compact templates),
+' the report-number reference is used to locate one unique report sheet.
+Private Function ResolveConfiguredReportSheetName( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As String
+
+    Dim normalizedName As String
+    Dim referenceReportNumber As String
+
+    normalizedName = Trim$(configuredReportName)
+    If normalizedName = vbNullString Then Exit Function
+
+    If WorksheetExists(wb, normalizedName) Then
+        ResolveConfiguredReportSheetName = normalizedName
+        Exit Function
+    End If
+
+    referenceReportNumber = GetReportNumberFromReference( _
+        wb, reportNumberReference)
+    If referenceReportNumber = vbNullString Then Exit Function
+
+    ResolveConfiguredReportSheetName = _
+        FindUniqueReportWorksheetByNumber(wb, referenceReportNumber)
+End Function
+
+Private Function FindUniqueReportWorksheetByNumber( _
+    ByVal wb As Workbook, _
+    ByVal reportNumber As String) As String
+
+    Dim ws As Worksheet
+    Dim matchedName As String
+    Dim matchCount As Long
+
+    reportNumber = Trim$(reportNumber)
+    If reportNumber = vbNullString Then Exit Function
+
+    For Each ws In wb.Worksheets
+        If Not IsExcludedPdfSheet(ws.Name) Then
+            If WorksheetHeaderContainsReportNumber(ws, reportNumber) Then
+                matchCount = matchCount + 1
+                matchedName = ws.Name
+                If matchCount > 1 Then Exit For
+            End If
+        End If
+    Next ws
+
+    If matchCount = 1 Then
+        FindUniqueReportWorksheetByNumber = matchedName
+    End If
+End Function
+
+Private Function WorksheetHeaderContainsReportNumber( _
+    ByVal ws As Worksheet, _
+    ByVal reportNumber As String) As Boolean
+
+    Dim outputRange As Range
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim firstOutputRow As Long
+    Dim lastSearchRow As Long
+    Dim cellText As String
+    Dim reportNumberLabel As String
+
+    Set outputRange = GetEffectiveReportOutputRange(ws)
+    If outputRange Is Nothing Then Exit Function
+
+    firstOutputRow = outputRange.Row
+    lastSearchRow = firstOutputRow + 39
+    If lastSearchRow > ws.Rows.Count Then lastSearchRow = ws.Rows.Count
+
+    On Error Resume Next
+    Set searchRange = Intersect( _
+        outputRange, ws.Rows(CStr(firstOutputRow) & ":" & CStr(lastSearchRow)))
+    On Error GoTo 0
+    If searchRange Is Nothing Then Exit Function
+
+    reportNumberLabel = U("62A5,544A,7F16,53F7")
+
+    For Each currentCell In searchRange.Cells
+        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+            If Not IsError(currentCell.Value2) Then
+                cellText = Trim$(CStr(currentCell.Value2))
+                If InStr(1, cellText, reportNumberLabel, vbTextCompare) > 0 And _
+                   InStr(1, cellText, reportNumber, vbTextCompare) > 0 Then
+
+                    WorksheetHeaderContainsReportNumber = True
+                    Exit Function
+                End If
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function IsOptionalLogicalEnergyReportName( _
+    ByVal reportName As String) As Boolean
+
+    Dim normalizedName As String
+
+    normalizedName = LCase$(Trim$(reportName))
+    IsOptionalLogicalEnergyReportName = _
+        (InStr(1, normalizedName, "wltc", vbTextCompare) > 0) Or _
+        (InStr(1, normalizedName, "nedc", vbTextCompare) > 0)
+End Function
+Private Function GetConfiguredPdfSheets(ByVal wb As Workbook) As Collection
+
+    Dim results As New Collection
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportNumberReference As String
+    Dim seenSheets As Object
+
+    Set GetConfiguredPdfSheets = results
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    Set seenSheets = CreateObject("Scripting.Dictionary")
+    seenSheets.CompareMode = vbTextCompare
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+        reportSheetName = ResolveConfiguredReportSheetName( _
+            wb, configuredReportName, reportNumberReference)
+
+        If reportSheetName <> vbNullString Then
+            If Not IsExcludedPdfSheet(reportSheetName) Then
+                If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
+                    If ShouldExportConfigRow(wb, rowIndex) Then
+                        If Not seenSheets.Exists(reportSheetName) Then
+                            seenSheets.Add reportSheetName, True
+                            results.Add reportSheetName
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next rowIndex
+End Function
+Private Function ShouldExportConfigRow( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportNumberReference As String
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+
+    configuredReportName = Trim$(CStr( _
+        settingsWs.Cells(configRow, "A").Value))
+    reportNumberReference = Trim$(CStr( _
+        settingsWs.Cells(configRow, "D").Value))
+    reportSheetName = ResolveConfiguredReportSheetName( _
+        wb, configuredReportName, reportNumberReference)
+
+    If reportSheetName = vbNullString Then Exit Function
+    If Not WorksheetExists(wb, reportSheetName) Then Exit Function
+    If wb.Worksheets(reportSheetName).Visible <> xlSheetVisible Then Exit Function
+
+    ShouldExportConfigRow = _
+        (ResolveReportNumber( _
+            wb, reportSheetName, reportNumberReference) <> vbNullString)
+End Function
+Private Function IsConfiguredForPdf( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportNumberReference As String
+    Dim resolvedSheetName As String
+    Dim cacheKey As String
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    cacheKey = LCase$(Trim$(sheetName))
+    If Not mPdfConfigCache Is Nothing Then
+        If mPdfConfigCache.Exists(cacheKey) Then
+            IsConfiguredForPdf = mPdfConfigCache(cacheKey)
+            Exit Function
+        End If
+    End If
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+        resolvedSheetName = ResolveConfiguredReportSheetName( _
+            wb, configuredReportName, reportNumberReference)
+
+        If StrComp(resolvedSheetName, sheetName, vbTextCompare) = 0 Then
+            IsConfiguredForPdf = ShouldExportConfigRow(wb, rowIndex)
+            Exit For
+        End If
+    Next rowIndex
+
+    If Not mPdfConfigCache Is Nothing Then _
+        mPdfConfigCache(cacheKey) = IsConfiguredForPdf
+End Function
+Private Function ReferenceHasReportNumber( _
+    ByVal wb As Workbook, _
+    ByVal referenceText As String) As Boolean
+
+    Dim separatorPos As Long
+    Dim sheetName As String
+    Dim cellAddress As String
+    Dim valueText As String
+
+    separatorPos = InStrRev(referenceText, "!")
+    If separatorPos = 0 Then Exit Function
+
+    sheetName = Replace(Left$(referenceText, separatorPos - 1), "'", "")
+    cellAddress = Mid$(referenceText, separatorPos + 1)
+
+    If Not WorksheetExists(wb, sheetName) Then Exit Function
+
+    If IsError(wb.Worksheets(sheetName).Range(cellAddress).Value) Then Exit Function
+
+    valueText = Trim$(CStr(wb.Worksheets(sheetName).Range(cellAddress).Value2))
+
+    If valueText = vbNullString Or valueText = U("2014,2014") Or valueText = "-" Then Exit Function
+
+    ReferenceHasReportNumber = True
+End Function
+
+
+'====================================================================
+' Report proofreading - numbered reports only
+'====================================================================
+
+Public Sub ProofreadReports()
+
+    Dim proofLog As String
+    Dim issueCount As Long
+    Dim oldScreenUpdating As Boolean
+    Dim oldCalculation As XlCalculation
+    Dim stateCaptured As Boolean
+    Dim currentStage As String
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    currentStage = "Initialize helper sheets"
+    EnsureChineseHelperSheetNames
+
+    oldScreenUpdating = Application.ScreenUpdating
+    oldCalculation = Application.Calculation
+    stateCaptured = True
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationAutomatic
+    Application.StatusBar = U("6B63,5728,6821,5BF9,6709,62A5,544A,7F16,53F7,7684,9879,76EE,2026,2026")
+
+    currentStage = "Full calculation rebuild"
+    RunFullRecalculation
+    WaitForCalculationComplete
+
+    ' PERF: every value is current after the full rebuild above. Writing the
+    ' proofreading rows in manual mode avoids a dependency pass per cell; the
+    ' caller's original mode is restored below, which recalculates as before.
+    currentStage = "Run report proofreading"
+    Application.Calculation = xlCalculationManual
+    RunReportProofreading ThisWorkbook, proofLog, issueCount
+    MarkReportProofreadingCompleted ThisWorkbook, vbNullString
+    Application.Calculation = xlCalculationAutomatic
+
+    currentStage = "Restore Excel state"
+    Application.StatusBar = False
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.Calculation = oldCalculation
+
+    If WorksheetExists(ThisWorkbook, PROOF_SHEET) Then
+        ThisWorkbook.Worksheets(PROOF_SHEET).Activate
+    End If
+
+    If issueCount = 0 Then
+        MsgBox U("62A5,544A,6821,5BF9,5B8C,6210,FF0C,672A,53D1,73B0,65E5,671F,3001,91CC,7A0B,6216,53C2,6570,663E,793A,5F02,5E38,3002"), _
+               vbInformation, U("62A5,544A,6821,5BF9")
+    Else
+        MsgBox U("62A5,544A,6821,5BF9,5B8C,6210,FF0C,5171,53D1,73B0") & " " & CStr(issueCount) & _
+               U("9879,9700,8981,786E,8BA4,3002,8BE6,7EC6,7ED3,679C,5DF2,5199,5165,5DE5,4F5C,8868,FF1A") & " " & PROOF_SHEET, _
+               vbExclamation, U("62A5,544A,6821,5BF9")
+    End If
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    On Error Resume Next
+    Application.StatusBar = False
+    If stateCaptured Then
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.Calculation = oldCalculation
+    End If
+    On Error GoTo 0
+
+    MsgBox U("62A5,544A,6821,5BF9,5931,8D25,FF1A") & vbCrLf & _
+           "Stage: " & currentStage & vbCrLf & _
+           CStr(failureNumber) & " - " & failureText, _
+           vbCritical, U("62A5,544A,6821,5BF9")
+End Sub
+
+Public Sub ProofreadCurrentReports()
+    ProofreadReports
+End Sub
+
+Public Sub Auto_Open()
+    InitializeReportProofreadingChangeTracking
+End Sub
+
+Public Sub InitializeReportProofreadingChangeTracking()
+
+    If mReportProofreadChangeTracker Is Nothing Then
+        Set mReportProofreadChangeTracker = _
+            New clsReportProofreadChangeTracker
+    End If
+
+    EnsureProofreadingSessionRefreshRegistry
+    If Not mProofreadingSessionRefreshByWorkbook.Exists( _
+        ReportProofreadingSessionKey(ThisWorkbook)) Then
+
+        mProofreadingSessionRefreshByWorkbook.Add _
+            ReportProofreadingSessionKey(ThisWorkbook), True
+    End If
+    mReportProofreadChangeTracker.StartTracking ThisWorkbook
+End Sub
+
+Public Function ShouldTrackReportProofreadingSheet( _
+    ByVal candidateSheet As Object) As Boolean
+
+    Dim sheetName As String
+
+    If candidateSheet Is Nothing Then Exit Function
+
+    sheetName = CStr(candidateSheet.Name)
+    If StrComp(sheetName, PROOF_SHEET, vbTextCompare) = 0 Then Exit Function
+    If StrComp(sheetName, CHECK_SHEET, vbTextCompare) = 0 Then Exit Function
+    If StrComp(sheetName, modReportPackage.ReportPackageLogSheetName(), _
+        vbTextCompare) = 0 Then Exit Function
+
+    ShouldTrackReportProofreadingSheet = True
+End Function
+
+Public Sub MarkReportContentChanged( _
+    ByVal wb As Workbook, _
+    ByVal changedSheet As Object)
+
+    If wb Is Nothing Then Exit Sub
+
+    If Not changedSheet Is Nothing Then
+        If StrComp(CStr(changedSheet.Name), PROOF_SHEET, _
+            vbTextCompare) = 0 Then
+
+            If mWritingProofreadingResults Then Exit Sub
+        ElseIf Not ShouldTrackReportProofreadingSheet(changedSheet) Then
+            Exit Sub
+        End If
+    End If
+
+    IncrementReportContentRevision wb
+End Sub
+
+Private Sub RunReportProofreadingIfRequired( _
+    ByVal wb As Workbook, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long, _
+    Optional ByVal selectedReportSheetName As String = vbNullString)
+
+    InitializeReportProofreadingChangeTracking
+
+    If IsReportProofreadingRequired(wb, selectedReportSheetName) Then
+        RunReportProofreading wb, issueLog, issueCount, selectedReportSheetName
+        MarkReportProofreadingCompleted wb, selectedReportSheetName
+    Else
+        issueLog = U("62A5,544A,5185,5BB9,672A,4FEE,6539,FF0C,6CBF,7528,6700,8FD1,4E00,6B21,6821,5BF9,7ED3,679C,3002")
+        issueCount = CountStoredProofreadingIssues(wb)
+    End If
+End Sub
+
+Private Sub MarkReportProofreadingCompleted( _
+    ByVal wb As Workbook, _
+    ByVal selectedReportSheetName As String)
+
+    Dim contentRevision As Double
+    Dim scopeKey As String
+
+    If Not TryGetReportProofreadingMarker( _
+        wb, REPORT_DATA_CHANGED_MARKER, contentRevision) Then
+
+        contentRevision = 1
+        SetReportProofreadingMarkerValue wb, REPORT_DATA_CHANGED_MARKER, _
+            contentRevision
+    End If
+
+    scopeKey = BuildReportProofreadingScopeKey(selectedReportSheetName)
+    SetReportProofreadingMarkerValue wb, _
+        ReportProofreadingMarkerName(scopeKey), contentRevision
+    SetReportProofreadingTextMarker wb, _
+        REPORT_PROOFREAD_RESULT_SCOPE_MARKER, scopeKey
+    SetReportProofreadingTextMarker wb, _
+        REPORT_PROOFREAD_FORMULA_SIGNATURE_MARKER, _
+        BuildReportProofreadingFormulaSignature(wb)
+    SetProofreadingSessionRefreshRequired wb, False
+End Sub
+
+Private Function IsReportProofreadingRequired( _
+    ByVal wb As Workbook, _
+    ByVal selectedReportSheetName As String) As Boolean
+
+    Dim contentRevision As Double
+    Dim proofreadRevision As Double
+    Dim cachedScopeKey As String
+    Dim scopeKey As String
+    Dim cachedFormulaSignature As String
+    Dim currentFormulaSignature As String
+
+    If IsProofreadingSessionRefreshRequired(wb) Then
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    scopeKey = BuildReportProofreadingScopeKey(selectedReportSheetName)
+    If Not TryGetReportProofreadingTextMarker( _
+        wb, REPORT_PROOFREAD_RESULT_SCOPE_MARKER, cachedScopeKey) Then
+
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    If StrComp(cachedScopeKey, scopeKey, vbBinaryCompare) <> 0 Then
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    If Not TryGetReportProofreadingTextMarker( _
+        wb, REPORT_PROOFREAD_FORMULA_SIGNATURE_MARKER, _
+        cachedFormulaSignature) Then
+
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    currentFormulaSignature = BuildReportProofreadingFormulaSignature(wb)
+    If currentFormulaSignature = vbNullString Or _
+        StrComp(cachedFormulaSignature, currentFormulaSignature, _
+        vbBinaryCompare) <> 0 Then
+
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    If Not TryGetReportProofreadingMarker( _
+        wb, REPORT_DATA_CHANGED_MARKER, contentRevision) Then
+
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    If Not TryGetReportProofreadingMarker( _
+        wb, ReportProofreadingMarkerName(scopeKey), proofreadRevision) Then
+
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
+    IsReportProofreadingRequired = (contentRevision <> proofreadRevision)
+End Function
+
+Private Sub IncrementReportContentRevision(ByVal wb As Workbook)
+
+    Dim currentRevision As Double
+
+    If Not TryGetReportProofreadingMarker( _
+        wb, REPORT_DATA_CHANGED_MARKER, currentRevision) Then
+
+        currentRevision = 0
+    End If
+
+    SetReportProofreadingMarkerValue wb, REPORT_DATA_CHANGED_MARKER, _
+        currentRevision + 1
+End Sub
+
+Private Sub EnsureProofreadingSessionRefreshRegistry()
+
+    If mProofreadingSessionRefreshByWorkbook Is Nothing Then
+        Set mProofreadingSessionRefreshByWorkbook = _
+            CreateObject("Scripting.Dictionary")
+        mProofreadingSessionRefreshByWorkbook.CompareMode = vbTextCompare
+    End If
+End Sub
+
+Private Function ReportProofreadingSessionKey(ByVal wb As Workbook) As String
+
+    If wb Is Nothing Then Exit Function
+    ReportProofreadingSessionKey = wb.Name & "|" & wb.Path
+End Function
+
+Private Function IsProofreadingSessionRefreshRequired( _
+    ByVal wb As Workbook) As Boolean
+
+    Dim workbookKey As String
+
+    EnsureProofreadingSessionRefreshRegistry
+    workbookKey = ReportProofreadingSessionKey(wb)
+    If Not mProofreadingSessionRefreshByWorkbook.Exists(workbookKey) Then
+        IsProofreadingSessionRefreshRequired = True
+        Exit Function
+    End If
+
+    IsProofreadingSessionRefreshRequired = _
+        CBool(mProofreadingSessionRefreshByWorkbook(workbookKey))
+End Function
+
+Private Sub SetProofreadingSessionRefreshRequired( _
+    ByVal wb As Workbook, _
+    ByVal refreshRequired As Boolean)
+
+    Dim workbookKey As String
+
+    EnsureProofreadingSessionRefreshRegistry
+    workbookKey = ReportProofreadingSessionKey(wb)
+    mProofreadingSessionRefreshByWorkbook(workbookKey) = refreshRequired
+End Sub
+
+Private Function BuildReportProofreadingFormulaSignature( _
+    ByVal wb As Workbook) As String
+
+    Dim ws As Worksheet
+    Dim formulaCells As Range
+    Dim oneCell As Range
+    Dim signatureValue As Double
+    Dim cellCount As Long
+
+    If wb Is Nothing Then Exit Function
+
+    On Error GoTo SignatureUnavailable
+    signatureValue = 5381#
+
+    For Each ws In wb.Worksheets
+        If ShouldTrackReportProofreadingSheet(ws) Then
+            Set formulaCells = Nothing
+            On Error Resume Next
+            Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+            If Err.Number <> 0 Then Err.Clear
+            On Error GoTo SignatureUnavailable
+
+            If Not formulaCells Is Nothing Then
+                For Each oneCell In formulaCells.Cells
+                    cellCount = cellCount + 1
+                    signatureValue = HashReportProofreadingText( _
+                        signatureValue, ws.CodeName)
+                    signatureValue = HashReportProofreadingText( _
+                        signatureValue, oneCell.Address(False, False))
+                    signatureValue = HashReportProofreadingText( _
+                        signatureValue, CStr(oneCell.Formula))
+                    signatureValue = HashReportProofreadingText( _
+                        signatureValue, _
+                        ReportProofreadingFormulaValueText(oneCell))
+                Next oneCell
+            End If
+        End If
+    Next ws
+
+    BuildReportProofreadingFormulaSignature = CStr(cellCount) & ":" & _
+        Format$(signatureValue, "0")
+    Exit Function
+
+SignatureUnavailable:
+    BuildReportProofreadingFormulaSignature = vbNullString
+End Function
+
+Private Function ReportProofreadingFormulaValueText( _
+    ByVal formulaCell As Range) As String
+
+    If IsError(formulaCell.Value2) Then
+        ReportProofreadingFormulaValueText = "ERROR:" & formulaCell.Text
+    Else
+        ReportProofreadingFormulaValueText = CStr(formulaCell.Value2)
+    End If
+End Function
+
+Private Function HashReportProofreadingText( _
+    ByVal currentValue As Double, _
+    ByVal valueText As String) As Double
+
+    Dim characterIndex As Long
+    Dim characterCode As Long
+
+    For characterIndex = 1 To Len(valueText)
+        characterCode = AscW(Mid$(valueText, characterIndex, 1))
+        If characterCode < 0 Then characterCode = characterCode + 65536
+        currentValue = currentValue * 257# + characterCode
+        currentValue = currentValue - _
+            Fix(currentValue / 2147483629#) * 2147483629#
+    Next characterIndex
+
+    HashReportProofreadingText = currentValue
+End Function
+
+Private Function BuildReportProofreadingScopeKey( _
+    ByVal selectedReportSheetName As String) As String
+
+    Dim characterIndex As Long
+    Dim characterCode As Long
+
+    selectedReportSheetName = Trim$(selectedReportSheetName)
+    If selectedReportSheetName = vbNullString Then
+        BuildReportProofreadingScopeKey = "ALL"
+        Exit Function
+    End If
+
+    BuildReportProofreadingScopeKey = "S"
+    For characterIndex = 1 To Len(selectedReportSheetName)
+        characterCode = AscW(Mid$(selectedReportSheetName, characterIndex, 1))
+        If characterCode < 0 Then characterCode = characterCode + 65536
+        BuildReportProofreadingScopeKey = BuildReportProofreadingScopeKey & _
+            Right$("0000" & Hex$(characterCode), 4)
+    Next characterIndex
+End Function
+
+Private Function ReportProofreadingMarkerName( _
+    ByVal scopeKey As String) As String
+
+    ReportProofreadingMarkerName = REPORT_PROOFREAD_MARKER_PREFIX & scopeKey
+End Function
+
+Private Sub SetReportProofreadingMarkerValue( _
+    ByVal wb As Workbook, _
+    ByVal markerName As String, _
+    ByVal markerValue As Double)
+
+    Dim workbookName As Name
+    Dim markerFormula As String
+
+    If wb Is Nothing Then Exit Sub
+
+    markerFormula = "=" & Trim$(Str$(markerValue))
+
+    On Error Resume Next
+    wb.Names(markerName).Delete
+    On Error GoTo 0
+
+    Set workbookName = wb.Names.Add( _
+        Name:=markerName, RefersTo:=markerFormula, Visible:=False)
+End Sub
+
+Private Sub SetReportProofreadingTextMarker( _
+    ByVal wb As Workbook, _
+    ByVal markerName As String, _
+    ByVal markerValue As String)
+
+    Dim workbookName As Name
+    Dim markerFormula As String
+
+    If wb Is Nothing Then Exit Sub
+
+    markerFormula = "=""" & Replace(markerValue, """", """""") & """"
+
+    On Error Resume Next
+    wb.Names(markerName).Delete
+    On Error GoTo 0
+
+    Set workbookName = wb.Names.Add( _
+        Name:=markerName, RefersTo:=markerFormula, Visible:=False)
+End Sub
+
+Private Function TryGetReportProofreadingMarker( _
+    ByVal wb As Workbook, _
+    ByVal markerName As String, _
+    ByRef markerValue As Double) As Boolean
+
+    Dim workbookName As Name
+    Dim markerFormula As String
+
+    If wb Is Nothing Then Exit Function
+
+    On Error GoTo MarkerUnavailable
+    Set workbookName = wb.Names(markerName)
+    markerFormula = Trim$(CStr(workbookName.RefersTo))
+    If Left$(markerFormula, 1) = "=" Then _
+        markerFormula = Mid$(markerFormula, 2)
+    If markerFormula = vbNullString Then Exit Function
+
+    markerValue = Val(markerFormula)
+    TryGetReportProofreadingMarker = (markerValue > 0)
+    Exit Function
+
+MarkerUnavailable:
+    TryGetReportProofreadingMarker = False
+End Function
+
+Private Function TryGetReportProofreadingTextMarker( _
+    ByVal wb As Workbook, _
+    ByVal markerName As String, _
+    ByRef markerValue As String) As Boolean
+
+    Dim workbookName As Name
+    Dim markerFormula As String
+
+    If wb Is Nothing Then Exit Function
+
+    On Error GoTo MarkerUnavailable
+    Set workbookName = wb.Names(markerName)
+    markerFormula = Trim$(CStr(workbookName.RefersTo))
+    If Left$(markerFormula, 1) = "=" Then _
+        markerFormula = Mid$(markerFormula, 2)
+    If Len(markerFormula) < 2 Then Exit Function
+    If Left$(markerFormula, 1) <> """" Or _
+        Right$(markerFormula, 1) <> """" Then Exit Function
+
+    markerValue = Mid$(markerFormula, 2, Len(markerFormula) - 2)
+    markerValue = Replace(markerValue, """""", """")
+    TryGetReportProofreadingTextMarker = True
+    Exit Function
+
+MarkerUnavailable:
+    TryGetReportProofreadingTextMarker = False
+End Function
+
+Public Function RunReportProofreadingCacheSelfTests() As String
+
+    Dim fixtureWorkbook As Workbook
+    Dim fixtureSheet As Worksheet
+    Dim proofSheet As Worksheet
+    Dim logSheet As Worksheet
+    Dim tracker As clsReportProofreadChangeTracker
+    Dim contentRevisionBefore As Double
+    Dim contentRevisionAfter As Double
+    Dim originalEnableEvents As Boolean
+    Dim originalCalculation As XlCalculation
+    Dim failureNumber As Long
+    Dim failureDescription As String
+
+    On Error GoTo TestFailed
+
+    Set fixtureWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set fixtureSheet = fixtureWorkbook.Worksheets(1)
+    fixtureSheet.Name = "CacheFixture"
+    fixtureSheet.Range("A1").Value2 = 1
+    fixtureSheet.Range("A2").Formula = "=A1"
+
+    Set tracker = New clsReportProofreadChangeTracker
+    tracker.StartTracking fixtureWorkbook
+
+    MarkReportContentChanged fixtureWorkbook, fixtureSheet
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    AssertProofreadingCacheCondition _
+        Not IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "A completed single-report cache must be reusable for the same report."
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportB"), _
+        "A completed single-report cache must not satisfy another report."
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, vbNullString), _
+        "A completed single-report cache must not satisfy a batch run."
+
+    Set logSheet = fixtureWorkbook.Worksheets.Add(After:=fixtureSheet)
+    logSheet.Name = modReportPackage.ReportPackageLogSheetName()
+    TryGetReportProofreadingMarker fixtureWorkbook, _
+        REPORT_DATA_CHANGED_MARKER, contentRevisionBefore
+    MarkReportContentChanged fixtureWorkbook, logSheet
+    TryGetReportProofreadingMarker fixtureWorkbook, _
+        REPORT_DATA_CHANGED_MARKER, contentRevisionAfter
+    AssertProofreadingCacheCondition _
+        contentRevisionBefore = contentRevisionAfter, _
+        "Internal report-package log writes must not invalidate proofreading."
+
+    Set proofSheet = fixtureWorkbook.Worksheets.Add(After:=logSheet)
+    proofSheet.Name = PROOF_SHEET
+    MarkReportContentChanged fixtureWorkbook, proofSheet
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "A manual proofreading-result edit must invalidate its cache."
+
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    originalEnableEvents = Application.EnableEvents
+    originalCalculation = Application.Calculation
+    Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
+    fixtureSheet.Range("A1").Value2 = 2
+    Application.EnableEvents = originalEnableEvents
+    fixtureSheet.Calculate
+    Application.Calculation = originalCalculation
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "A formula-result change must invalidate its cache even without SheetChange."
+
+    fixtureWorkbook.Close SaveChanges:=False
+    RunReportProofreadingCacheSelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+    On Error Resume Next
+    Application.EnableEvents = originalEnableEvents
+    Application.Calculation = originalCalculation
+    If Not fixtureWorkbook Is Nothing Then fixtureWorkbook.Close SaveChanges:=False
+    On Error GoTo 0
+    RunReportProofreadingCacheSelfTests = "FAIL: " & _
+        CStr(failureNumber) & " - " & failureDescription
+End Function
+
+Private Sub AssertProofreadingCacheCondition( _
+    ByVal condition As Boolean, _
+    ByVal messageText As String)
+
+    If Not condition Then
+        Err.Raise vbObjectError + 1740, "RunReportProofreadingCacheSelfTests", _
+            messageText
+    End If
+End Sub
+
+Private Function CountStoredProofreadingIssues(ByVal wb As Workbook) As Long
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim levelText As String
+
+    If Not WorksheetExists(wb, PROOF_SHEET) Then Exit Function
+
+    Set ws = wb.Worksheets(PROOF_SHEET)
+    lastRow = ws.Cells(ws.Rows.Count, "G").End(xlUp).Row
+
+    For rowIndex = 5 To lastRow
+        levelText = Trim$(CStr(ws.Cells(rowIndex, "G").Value2))
+        If StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 Or _
+           StrComp(levelText, U("8B66,544A"), vbTextCompare) = 0 Then
+
+            CountStoredProofreadingIssues = _
+                CountStoredProofreadingIssues + 1
+        End If
+    Next rowIndex
+End Function
+
+Private Sub RunReportProofreading( _
+    ByVal wb As Workbook, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long, _
+    Optional ByVal selectedReportSheetName As String = vbNullString)
+
+    Dim wsResult As Worksheet
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim configRow As Long
+    Dim outputRow As Long
+    Dim activeReportCount As Long
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportReference As String
+    Dim reportNumber As String
+    Dim rawReportNumber As String
+    Dim countBefore As Long
+    Dim excludedReportCount As Long
+    Dim crossRecords As Collection
+    Dim seenSheets As Object
+    Dim recordWs As Worksheet
+    Dim recordTitleCells As Collection
+    Dim usedRecordTitleCells As Object
+    Dim sharedRecordTitles As Object
+    Dim checkedRecordSections As Object
+    Dim recordReportIssues As Collection
+    Dim structuredIssue As Variant
+    Dim failureNumber As Long
+    Dim failureDescription As String
+
+    On Error GoTo ProofreadingFailed
+    mWritingProofreadingResults = True
+
+    issueLog = vbNullString
+    issueCount = 0
+
+    Set wsResult = PrepareProofreadingSheet(wb)
+    Set crossRecords = New Collection
+    Set seenSheets = CreateObject("Scripting.Dictionary")
+    seenSheets.CompareMode = vbTextCompare
+    Set usedRecordTitleCells = CreateObject("Scripting.Dictionary")
+    usedRecordTitleCells.CompareMode = vbTextCompare
+    Set sharedRecordTitles = CreateObject("Scripting.Dictionary")
+    sharedRecordTitles.CompareMode = vbTextCompare
+    Set checkedRecordSections = CreateObject("Scripting.Dictionary")
+    checkedRecordSections.CompareMode = vbTextCompare
+    Set recordWs = FindRecordFormWorksheet(wb)
+    If Not recordWs Is Nothing Then
+        Set recordTitleCells = CollectRecordFormTitleCells(recordWs)
+    End If
+    outputRow = 5
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then
+        AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+            U("8BBE,7F6E,68C0,67E5"), SETTINGS_SHEET, vbNullString, 2, _
+            U("672A,627E,5230,81EA,52A8,5316,8BBE,7F6E,5DE5,4F5C,8868,FF0C,65E0,6CD5,786E,5B9A,9700,8981,6821,5BF9,7684,62A5,544A,3002"), issueLog, issueCount
+        FormatProofreadingSheet wsResult, outputRow - 1, issueCount, 0
+        GoTo CleanExit
+    End If
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For configRow = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(configRow, "A").Value))
+        reportReference = Trim$(CStr(settingsWs.Cells(configRow, "D").Value))
+
+        If configuredReportName <> vbNullString Then
+            reportSheetName = ResolveConfiguredReportSheetName( _
+                wb, configuredReportName, reportReference)
+
+            If selectedReportSheetName <> vbNullString Then
+                If StrComp(reportSheetName, selectedReportSheetName, _
+                    vbTextCompare) <> 0 Then GoTo NextConfigRow
+            End If
+
+            If reportSheetName = vbNullString Then
+                ' WLTC/NEDC are logical project rows in some compact templates.
+                ' When no uniquely matching physical report sheet exists, skip them
+                ' instead of indexing wb.Worksheets(logicalName) and raising error 9.
+                If Not IsOptionalLogicalEnergyReportName(configuredReportName) Then
+                    AddProofResult wsResult, outputRow, configuredReportName, vbNullString, _
+                        U("8BBE,7F6E,68C0,67E5"), configuredReportName, reportReference, 2, _
+                        U("672A,627E,5230,5DF2,914D,7F6E,7684,62A5,544A,5DE5,4F5C,8868,3002"), issueLog, issueCount
+                End If
+
+            ElseIf Not IsExcludedProofreadingSheet(reportSheetName) Then
+                If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
+                    If Not seenSheets.Exists(reportSheetName) Then
+                        seenSheets.Add reportSheetName, True
+
+                        reportNumber = ResolveReportNumber( _
+                            wb, reportSheetName, reportReference, rawReportNumber)
+
+                        If reportNumber <> vbNullString Then
+                            activeReportCount = activeReportCount + 1
+                            countBefore = issueCount
+
+                            CheckReportDateReasonableness wb, reportSheetName, reportNumber, _
+                                wsResult, outputRow, issueLog, issueCount
+                            CheckReportMileageReasonableness wb, reportSheetName, reportNumber, _
+                                wsResult, outputRow, issueLog, issueCount
+                            CheckReportVisualObstruction wb, reportSheetName, reportNumber, _
+                                wsResult, outputRow, issueLog, issueCount
+                            CollectCrossReportProofRecord wb, reportSheetName, reportNumber, _
+                                crossRecords, wsResult, outputRow, issueLog, issueCount
+                            CheckRecordCalibrationValidityForReport wb, recordWs, _
+                                recordTitleCells, usedRecordTitleCells, _
+                                sharedRecordTitles, checkedRecordSections, _
+                                configuredReportName, reportSheetName, reportNumber, _
+                                wsResult, outputRow, issueLog, issueCount
+
+                            Set recordReportIssues = _
+                                modReportValidation.ValidateRecordReportConsistency( _
+                                    wb, reportSheetName, reportNumber, recordWs, _
+                                    configuredReportName)
+                            For Each structuredIssue In recordReportIssues
+                                AddProofResult wsResult, outputRow, reportSheetName, _
+                                    reportNumber, CStr(structuredIssue("Code")), _
+                                    CStr(structuredIssue("Location")), _
+                                    CStr(structuredIssue("Actual")), _
+                                    CLng(structuredIssue("Severity")), _
+                                    CStr(structuredIssue("Summary")), _
+                                    issueLog, issueCount
+                            Next structuredIssue
+
+                            If issueCount = countBefore Then
+                                AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+                                    U("7EFC,5408,6821,5BF9"), reportSheetName, U("65E5,671F,3001,91CC,7A0B,3001,7248,5F0F"), 0, _
+                                    U("672A,53D1,73B0,9700,8981,786E,8BA4,7684,95EE,9898,3002"), issueLog, issueCount
+                            End If
+                        ElseIf IsReportNumberExcludedFromGeneration(rawReportNumber) Then
+                            excludedReportCount = excludedReportCount + 1
+                        Else
+                            AddProofResult wsResult, outputRow, reportSheetName, vbNullString, _
+                                U("62A5,544A,7F16,53F7"), reportSheetName, reportReference, 2, _
+                                U("5DF2,914D,7F6E,4E14,53EF,89C1,7684,62A5,544A,5DE5,4F5C,8868,672A,586B,5199,62A5,544A,7F16,53F7,3002"), _
+                                issueLog, issueCount
+                        End If
+                    End If
+                End If
+            End If
+        End If
+NextConfigRow:
+    Next configRow
+
+    If activeReportCount > 0 Then
+        CheckCrossReportVinDateMileageReasonableness crossRecords, wsResult, _
+            outputRow, issueLog, issueCount
+    End If
+
+    If activeReportCount = 0 And excludedReportCount = 0 Then
+        AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+            U("62A5,544A,7F16,53F7"), U("62A5,544A,5DE5,4F5C,8868,002F,53C2,6570,5DE5,4F5C,8868"), vbNullString, 1, _
+            U("672A,53D1,73B0,6709,6548,62A5,544A,7F16,53F7,FF0C,672C,6B21,6CA1,6709,9700,8981,6821,5BF9,7684,62A5,544A,9879,76EE,3002"), issueLog, issueCount
+    End If
+
+    FormatProofreadingSheet wsResult, outputRow - 1, issueCount, activeReportCount
+ 
+CleanExit:
+    mWritingProofreadingResults = False
+    Exit Sub
+
+ProofreadingFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+    mWritingProofreadingResults = False
+    Err.Raise failureNumber, "RunReportProofreading", failureDescription
+End Sub
+Private Function CountProofreadingErrors(ByVal wb As Workbook) As Long
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim levelText As String
+    Dim checkType As String
+
+    If Not WorksheetExists(wb, PROOF_SHEET) Then Exit Function
+
+    Set ws = wb.Worksheets(PROOF_SHEET)
+    lastRow = ws.Cells(ws.Rows.Count, "G").End(xlUp).Row
+
+    For rowIndex = 5 To lastRow
+        levelText = Trim$(CStr(ws.Cells(rowIndex, "G").Value2))
+
+        If StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 Then
+            checkType = Trim$(CStr(ws.Cells(rowIndex, "D").Value2))
+
+            ' Ordinary mileage findings remain reminders. The date-mileage physical
+            ' logic rule is explicitly blocking even though its check name contains
+            ' the word mileage. Date conflicts and all other non-mileage errors block too.
+            If IsHardMileagePhysicalLogicCheck(checkType) Or _
+               InStr(1, checkType, U("91CC,7A0B"), vbTextCompare) = 0 Then
+
+                CountProofreadingErrors = CountProofreadingErrors + 1
+            End If
+        End If
+    Next rowIndex
+End Function
+
+Private Function CountMileageProofreadingIssues(ByVal wb As Workbook) As Long
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim levelText As String
+    Dim checkType As String
+
+    If Not WorksheetExists(wb, PROOF_SHEET) Then Exit Function
+
+    Set ws = wb.Worksheets(PROOF_SHEET)
+    lastRow = ws.Cells(ws.Rows.Count, "G").End(xlUp).Row
+
+    For rowIndex = 5 To lastRow
+        levelText = Trim$(CStr(ws.Cells(rowIndex, "G").Value2))
+        checkType = Trim$(CStr(ws.Cells(rowIndex, "D").Value2))
+
+        If (StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 Or _
+            StrComp(levelText, U("8B66,544A"), vbTextCompare) = 0) And _
+           InStr(1, checkType, U("91CC,7A0B"), vbTextCompare) > 0 And _
+           Not IsHardMileagePhysicalLogicCheck(checkType) Then
+
+            CountMileageProofreadingIssues = CountMileageProofreadingIssues + 1
+        End If
+    Next rowIndex
+End Function
+
+Private Function IsHardMileagePhysicalLogicCheck( _
+    ByVal checkType As String) As Boolean
+
+    IsHardMileagePhysicalLogicCheck = _
+        (InStr(1, checkType, _
+            U("65E5,671F,91CC,7A0B,7269,7406,903B,8F91"), _
+            vbTextCompare) > 0)
+End Function
+
+Private Function PrepareProofreadingSheet(ByVal wb As Workbook) As Worksheet
+
+    Dim ws As Worksheet
+
+    If WorksheetExists(wb, PROOF_SHEET) Then
+        Set ws = wb.Worksheets(PROOF_SHEET)
+        ws.Cells.Clear
+    Else
+        Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = PROOF_SHEET
+    End If
+
+    ws.Visible = xlSheetVisible
+    ws.Range("A1:H1").Merge
+    ws.Range("A1").Value = U("8F66,8F86,6392,653E,62A5,544A,81EA,52A8,6821,5BF9,7ED3,679C")
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 16
+    ws.Range("A1").HorizontalAlignment = xlCenter
+
+    ws.Range("A2").Value = U("6821,5BF9,65F6,95F4")
+    ws.Range("B2").Value = Now
+    ws.Range("B2").NumberFormat = "yyyy-mm-dd hh:mm:ss"
+
+    ws.Range("A4:H4").Value = Array( _
+        U("5E8F,53F7"), U("62A5,544A,9879,76EE"), U("62A5,544A,7F16,53F7"), U("68C0,67E5,7C7B,578B"), _
+        U("4F4D,7F6E"), U("5F53,524D,5185,5BB9"), U("7EA7,522B"), U("6821,5BF9,7ED3,679C,4E0E,5EFA,8BAE"))
+
+    Set PrepareProofreadingSheet = ws
+End Function
+
+Private Sub FormatProofreadingSheet( _
+    ByVal ws As Worksheet, _
+    ByVal lastRow As Long, _
+    ByVal issueCount As Long, _
+    ByVal activeReportCount As Long)
+
+    Dim rowIndex As Long
+    Dim levelText As String
+
+    ws.Range("D2").Value = U("6709,62A5,544A,7F16,53F7,9879,76EE,6570")
+    ws.Range("E2").Value = activeReportCount
+    ws.Range("F2").Value = U("9700,786E,8BA4,95EE,9898,6570")
+    ws.Range("G2").Value = issueCount
+
+    With ws.Range("A4:H4")
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+    End With
+
+    If lastRow >= 5 Then
+        With ws.Range("A5:H" & lastRow)
+            .Borders.LineStyle = xlContinuous
+            .VerticalAlignment = xlCenter
+            .WrapText = True
+        End With
+
+        For rowIndex = 5 To lastRow
+            levelText = Trim$(CStr(ws.Cells(rowIndex, "G").Value))
+
+            If levelText = U("9519,8BEF") Then
+                ws.Range("A" & rowIndex & ":H" & rowIndex).Interior.Color = RGB(255, 199, 206)
+            ElseIf levelText = U("8B66,544A") Then
+                ws.Range("A" & rowIndex & ":H" & rowIndex).Interior.Color = RGB(255, 235, 156)
+            ElseIf levelText = U("901A,8FC7") Then
+                ws.Range("A" & rowIndex & ":H" & rowIndex).Interior.Color = RGB(198, 239, 206)
+            End If
+        Next rowIndex
+    End If
+
+    ws.Columns("A").ColumnWidth = 7
+    ws.Columns("B").ColumnWidth = 15
+    ws.Columns("C").ColumnWidth = 28
+    ws.Columns("D").ColumnWidth = 15
+    ws.Columns("E").ColumnWidth = 20
+    ws.Columns("F").ColumnWidth = 28
+    ws.Columns("G").ColumnWidth = 10
+    ws.Columns("H").ColumnWidth = 55
+    ws.Rows(1).RowHeight = 26
+    ws.Rows(4).RowHeight = 24
+    ws.UsedRange.Rows.AutoFit
+    ws.Activate
+    ActiveWindow.Zoom = 90
+    ActiveWindow.FreezePanes = False
+    ws.Range("A5").Select
+    ActiveWindow.FreezePanes = True
+End Sub
+
+Private Sub AddProofResult( _
+    ByVal ws As Worksheet, _
+    ByRef outputRow As Long, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal checkType As String, _
+    ByVal locationText As String, _
+    ByVal currentContent As String, _
+    ByVal severity As Long, _
+    ByVal resultText As String, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim levelText As String
+    Dim logText As String
+
+    Select Case severity
+        Case 2
+            levelText = U("9519,8BEF")
+        Case 1
+            levelText = U("8B66,544A")
+        Case Else
+            levelText = U("901A,8FC7")
+    End Select
+
+    ' PERF: one array assignment instead of eight separate cell writes.
+    ' The written values and their order are unchanged.
+    ws.Range(ws.Cells(outputRow, "A"), ws.Cells(outputRow, "H")).Value = _
+        Array(outputRow - 4, reportName, reportNumber, checkType, _
+              locationText, currentContent, levelText, resultText)
+    outputRow = outputRow + 1
+
+    If severity > 0 Then
+        issueCount = issueCount + 1
+        logText = U("62A5,544A,6821,5BF9") & " " & reportName & " [" & reportNumber & "] - " & _
+                  checkType & U("FF1A") & " " & resultText
+
+        If locationText <> vbNullString Then
+            logText = logText & " (" & locationText & ")"
+        End If
+
+        AppendLog issueLog, logText
+    End If
+End Sub
+
+Private Sub CheckRecordCalibrationValidityForReport( _
+    ByVal wb As Workbook, _
+    ByVal recordWs As Worksheet, _
+    ByVal titleCells As Collection, _
+    ByVal usedTitleCells As Object, _
+    ByVal sharedRecordTitles As Object, _
+    ByVal checkedSections As Object, _
+    ByVal configuredReportName As String, _
+    ByVal reportSheetName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim lookupName As String
+    Dim matchedTitle As Range
+    Dim testEnd As Date
+    Dim reportTestEndFound As Boolean
+    Dim sectionEndRow As Long
+    Dim sectionKey As String
+    Dim reportDateKey As String
+    Dim category As String
+    Dim isSharedRecordForm As Boolean
+
+    If recordWs Is Nothing Then
+        AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), U("65B0,8BB0,5F55,5355"), vbNullString, 2, _
+            U("672A,627E,5230,201C,65B0,8BB0,5F55,5355,201D,5DE5,4F5C,8868,FF0C,65E0,6CD5,6821,5BF9,672C,6B21,62A5,544A,5BF9,5E94,539F,59CB,8BB0,5F55,4E2D,7684,8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,3002"), _
+            issueLog, issueCount
+        Exit Sub
+    End If
+
+    If titleCells Is Nothing Then
+        AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), recordWs.Name, vbNullString, 1, _
+            U("672A,627E,5230,53EF,8BC6,522B,7684,8BB0,5F55,5355,6807,9898,FF0C,65E0,6CD5,81EA,52A8,5B9A,4F4D,672C,6B21,62A5,544A,5BF9,5E94,7684,539F,59CB,8BB0,5F55,FF0C,8BF7,4EBA,5DE5,786E,8BA4,8BBE,5907,6709,6548,671F,3002"), _
+            issueLog, issueCount
+        Exit Sub
+    End If
+
+    lookupName = Trim$(configuredReportName)
+    If lookupName = vbNullString Then lookupName = reportSheetName
+
+    category = GetRecordFormCategory(lookupName)
+    isSharedRecordForm = (category = "EXHAUST" Or category = "ENERGY")
+
+    If isSharedRecordForm Then
+        If Not sharedRecordTitles.Exists(category) Then
+            Set matchedTitle = TakeNextRecordFormTitleCell( _
+                titleCells, usedTitleCells, lookupName)
+            If Not matchedTitle Is Nothing Then _
+                sharedRecordTitles.Add category, matchedTitle
+        Else
+            Set matchedTitle = sharedRecordTitles(category)
+        End If
+    Else
+        Set matchedTitle = TakeNextRecordFormTitleCell( _
+            titleCells, usedTitleCells, lookupName)
+    End If
+
+    If matchedTitle Is Nothing Then
+        AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), recordWs.Name, lookupName, 1, _
+            U("672A,5B9A,4F4D,5230,672C,6B21,62A5,544A,5BF9,5E94,7684,8BB0,5F55,5355,533A,57DF,FF0C,56E0,6B64,6CA1,6709,81EA,52A8,68C0,67E5,8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,FF1B,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+            issueLog, issueCount
+        Exit Sub
+    End If
+
+    reportTestEndFound = TryGetReportTestEndForCalibration( _
+        wb.Worksheets(reportSheetName), reportSheetName, testEnd)
+
+    sectionEndRow = FindRecordCalibrationSectionEndRow( _
+        recordWs, titleCells, matchedTitle.Row)
+    If sectionEndRow < matchedTitle.Row Then sectionEndRow = matchedTitle.Row
+
+    If reportTestEndFound Then
+        reportDateKey = Format$(testEnd, "yyyymmdd")
+    Else
+        reportDateKey = "NO_REPORT_TEST_DATE"
+    End If
+
+    sectionKey = LCase$(recordWs.Name) & "|" & _
+        CStr(matchedTitle.Row) & "|" & LCase$(reportSheetName) & "|" & _
+        LCase$(reportNumber) & "|" & reportDateKey
+    If checkedSections.Exists(sectionKey) Then Exit Sub
+    checkedSections.Add sectionKey, True
+
+    ScanCalibrationValidityInRecordSection recordWs, matchedTitle.Row, _
+        sectionEndRow, reportSheetName, reportNumber, reportTestEndFound, testEnd, _
+        wsResult, outputRow, issueLog, issueCount
+End Sub
+
+Private Function FindRecordCalibrationSectionEndRow( _
+    ByVal ws As Worksheet, _
+    ByVal titleCells As Collection, _
+    ByVal startRow As Long) As Long
+
+    Dim titleCell As Range
+    Dim searchRange As Range
+    Dim candidateRow As Long
+    Dim lastRow As Long
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If Not searchRange Is Nothing Then
+        lastRow = searchRange.Row + searchRange.Rows.Count - 1
+    Else
+        lastRow = ws.UsedRange.Row + ws.UsedRange.Rows.Count - 1
+    End If
+
+    For Each titleCell In titleCells
+        candidateRow = titleCell.Row
+        If candidateRow > startRow Then
+            If candidateRow - 1 < lastRow Then lastRow = candidateRow - 1
+            Exit For
+        End If
+    Next titleCell
+
+    FindRecordCalibrationSectionEndRow = lastRow
+End Function
+
+' Resolves the single record-form section that corresponds to one report.
+' The caller receives row bounds so field lookups cannot fall into another
+' report's record form on the same worksheet.
+Public Function TryGetRecordSectionBoundsForReport( _
+    ByVal recordWs As Worksheet, _
+    ByVal configuredReportName As String, _
+    ByVal reportSheetName As String, _
+    ByRef sectionStartRow As Long, _
+    ByRef sectionEndRow As Long) As Boolean
+
+    Dim titleCells As Collection
+    Dim usedTitleCells As Object
+    Dim lookupName As String
+    Dim matchedTitle As Range
+
+    sectionStartRow = 0
+    sectionEndRow = 0
+    If recordWs Is Nothing Then Exit Function
+
+    lookupName = Trim$(configuredReportName)
+    If lookupName = vbNullString Then lookupName = Trim$(reportSheetName)
+    If lookupName = vbNullString Then Exit Function
+
+    Set titleCells = CollectRecordFormTitleCells(recordWs)
+    If titleCells Is Nothing Then Exit Function
+    If titleCells.Count = 0 Then Exit Function
+
+    Set usedTitleCells = CreateObject("Scripting.Dictionary")
+    usedTitleCells.CompareMode = vbTextCompare
+    Set matchedTitle = TakeNextRecordFormTitleCell( _
+        titleCells, usedTitleCells, lookupName)
+    If matchedTitle Is Nothing Then Exit Function
+
+    sectionStartRow = matchedTitle.Row
+    sectionEndRow = FindRecordCalibrationSectionEndRow( _
+        recordWs, titleCells, sectionStartRow)
+    If sectionEndRow < sectionStartRow Then sectionEndRow = sectionStartRow
+    TryGetRecordSectionBoundsForReport = True
+End Function
+
+Private Sub ScanCalibrationValidityInRecordSection( _
+    ByVal recordWs As Worksheet, _
+    ByVal startRow As Long, _
+    ByVal endRow As Long, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal reportTestEndFound As Boolean, _
+    ByVal reportTestEnd As Date, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim printableRange As Range
+    Dim sectionRange As Range
+    Dim currentCell As Range
+    Dim headerCell As Range
+    Dim seenHeaders As Object
+    Dim seenDateCells As Object
+    Dim headerKey As String
+    Dim headerCount As Long
+    Dim dateCount As Long
+    Dim expiredCount As Long
+
+    Set printableRange = GetPrintableSearchRange(recordWs)
+    If printableRange Is Nothing Then Exit Sub
+
+    On Error Resume Next
+    Set sectionRange = Intersect( _
+        printableRange, recordWs.Rows(CStr(startRow) & ":" & CStr(endRow)))
+    On Error GoTo 0
+    If sectionRange Is Nothing Then Exit Sub
+
+    Set seenHeaders = CreateObject("Scripting.Dictionary")
+    seenHeaders.CompareMode = vbTextCompare
+    Set seenDateCells = CreateObject("Scripting.Dictionary")
+    seenDateCells.CompareMode = vbTextCompare
+
+    For Each currentCell In sectionRange.Cells
+        Set headerCell = currentCell
+        If currentCell.MergeCells Then _
+            Set headerCell = currentCell.MergeArea.Cells(1, 1)
+
+        headerKey = headerCell.Address(False, False)
+        If Not seenHeaders.Exists(headerKey) Then
+            seenHeaders.Add headerKey, True
+
+            If Not AreaHasHiddenRowsOrColumns(headerCell) Then
+                If IsCalibrationValidityHeaderCell( _
+                    recordWs, headerCell, startRow, endRow) Then
+
+                    headerCount = headerCount + 1
+                    ScanCalibrationDatesFromHeader recordWs, headerCell, _
+                        startRow, endRow, reportTestEndFound, reportTestEnd, _
+                        reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+                        wsResult, outputRow, issueLog, issueCount
+                End If
+            End If
+        End If
+    Next currentCell
+
+    If headerCount = 0 Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
+            U("672A,8BC6,522B,5230,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5B57,6BB5"), 1, _
+            U("672C,6B21,62A5,544A,5BF9,5E94,539F,59CB,8BB0,5F55,4E2D,672A,627E,5230,53EF,8BC6,522B,7684,8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5B57,6BB5,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+            issueLog, issueCount
+    ElseIf Not reportTestEndFound Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            reportName, vbNullString, 2, _
+            U("5173,8054,62A5,544A,8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F,7F3A,5931,6216,4E0D,53EF,89E3,6790,FF0C,8BBE,5907,6821,51C6,6709,6548,671F,68C0,67E5,5DF2,963B,65AD,6B63,5F0F,51FA,5177,3002"), _
+            issueLog, issueCount
+    ElseIf dateCount = 0 Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
+            U("5DF2,627E,5230,6709,6548,671F,5B57,6BB5,FF0C,4F46,672A,8BC6,522B,5230,65E5,671F"), 2, _
+            U("5DF2,627E,5230,8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5B57,6BB5,FF0C,4F46,6CA1,6709,8BC6,522B,5230,6709,6548,65E5,671F,FF1B,8BF7,68C0,67E5,539F,59CB,8BB0,5F55,4E2D,7684,6709,6548,671F,586B,5199,6216,516C,5F0F,3002"), _
+            issueLog, issueCount
+    ElseIf expiredCount = 0 Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
+            U("5DF2,6838,67E5") & CStr(dateCount) & U("4E2A,6709,6548,671F,FF1B,57FA,51C6,65E5,671F,6309,4F18,5148,987A,5E8F,9009,62E9"), 0, _
+            U("8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5747,5DF2,6309,201C,8BBE,5907,5B9E,9645,4F7F,7528,65E5,671F,003E,539F,59CB,8BB0,5F55,68C0,6D4B,7ED3,675F,65E5,671F,003E,62A5,544A,68C0,6D4B,7ED3,675F,65E5,671F,201D,7684,4F18,5148,987A,5E8F,5224,5B9A,3002"), _
+            issueLog, issueCount
+    End If
+End Sub
+
+Private Function IsCalibrationValidityHeaderCell( _
+    ByVal ws As Worksheet, _
+    ByVal headerCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long) As Boolean
+
+    Dim headerText As String
+    Dim normalizedText As String
+
+    If IsError(headerCell.Value2) Then Exit Function
+    headerText = CStr(headerCell.Value2)
+    normalizedText = NormalizeRecordTitleText(headerText)
+    If normalizedText = vbNullString Then Exit Function
+
+    If (InStr(1, normalizedText, U("6821,51C6"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6548,51C6"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,5B9A"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("8BA1,91CF"), vbTextCompare) > 0) And _
+       (InStr(1, normalizedText, U("6709,6548"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("5230,671F"), vbTextCompare) > 0) Then
+
+        IsCalibrationValidityHeaderCell = True
+        Exit Function
+    End If
+
+    If InStr(1, normalizedText, U("6709,6548,671F"), vbTextCompare) > 0 Or _
+       InStr(1, normalizedText, U("6709,6548,65E5,671F"), vbTextCompare) > 0 Or _
+       InStr(1, normalizedText, U("5230,671F,65E5,671F"), vbTextCompare) > 0 Then
+
+        IsCalibrationValidityHeaderCell = _
+            CalibrationHeaderHasEquipmentContext( _
+                ws, headerCell, sectionStartRow, sectionEndRow)
+    End If
+End Function
+
+Private Function CalibrationHeaderHasEquipmentContext( _
+    ByVal ws As Worksheet, _
+    ByVal headerCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long) As Boolean
+
+    Dim firstRow As Long
+    Dim lastRow As Long
+    Dim firstCol As Long
+    Dim lastCol As Long
+    Dim r As Long
+    Dim c As Long
+    Dim contextText As String
+
+    firstRow = headerCell.Row - 2
+    If firstRow < sectionStartRow Then firstRow = sectionStartRow
+    lastRow = headerCell.Row + 2
+    If lastRow > sectionEndRow Then lastRow = sectionEndRow
+
+    firstCol = headerCell.Column - 8
+    If firstCol < 1 Then firstCol = 1
+    lastCol = headerCell.Column + 8
+    If lastCol > ws.Columns.Count Then lastCol = ws.Columns.Count
+
+    For r = firstRow To lastRow
+        For c = firstCol To lastCol
+            If Not IsError(ws.Cells(r, c).Value2) Then
+                contextText = NormalizeRecordTitleText( _
+                    CStr(ws.Cells(r, c).Value2))
+
+                If InStr(1, contextText, U("8BBE,5907"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("4EEA,5668"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("8BA1,91CF,5668,5177"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("6D4B,91CF,8BBE,5907"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("8BD5,9A8C,8BBE,5907"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("6821,51C6"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("68C0,5B9A"), vbTextCompare) > 0 Then
+
+                    CalibrationHeaderHasEquipmentContext = True
+                    Exit Function
+                End If
+            End If
+        Next c
+    Next r
+End Function
+
+Private Sub ScanCalibrationDatesFromHeader( _
+    ByVal ws As Worksheet, _
+    ByVal headerCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByVal reportTestEndFound As Boolean, _
+    ByVal reportTestEnd As Date, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal seenDateCells As Object, _
+    ByRef dateCount As Long, _
+    ByRef expiredCount As Long, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim firstCol As Long
+    Dim lastCol As Long
+    Dim scanLastRow As Long
+    Dim scanLastCol As Long
+    Dim r As Long
+    Dim c As Long
+
+    firstCol = headerCell.Column
+    lastCol = headerCell.Column
+    If headerCell.MergeCells Then
+        firstCol = headerCell.MergeArea.Column
+        lastCol = headerCell.MergeArea.Column + headerCell.MergeArea.Columns.Count - 1
+    End If
+
+    EvaluateCalibrationExpiryCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
+        reportTestEndFound, reportTestEnd, reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+        wsResult, outputRow, issueLog, issueCount
+
+    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
+    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
+
+    For c = lastCol + 1 To scanLastCol
+        EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(headerCell.Row, c), _
+            sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
+            reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+            wsResult, outputRow, issueLog, issueCount
+    Next c
+
+    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
+    If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
+
+    For r = headerCell.Row + 1 To scanLastRow
+        For c = firstCol To lastCol
+            EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(r, c), _
+                sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
+                reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+                wsResult, outputRow, issueLog, issueCount
+        Next c
+    Next r
+End Sub
+
+Private Sub EvaluateCalibrationExpiryCell( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByVal reportTestEndFound As Boolean, _
+    ByVal reportTestEnd As Date, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal seenDateCells As Object, _
+    ByRef dateCount As Long, _
+    ByRef expiredCount As Long, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim valueCell As Range
+    Dim cellKey As String
+    Dim expiryDate As Date
+    Dim valueText As String
+    Dim referenceDate As Date
+    Dim referenceSource As String
+    Dim referenceLocation As String
+
+    Set valueCell = candidateCell
+    If candidateCell.MergeCells Then _
+        Set valueCell = candidateCell.MergeArea.Cells(1, 1)
+
+    cellKey = valueCell.Address(False, False)
+    If seenDateCells.Exists(cellKey) Then Exit Sub
+    If AreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
+    If IsError(valueCell.Value) Then Exit Sub
+
+    If Not TryGetCalibrationExpiryDateForValidation( _
+        ws, expiryHeaderCell, valueCell, expiryDate) Then Exit Sub
+
+    seenDateCells.Add cellKey, True
+    dateCount = dateCount + 1
+    valueText = SafeRecordCalibrationCellText(valueCell)
+
+    If reportTestEndFound Then
+        referenceDate = reportTestEnd
+        referenceLocation = reportName
+        referenceSource = U("8BBE,5907,6821,51C6,6709,6548,671F,4EC5,4F7F,7528,5173,8054,62A5,544A,7684,8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F,3002")
+    Else
+        Exit Sub
+    End If
+
+    If expiryDate < referenceDate Then
+        expiredCount = expiredCount + 1
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            ws.Name & "!" & valueCell.Address(False, False), _
+            IIf(valueText = vbNullString, _
+                Format$(expiryDate, "yyyy-mm-dd"), valueText), 2, _
+            U("8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5DF2,65E9,4E8E") & _
+                referenceSource & U("3002,5224,5B9A,57FA,51C6,65E5,671F,FF1A") & _
+                Format$(referenceDate, "yyyy-mm-dd") & _
+                IIf(referenceLocation <> vbNullString, _
+                    U("FF08,6765,6E90,FF1A") & referenceLocation & U("FF09"), vbNullString) & _
+                U("FF1B,6709,6548,671F,81F3,FF1A") & Format$(expiryDate, "yyyy-mm-dd") & _
+                U("3002,8BF7,66F4,6362,4E3A,8BD5,9A8C,65F6,5904,4E8E,6709,6548,671F,5185,7684,8BBE,5907,8BB0,5F55,FF0C,6216,6838,5BF9,539F,59CB,8BB0,5F55,3002"), _
+            issueLog, issueCount
+    End If
+End Sub
+
+Private Function FindEquipmentUseDateForCalibrationCell( _
+    ByVal ws As Worksheet, _
+    ByVal calibrationCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByRef useDate As Date, _
+    ByRef sourceLocation As String) As Boolean
+
+    Dim printableRange As Range
+    Dim currentCell As Range
+    Dim headerCell As Range
+    Dim candidateDate As Date
+    Dim bestDate As Date
+    Dim bestDistance As Long
+    Dim currentDistance As Long
+    Dim r As Long
+    Dim c As Long
+    Dim minRow As Long
+    Dim maxRow As Long
+    Dim minCol As Long
+    Dim maxCol As Long
+    Dim headerRow As Long
+    Dim headerText As String
+    Dim candidateLocation As String
+
+    Set printableRange = GetPrintableSearchRange(ws)
+    If printableRange Is Nothing Then Exit Function
+
+    ' Priority 1A: a date column whose header is above the same equipment row.
+    minCol = printableRange.Column
+    maxCol = printableRange.Column + printableRange.Columns.Count - 1
+    If calibrationCell.Column - RECORD_USE_DATE_NEARBY_COLS > minCol Then _
+        minCol = calibrationCell.Column - RECORD_USE_DATE_NEARBY_COLS
+    If calibrationCell.Column + RECORD_USE_DATE_NEARBY_COLS < maxCol Then _
+        maxCol = calibrationCell.Column + RECORD_USE_DATE_NEARBY_COLS
+
+    For c = minCol To maxCol
+        If TryGetRecordDateFromCell(ws.Cells(calibrationCell.Row, c), candidateDate) Then
+            For headerRow = calibrationCell.Row - 1 To _
+                calibrationCell.Row - RECORD_USE_DATE_HEADER_LOOKUP_ROWS Step -1
+
+                If headerRow < sectionStartRow Then Exit For
+                Set headerCell = ws.Cells(headerRow, c)
+                If headerCell.MergeCells Then _
+                    Set headerCell = headerCell.MergeArea.Cells(1, 1)
+
+                headerText = SafeRecordCalibrationCellText(headerCell)
+                If IsEquipmentSpecificUseDateLabel(headerText) Then
+                    useDate = candidateDate
+                    sourceLocation = ws.Name & "!" & _
+                        ws.Cells(calibrationCell.Row, c).Address(False, False)
+                    FindEquipmentUseDateForCalibrationCell = True
+                    Exit Function
+                End If
+            Next headerRow
+        End If
+    Next c
+
+    ' Priority 1B: nearest explicit use/test-date label and its attached value.
+    minRow = calibrationCell.Row - RECORD_USE_DATE_NEARBY_ROWS
+    If minRow < sectionStartRow Then minRow = sectionStartRow
+    maxRow = calibrationCell.Row + RECORD_USE_DATE_NEARBY_ROWS
+    If maxRow > sectionEndRow Then maxRow = sectionEndRow
+
+    bestDistance = 2147483647
+    For r = minRow To maxRow
+        For c = minCol To maxCol
+            Set currentCell = ws.Cells(r, c)
+            If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+                headerText = SafeRecordCalibrationCellText(currentCell)
+                If IsEquipmentSpecificUseDateLabel(headerText) Then
+                    If TryReadDateAttachedToLabel( _
+                        ws, currentCell, sectionStartRow, sectionEndRow, _
+                        candidateDate, candidateLocation) Then
+
+                        currentDistance = Abs(r - calibrationCell.Row) + _
+                            Abs(c - calibrationCell.Column)
+                        If currentDistance < bestDistance Then
+                            bestDistance = currentDistance
+                            bestDate = candidateDate
+                            sourceLocation = candidateLocation
+                        End If
+                    End If
+                End If
+            End If
+        Next c
+    Next r
+
+    If bestDistance < 2147483647 Then
+        useDate = bestDate
+        FindEquipmentUseDateForCalibrationCell = True
+    End If
+End Function
+
+Private Function FindRecordSectionTestEndDate( _
+    ByVal ws As Worksheet, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByRef testEnd As Date, _
+    ByRef sourceLocation As String) As Boolean
+
+    Dim printableRange As Range
+    Dim sectionRange As Range
+    Dim currentCell As Range
+    Dim currentDate As Date
+    Dim currentLocation As String
+    Dim headerText As String
+    Dim latestDate As Date
+    Dim latestLocation As String
+    Dim foundAny As Boolean
+
+    Set printableRange = GetPrintableSearchRange(ws)
+    If printableRange Is Nothing Then Exit Function
+
+    On Error Resume Next
+    Set sectionRange = Intersect( _
+        printableRange, ws.Rows(CStr(sectionStartRow) & ":" & CStr(sectionEndRow)))
+    On Error GoTo 0
+    If sectionRange Is Nothing Then Exit Function
+
+    For Each currentCell In sectionRange.Cells
+        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+            headerText = SafeRecordCalibrationCellText(currentCell)
+            If IsRecordSectionTestDateLabel(headerText) Then
+                If TryReadDateAttachedToLabel( _
+                    ws, currentCell, sectionStartRow, sectionEndRow, _
+                    currentDate, currentLocation) Then
+
+                    If Not foundAny Or currentDate > latestDate Then
+                        latestDate = currentDate
+                        latestLocation = currentLocation
+                    End If
+                    foundAny = True
+                End If
+            End If
+        End If
+    Next currentCell
+
+    If foundAny Then
+        testEnd = latestDate
+        sourceLocation = latestLocation
+        FindRecordSectionTestEndDate = True
+    End If
+End Function
+
+Private Function IsEquipmentSpecificUseDateLabel( _
+    ByVal sourceText As String) As Boolean
+
+    Dim normalizedText As String
+
+    normalizedText = NormalizeRecordTitleText(sourceText)
+    If normalizedText = vbNullString Then Exit Function
+    If IsExcludedCalibrationReferenceDateLabel(normalizedText) Then Exit Function
+
+    IsEquipmentSpecificUseDateLabel = _
+        InStr(1, normalizedText, U("4F7F,7528,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("4F7F,7528,65F6,95F4"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("8BD5,9A8C,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,6D4B,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6D4B,8BD5,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("8BD5,9A8C,65F6,95F4"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,6D4B,65F6,95F4"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6D4B,8BD5,65F6,95F4"), vbTextCompare) > 0
+End Function
+
+Private Function IsRecordSectionTestDateLabel( _
+    ByVal sourceText As String) As Boolean
+
+    Dim normalizedText As String
+
+    normalizedText = NormalizeRecordTitleText(sourceText)
+    If normalizedText = vbNullString Then Exit Function
+    If IsExcludedCalibrationReferenceDateLabel(normalizedText) Then Exit Function
+
+    IsRecordSectionTestDateLabel = _
+        InStr(1, normalizedText, U("8BD5,9A8C,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,6D4B,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6D4B,8BD5,65E5,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("8BD5,9A8C,65F6,95F4"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,6D4B,65F6,95F4"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6D4B,8BD5,65F6,95F4"), vbTextCompare) > 0
+End Function
+
+Private Function IsExcludedCalibrationReferenceDateLabel( _
+    ByVal normalizedText As String) As Boolean
+
+    IsExcludedCalibrationReferenceDateLabel = _
+        InStr(1, normalizedText, U("9001,6837"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("751F,4EA7"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6709,6548"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("5230,671F"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6821,51C6"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6548,51C6"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,5B9A"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("8BA1,91CF"), vbTextCompare) > 0
+End Function
+
+Private Function TryReadDateAttachedToLabel( _
+    ByVal ws As Worksheet, _
+    ByVal labelCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByRef parsedDate As Date, _
+    ByRef sourceLocation As String) As Boolean
+
+    Dim anchorCell As Range
+    Dim candidateCell As Range
+    Dim currentDate As Date
+    Dim firstCol As Long
+    Dim lastCol As Long
+    Dim r As Long
+    Dim c As Long
+
+    Set anchorCell = labelCell
+    If labelCell.MergeCells Then _
+        Set anchorCell = labelCell.MergeArea.Cells(1, 1)
+
+    If TryGetRecordDateFromCell(anchorCell, currentDate) Then
+        parsedDate = currentDate
+        sourceLocation = ws.Name & "!" & anchorCell.Address(False, False)
+        TryReadDateAttachedToLabel = True
+        Exit Function
+    End If
+
+    firstCol = anchorCell.Column + 1
+    If labelCell.MergeCells Then
+        firstCol = labelCell.MergeArea.Column + labelCell.MergeArea.Columns.Count
+    End If
+    lastCol = firstCol + RECORD_USE_DATE_VALUE_RIGHT_COLS - 1
+    If lastCol > ws.Columns.Count Then lastCol = ws.Columns.Count
+
+    For c = firstCol To lastCol
+        Set candidateCell = ws.Cells(anchorCell.Row, c)
+        If candidateCell.Row >= sectionStartRow And _
+           candidateCell.Row <= sectionEndRow Then
+
+            If Not IsRecordDateCandidateLinkedToExcludedLabel( _
+                ws, candidateCell, sectionStartRow) Then
+
+                If TryGetRecordDateFromCell(candidateCell, currentDate) Then
+                    parsedDate = currentDate
+                    sourceLocation = ws.Name & "!" & candidateCell.Address(False, False)
+                    TryReadDateAttachedToLabel = True
+                    Exit Function
+                End If
+            End If
+        End If
+    Next c
+
+    For r = anchorCell.Row + 1 To _
+        anchorCell.Row + RECORD_USE_DATE_VALUE_DOWN_ROWS
+
+        If r > sectionEndRow Then Exit For
+        For c = anchorCell.Column To anchorCell.Column + _
+            RECORD_USE_DATE_VALUE_RIGHT_COLS
+
+            If c > ws.Columns.Count Then Exit For
+            Set candidateCell = ws.Cells(r, c)
+            If Not IsRecordDateCandidateLinkedToExcludedLabel( _
+                ws, candidateCell, sectionStartRow) Then
+
+                If TryGetRecordDateFromCell(candidateCell, currentDate) Then
+                    parsedDate = currentDate
+                    sourceLocation = ws.Name & "!" & candidateCell.Address(False, False)
+                    TryReadDateAttachedToLabel = True
+                    Exit Function
+                End If
+            End If
+        Next c
+    Next r
+End Function
+
+Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
+    ByVal ws As Worksheet, _
+    ByVal candidateCell As Range, _
+    ByVal sectionStartRow As Long) As Boolean
+
+    Dim checkCell As Range
+    Dim checkText As String
+    Dim r As Long
+    Dim c As Long
+    Dim firstRow As Long
+    Dim firstCol As Long
+
+    firstRow = candidateCell.Row - RECORD_USE_DATE_HEADER_LOOKUP_ROWS
+    If firstRow < sectionStartRow Then firstRow = sectionStartRow
+
+    For r = candidateCell.Row - 1 To firstRow Step -1
+        Set checkCell = ws.Cells(r, candidateCell.Column)
+        If checkCell.MergeCells Then _
+            Set checkCell = checkCell.MergeArea.Cells(1, 1)
+
+        checkText = NormalizeRecordTitleText( _
+            SafeRecordCalibrationCellText(checkCell))
+        If checkText <> vbNullString Then
+            If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
+               IsCalibrationValidityHeaderCell( _
+                    ws, checkCell, sectionStartRow, candidateCell.Row) Then
+
+                IsRecordDateCandidateLinkedToExcludedLabel = True
+                Exit Function
+            End If
+
+            If IsEquipmentSpecificUseDateLabel(checkText) Or _
+               IsRecordSectionTestDateLabel(checkText) Then Exit For
+        End If
+    Next r
+
+    firstCol = candidateCell.Column - RECORD_USE_DATE_VALUE_RIGHT_COLS
+    If firstCol < 1 Then firstCol = 1
+
+    For c = candidateCell.Column - 1 To firstCol Step -1
+        Set checkCell = ws.Cells(candidateCell.Row, c)
+        If checkCell.MergeCells Then _
+            Set checkCell = checkCell.MergeArea.Cells(1, 1)
+
+        checkText = NormalizeRecordTitleText( _
+            SafeRecordCalibrationCellText(checkCell))
+        If checkText <> vbNullString Then
+            If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
+               IsCalibrationValidityHeaderCell( _
+                    ws, checkCell, sectionStartRow, candidateCell.Row) Then
+
+                IsRecordDateCandidateLinkedToExcludedLabel = True
+                Exit Function
+            End If
+
+            If IsEquipmentSpecificUseDateLabel(checkText) Or _
+               IsRecordSectionTestDateLabel(checkText) Then Exit For
+        End If
+    Next c
+End Function
+
+Private Function TryGetRecordDateFromCell( _
+    ByVal targetCell As Range, _
+    ByRef parsedDate As Date) As Boolean
+
+    Dim sourceCell As Range
+    Dim dateItems As Collection
+    Dim sourceText As String
+    Dim serialValue As Double
+
+    Set sourceCell = targetCell
+    If targetCell.MergeCells Then _
+        Set sourceCell = targetCell.MergeArea.Cells(1, 1)
+
+    If Not IsRangeEligibleForReportOutput(sourceCell.Parent, sourceCell) Then Exit Function
+    If AreaHasHiddenRowsOrColumns(sourceCell) Then Exit Function
+    If IsError(sourceCell.Value) Or IsEmpty(sourceCell.Value) Then Exit Function
+
+    sourceText = SafeRecordCalibrationCellText(sourceCell)
+    If sourceText <> vbNullString Then
+        Set dateItems = ExtractDatesFromText(sourceText)
+        If dateItems.Count > 0 Then
+            parsedDate = CDate(dateItems(dateItems.Count))
+            TryGetRecordDateFromCell = True
+            Exit Function
+        End If
+    End If
+
+    ' Only accept a raw numeric value when it is in a realistic Excel-date
+    ' serial range. This prevents mileage, equipment numbers and other numeric
+    ' cells beside a date label from being interpreted as dates.
+    If IsNumeric(sourceCell.Value2) Then
+        serialValue = CDbl(sourceCell.Value2)
+        If serialValue >= CDbl(DateSerial(2000, 1, 1)) And _
+           serialValue <= CDbl(DateSerial(2100, 12, 31)) Then
+
+            parsedDate = CDate(serialValue)
+            TryGetRecordDateFromCell = True
+        End If
+    End If
+End Function
+
+Public Function TryGetCalibrationExpiryDateForValidation( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range, _
+    ByRef expiryDate As Date) As Boolean
+
+    Dim valueCell As Range
+
+    If ws Is Nothing Then Exit Function
+    If expiryHeaderCell Is Nothing Then Exit Function
+    If candidateCell Is Nothing Then Exit Function
+
+    Set valueCell = candidateCell
+    If valueCell.MergeCells Then Set valueCell = valueCell.MergeArea.Cells(1, 1)
+    If IsError(valueCell.Value2) Then Exit Function
+
+    If Not CalibrationExpiryCellHasDateSemantic(valueCell) Then Exit Function
+    If Not CalibrationExpiryRowHasEquipmentName( _
+        ws, expiryHeaderCell, valueCell) Then Exit Function
+
+    If Not TryParseCalibrationExpiryValue(valueCell.Value, expiryDate) Then
+        If Not TryParseCalibrationExpiryValue(valueCell.Text, expiryDate) Then Exit Function
+    End If
+
+    If Year(expiryDate) < PROOF_MIN_YEAR Then Exit Function
+    TryGetCalibrationExpiryDateForValidation = True
+End Function
+
+Private Function CalibrationExpiryCellHasDateSemantic( _
+    ByVal candidateCell As Range) As Boolean
+
+    Dim valueText As String
+    Dim formatText As String
+    Dim datesFound As Collection
+    Dim yearMonthDate As Date
+
+    If candidateCell Is Nothing Then Exit Function
+    If IsError(candidateCell.Value2) Or IsEmpty(candidateCell.Value2) Then Exit Function
+
+    If VarType(candidateCell.Value) = vbDate Then
+        CalibrationExpiryCellHasDateSemantic = True
+        Exit Function
+    End If
+
+    If IsNumeric(candidateCell.Value2) Then
+        formatText = LCase$(CStr(candidateCell.NumberFormat))
+        CalibrationExpiryCellHasDateSemantic = _
+            (InStr(1, formatText, "yy", vbTextCompare) > 0 Or _
+             InStr(1, formatText, "年", vbTextCompare) > 0) And _
+            (InStr(1, formatText, "d", vbTextCompare) > 0 Or _
+             InStr(1, formatText, "日", vbTextCompare) > 0)
+        Exit Function
+    End If
+
+    valueText = Trim$(CStr(candidateCell.Value2))
+    If valueText = vbNullString Then Exit Function
+
+    Set datesFound = ExtractDatesFromText(valueText)
+    If datesFound.Count > 0 Then
+        CalibrationExpiryCellHasDateSemantic = True
+        Exit Function
+    End If
+
+    CalibrationExpiryCellHasDateSemantic = _
+        TryParseYearMonth(valueText, yearMonthDate)
+End Function
+
+Private Function CalibrationExpiryRowHasEquipmentName( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range) As Boolean
+
+    Dim headerCell As Range
+    Dim nameCell As Range
+    Dim firstHeaderColumn As Long
+    Dim candidateColumn As Long
+    Dim headerText As String
+    Dim equipmentName As String
+
+    If ws Is Nothing Then Exit Function
+    If expiryHeaderCell Is Nothing Then Exit Function
+    If candidateCell Is Nothing Then Exit Function
+    If candidateCell.Row <= expiryHeaderCell.Row Then Exit Function
+
+    Set headerCell = expiryHeaderCell
+    If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
+    firstHeaderColumn = headerCell.Column
+
+    For candidateColumn = firstHeaderColumn - 1 To 1 Step -1
+        headerText = NormalizeRecordTitleText( _
+            SafeRecordCalibrationCellText( _
+                ws.Cells(headerCell.Row, candidateColumn)))
+
+        If IsEquipmentNameHeaderText(headerText) Then
+            Set nameCell = ws.Cells(candidateCell.Row, candidateColumn)
+            If nameCell.MergeCells Then Set nameCell = nameCell.MergeArea.Cells(1, 1)
+            equipmentName = Trim$(SafeRecordCalibrationCellText(nameCell))
+            If equipmentName <> vbNullString Then
+                CalibrationExpiryRowHasEquipmentName = True
+                Exit Function
+            End If
+        End If
+    Next candidateColumn
+End Function
+
+Private Function IsEquipmentNameHeaderText( _
+    ByVal normalizedHeaderText As String) As Boolean
+
+    IsEquipmentNameHeaderText = _
+        (normalizedHeaderText = NormalizeRecordTitleText(U("540D,79F0"))) Or _
+        (InStr(1, normalizedHeaderText, _
+            NormalizeRecordTitleText(U("8BBE,5907,540D,79F0")), _
+            vbTextCompare) > 0) Or _
+        (InStr(1, normalizedHeaderText, _
+            NormalizeRecordTitleText(U("4EEA,5668,540D,79F0")), _
+            vbTextCompare) > 0)
+End Function
+
+Private Function TryParseCalibrationExpiryValue( _
+    ByVal sourceValue As Variant, _
+    ByRef expiryDate As Date) As Boolean
+
+    Dim sourceText As String
+    Dim datesFound As Collection
+    Dim yearMonthDate As Date
+
+    On Error GoTo InvalidDate
+
+    If IsError(sourceValue) Or IsEmpty(sourceValue) Then Exit Function
+
+    If VarType(sourceValue) <> vbString Then
+        If IsDate(sourceValue) Then
+            expiryDate = CDate(sourceValue)
+            TryParseCalibrationExpiryValue = True
+            Exit Function
+        End If
+
+        If IsNumeric(sourceValue) Then
+            If CDbl(sourceValue) > 1 And CDbl(sourceValue) < 100000 Then
+                expiryDate = CDate(CDbl(sourceValue))
+                TryParseCalibrationExpiryValue = True
+                Exit Function
+            End If
+        End If
+    End If
+
+    sourceText = Trim$(CStr(sourceValue))
+    If sourceText = vbNullString Then Exit Function
+
+    Set datesFound = ExtractDatesFromText(sourceText)
+    If datesFound.Count > 0 Then
+        expiryDate = CDate(datesFound(datesFound.Count))
+        TryParseCalibrationExpiryValue = True
+        Exit Function
+    End If
+
+    If TryParseYearMonth(sourceText, yearMonthDate) Then
+        expiryDate = DateSerial(Year(yearMonthDate), Month(yearMonthDate) + 1, 0)
+        TryParseCalibrationExpiryValue = True
+    End If
+    Exit Function
+
+InvalidDate:
+    TryParseCalibrationExpiryValue = False
+End Function
+
+Private Function SafeRecordCalibrationCellText( _
+    ByVal targetCell As Range) As String
+
+    On Error GoTo Failed
+    If IsError(targetCell.Value) Then Exit Function
+
+    SafeRecordCalibrationCellText = Trim$(CStr(targetCell.Text))
+    If SafeRecordCalibrationCellText = vbNullString Then _
+        SafeRecordCalibrationCellText = Trim$(CStr(targetCell.Value2))
+    Exit Function
+
+Failed:
+    SafeRecordCalibrationCellText = vbNullString
+End Function
+
+Private Sub CheckReportDateReasonableness( _
+    ByVal wb As Workbook, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim sendAddress As String
+    Dim productionAddress As String
+    Dim testAddress As String
+    Dim mileageAddress As String
+    Dim startAddress As String
+    Dim endAddress As String
+    Dim ws As Worksheet
+    Dim sendDate As Date
+    Dim productionDate As Date
+    Dim testStart As Date
+    Dim testEnd As Date
+    Dim sendPrecision As Long
+    Dim productionPrecision As Long
+    Dim dateItems As Collection
+    Dim sendValid As Boolean
+    Dim productionValid As Boolean
+    Dim testValid As Boolean
+    Dim testFieldEligible As Boolean
+    Dim testText As String
+    Dim testLocation As String
+
+    Set ws = wb.Worksheets(reportName)
+
+    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
+        testAddress, mileageAddress, startAddress, endAddress
+
+    If sendAddress <> vbNullString Then
+        sendValid = ReadDateFromAddress(ws, sendAddress, sendDate, sendPrecision)
+        If Not sendValid Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,5408,7406,6027"), reportName & "!" & sendAddress, _
+                SafeProofCellText(ws, sendAddress), 2, _
+                U("9001,6837,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
+        Else
+            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
+                U("9001,6837,65E5,671F"), reportName & "!" & sendAddress, sendDate, _
+                issueLog, issueCount
+        End If
+    End If
+
+    If productionAddress <> vbNullString Then
+        productionValid = ReadDateFromAddress(ws, productionAddress, _
+            productionDate, productionPrecision)
+        If Not productionValid Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,5408,7406,6027"), reportName & "!" & productionAddress, _
+                SafeProofCellText(ws, productionAddress), 2, _
+                U("751F,4EA7,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
+        Else
+            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
+                U("751F,4EA7,65E5,671F"), reportName & "!" & productionAddress, _
+                productionDate, issueLog, issueCount
+        End If
+    End If
+
+    testFieldEligible = _
+        ((startAddress <> vbNullString And endAddress <> vbNullString) Or _
+         testAddress <> vbNullString)
+
+    If testFieldEligible Then
+        If startAddress <> vbNullString And endAddress <> vbNullString Then
+            testValid = ReadDateFromAddress(ws, startAddress, testStart, sendPrecision)
+            testValid = testValid And ReadDateFromAddress(ws, endAddress, testEnd, sendPrecision)
+            testText = SafeProofCellText(ws, startAddress) & " ~ " & _
+                       SafeProofCellText(ws, endAddress)
+            testLocation = startAddress & "," & endAddress
+        Else
+            testText = SafeProofCellText(ws, testAddress)
+            Set dateItems = ExtractDatesFromText(testText)
+            testLocation = testAddress
+
+            If dateItems.Count = 0 Then
+                If ReadDateFromAddress(ws, testAddress, testStart, sendPrecision) Then
+                    testEnd = testStart
+                    testValid = True
+                End If
+            Else
+                testStart = CDate(dateItems(1))
+                testEnd = CDate(dateItems(dateItems.Count))
+                testValid = True
+            End If
+        End If
+
+        If Not testValid Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,5408,7406,6027"), reportName & "!" & testLocation, testText, 2, _
+                U("68C0,6D4B,65E5,671F,4E3A,7A7A,3001,516C,5F0F,9519,8BEF,6216,65E0,6CD5,4ECE,68C0,6D4B,65F6,95F4,6587,5B57,4E2D,8BC6,522B,3002"), _
+                issueLog, issueCount
+        Else
+            If testStart > testEnd Then
+                AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                    U("65E5,671F,5408,7406,6027"), reportName & "!" & testLocation, testText, 2, _
+                    U("68C0,6D4B,5F00,59CB,65E5,671F,665A,4E8E,7ED3,675F,65E5,671F,3002"), issueLog, issueCount
+            End If
+
+            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
+                U("68C0,6D4B,5F00,59CB,65E5,671F"), reportName & "!" & testLocation, testStart, _
+                issueLog, issueCount
+            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
+                U("68C0,6D4B,7ED3,675F,65E5,671F"), reportName & "!" & testLocation, testEnd, _
+                issueLog, issueCount
+        End If
+    End If
+
+    If testValid And productionValid Then
+        If DateSerial(Year(productionDate), Month(productionDate), 1) > _
+           DateSerial(Year(testEnd), Month(testEnd), 1) Then
+
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,987A,5E8F"), reportName & "!" & productionAddress, _
+                Format$(productionDate, "yyyy-mm-dd"), 2, _
+                U("751F,4EA7,65E5,671F,665A,4E8E,68C0,6D4B,65E5,671F,FF0C,8BF7,6838,5BF9,8F66,8F86,751F,4EA7,65E5,671F,6216,8BD5,9A8C,65E5,671F,3002"), _
+                issueLog, issueCount
+        End If
+    End If
+
+    If testValid And sendValid Then
+        If sendDate > testEnd Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,987A,5E8F"), reportName & "!" & sendAddress, _
+                Format$(sendDate, "yyyy-mm-dd"), 2, _
+                U("9001,6837,65E5,671F,665A,4E8E,68C0,6D4B,7ED3,675F,65E5,671F,FF0C,8BF7,6838,5BF9,65E5,671F,987A,5E8F,3002"), _
+                issueLog, issueCount
+        End If
+    End If
+
+    If productionValid And sendValid Then
+        If DateSerial(Year(productionDate), Month(productionDate), 1) > _
+           DateSerial(Year(sendDate), Month(sendDate), 1) Then
+
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,987A,5E8F"), reportName & "!" & productionAddress, _
+                Format$(productionDate, "yyyy-mm-dd"), 2, _
+                U("751F,4EA7,65E5,671F,665A,4E8E,9001,6837,65E5,671F,3002"), issueLog, issueCount
+        End If
+    End If
+End Sub
+
+Public Function IsReportDateNotFuture(ByVal dateValue As Date) As Boolean
+    IsReportDateNotFuture = (dateValue <= Date)
+End Function
+
+Private Sub ValidateSingleDate( _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal itemName As String, _
+    ByVal locationText As String, _
+    ByVal dateValue As Date, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    If Year(dateValue) < PROOF_MIN_YEAR Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("65E5,671F,5408,7406,6027"), locationText, Format$(dateValue, "yyyy-mm-dd"), 1, _
+            itemName & U("65E9,4E8E") & " " & CStr(PROOF_MIN_YEAR) & _
+            U("5E74,FF0C,8BF7,786E,8BA4,662F,5426,6B63,786E,3002"), issueLog, issueCount
+    ElseIf Not IsReportDateNotFuture(dateValue) Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("65E5,671F,5408,7406,6027"), locationText, Format$(dateValue, "yyyy-mm-dd"), 2, _
+            itemName & U("4E0D,5F97,665A,4E8E,5F53,524D,65E5,671F,3002"), _
+            issueLog, issueCount
+    End If
+End Sub
+
+Private Sub CheckReportMileageReasonableness( _
+    ByVal wb As Workbook, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim sendAddress As String
+    Dim productionAddress As String
+    Dim testAddress As String
+    Dim mileageAddress As String
+    Dim startAddress As String
+    Dim endAddress As String
+    Dim ws As Worksheet
+    Dim mileageText As String
+    Dim mileageValue As Double
+
+    Set ws = wb.Worksheets(reportName)
+
+    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
+        testAddress, mileageAddress, startAddress, endAddress
+
+    If mileageAddress = vbNullString Then Exit Sub
+    mileageText = SafeProofCellText(ws, mileageAddress)
+
+    If mileageText = vbNullString Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,8868,8BFB,6570,4E3A,7A7A,3002"), issueLog, issueCount
+        Exit Sub
+    End If
+
+    If InStr(1, mileageText, U("65E0,6CD5,6838,67E5"), vbTextCompare) > 0 Or _
+       mileageText = "-" Or mileageText = U("2014,2014") Then
+
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 1, _
+            U("91CC,7A0B,8868,8BFB,6570,672A,63D0,4F9B,6216,6807,8BB0,4E3A,65E0,6CD5,6838,67E5,FF0C,8BF7,786E,8BA4,62A5,544A,662F,5426,5141,8BB8,3002"), _
+            issueLog, issueCount
+        Exit Sub
+    End If
+
+    If Not TryParseNumber(mileageText, mileageValue) Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,8868,8BFB,6570,4E0D,662F,53EF,8BC6,522B,7684,6570,503C,3002"), issueLog, issueCount
+        Exit Sub
+    End If
+
+    If mileageValue < 0 Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,8868,8BFB,6570,4E0D,80FD,4E3A,8D1F,6570,3002"), issueLog, issueCount
+    ElseIf mileageValue = 0 Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 1, _
+            U("91CC,7A0B,8868,8BFB,6570,4E3A,0030,0020,006B,006D,FF0C,8BF7,786E,8BA4,662F,5426,4E3A,771F,5B9E,8BFB,6570,3002"), issueLog, issueCount
+    ElseIf mileageValue > PROOF_MILEAGE_MAX Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,8868,8BFB,6570,8D85,8FC7,0031,0030,0030,0030,0030,0030,0030,0020,006B,006D,FF0C,660E,663E,5F02,5E38,3002"), issueLog, issueCount
+    ElseIf mileageValue > PROOF_MILEAGE_WARN Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 1, _
+            U("91CC,7A0B,8868,8BFB,6570,8D85,8FC7,0035,0030,0030,0030,0030,0030,0020,006B,006D,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), issueLog, issueCount
+    End If
+End Sub
+
+
+Private Sub CollectCrossReportProofRecord( _
+    ByVal wb As Workbook, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal records As Collection, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim ws As Worksheet
+    Dim recordItem As Object
+    Dim vinAddress As String
+    Dim vinRaw As String
+    Dim vinNormalized As String
+    Dim sendAddress As String
+    Dim productionAddress As String
+    Dim testAddress As String
+    Dim mileageAddress As String
+    Dim startAddress As String
+    Dim endAddress As String
+    Dim sendDate As Date
+    Dim productionDate As Date
+    Dim testStart As Date
+    Dim testEnd As Date
+    Dim sendPrecision As Long
+    Dim productionPrecision As Long
+    Dim testValid As Boolean
+    Dim sendValid As Boolean
+    Dim productionValid As Boolean
+    Dim mileageValid As Boolean
+    Dim mileageValue As Double
+    Dim mileageText As String
+
+    Set ws = wb.Worksheets(reportName)
+    vinAddress = GetReportVinAddress(ws, reportName)
+
+    If vinAddress <> vbNullString Then
+        vinRaw = SafeProofCellText(ws, vinAddress)
+        vinNormalized = NormalizeVinForProof(vinRaw)
+
+        If vinNormalized = vbNullString Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("8DE8,62A5,544A,0056,0049,004E,68C0,67E5"), _
+                reportName & "!" & vinAddress, vinRaw, 2, _
+                U("0056,0049,004E,4E3A,7A7A,6216,65E0,6CD5,8BC6,522B,FF0C,4E0D,80FD,8FDB,884C,8DE8,62A5,544A,6BD4,8F83,3002"), _
+                issueLog, issueCount
+        ElseIf Not IsLikelyVinForProof(vinNormalized) Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("8DE8,62A5,544A,0056,0049,004E,68C0,67E5"), _
+                reportName & "!" & vinAddress, vinRaw, 1, _
+                U("0056,0049,004E,683C,5F0F,4E0D,662F,6709,6548,7684,0031,0036,6216,0031,0037,4F4D,5B57,7B26,FF0C,8BF7,6838,5BF9,3002"), _
+                issueLog, issueCount
+        End If
+    End If
+
+    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
+        testAddress, mileageAddress, startAddress, endAddress
+
+    sendValid = ReadDateFromAddress(ws, sendAddress, sendDate, sendPrecision)
+    productionValid = ReadDateFromAddress(ws, productionAddress, _
+        productionDate, productionPrecision)
+    testValid = ReadCrossReportTestPeriod(ws, reportName, testStart, testEnd)
+
+    mileageText = SafeProofCellText(ws, mileageAddress)
+    mileageValid = TryParseNumber(mileageText, mileageValue)
+    If mileageValue < 0 Then mileageValid = False
+
+    Set recordItem = CreateObject("Scripting.Dictionary")
+    recordItem.CompareMode = vbTextCompare
+    recordItem("ReportName") = reportName
+    recordItem("ReportNumber") = reportNumber
+    recordItem("Vin") = vinNormalized
+    recordItem("VinRaw") = vinRaw
+    recordItem("VinAddress") = vinAddress
+    recordItem("SendValid") = sendValid
+    recordItem("SendDate") = CDbl(sendDate)
+    recordItem("SendPrecision") = sendPrecision
+    recordItem("ProductionValid") = productionValid
+    recordItem("ProductionDate") = CDbl(productionDate)
+    recordItem("ProductionPrecision") = productionPrecision
+    recordItem("TestValid") = testValid
+    recordItem("TestStart") = CDbl(testStart)
+    recordItem("TestEnd") = CDbl(testEnd)
+    recordItem("MileageValid") = mileageValid
+    recordItem("Mileage") = mileageValue
+    recordItem("MileageText") = mileageText
+    records.Add recordItem
+End Sub
+
+Private Sub CheckCrossReportVinDateMileageReasonableness( _
+    ByVal records As Collection, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim vinGroups As Object
+    Dim reportItem As Object
+    Dim reportGroup As Collection
+    Dim vinKey As Variant
+    Dim vinSummary As String
+    Dim crossBefore As Long
+
+    If records Is Nothing Then Exit Sub
+
+    If records.Count < 2 Then
+        AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+            U("8DE8,62A5,544A,6570,636E"), SETTINGS_SHEET, CStr(records.Count), 0, _
+            U("6709,6548,62A5,544A,4E0D,8DB3,0032,4EFD,FF0C,65E0,9700,8FDB,884C,8DE8,62A5,544A,6BD4,8F83,3002"), _
+            issueLog, issueCount
+        Exit Sub
+    End If
+
+    Set vinGroups = CreateObject("Scripting.Dictionary")
+    vinGroups.CompareMode = vbTextCompare
+
+    For Each reportItem In records
+        If CStr(reportItem("Vin")) <> vbNullString Then
+            If Not vinGroups.Exists(CStr(reportItem("Vin"))) Then
+                Set reportGroup = New Collection
+                vinGroups.Add CStr(reportItem("Vin")), reportGroup
+            End If
+
+            Set reportGroup = vinGroups(CStr(reportItem("Vin")))
+            reportGroup.Add reportItem
+        End If
+    Next reportItem
+
+    ' Different VIN values are allowed in one batch. Comparisons are performed only within each VIN group.
+
+    For Each vinKey In vinGroups.Keys
+        Set reportGroup = vinGroups(CStr(vinKey))
+
+        If reportGroup.Count >= 2 Then
+            crossBefore = issueCount
+            CheckCrossReportProductionAndSendDates CStr(vinKey), reportGroup, _
+                wsResult, outputRow, issueLog, issueCount
+            CheckCrossReportMileageSequence CStr(vinKey), reportGroup, _
+                wsResult, outputRow, issueLog, issueCount
+
+            If issueCount = crossBefore Then
+                AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                    U("8DE8,62A5,544A,6821,5BF9,901A,8FC7"), _
+                    "VIN=" & CStr(vinKey), _
+                    U("62A5,544A,6570") & "=" & CStr(reportGroup.Count), 0, _
+                    U("540C,4E00,0056,0049,004E,7684,62A5,544A,65E5,671F,53CA,91CC,7A0B,987A,5E8F,672A,53D1,73B0,5F02,5E38,3002"), _
+                    issueLog, issueCount
+            End If
+        End If
+    Next vinKey
+End Sub
+
+Private Sub CheckCrossReportProductionAndSendDates( _
+    ByVal vinText As String, _
+    ByVal reportGroup As Collection, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim reportItem As Object
+    Dim baseProduction As Date
+    Dim baseProductionPrecision As Long
+    Dim productionFound As Boolean
+    Dim currentProduction As Date
+    Dim currentPrecision As Long
+    Dim minSendDate As Date
+    Dim maxSendDate As Date
+    Dim sendFound As Boolean
+    Dim currentSend As Date
+    Dim productionSummary As String
+    Dim sendSummary As String
+    Dim productionMismatch As Boolean
+
+    For Each reportItem In reportGroup
+        If CBool(reportItem("ProductionValid")) Then
+            currentProduction = CDate(CDbl(reportItem("ProductionDate")))
+            currentPrecision = CLng(reportItem("ProductionPrecision"))
+
+            If Not productionFound Then
+                baseProduction = currentProduction
+                baseProductionPrecision = currentPrecision
+                productionFound = True
+            ElseIf Not DatesRepresentSameProductionDate( _
+                baseProduction, baseProductionPrecision, _
+                currentProduction, currentPrecision) Then
+
+                productionMismatch = True
+            End If
+
+            If productionSummary <> vbNullString Then productionSummary = productionSummary & "; "
+            productionSummary = productionSummary & CStr(reportItem("ReportName")) & "=" & _
+                FormatProofDate(currentProduction, currentPrecision)
+        End If
+
+        If CBool(reportItem("SendValid")) Then
+            currentSend = CDate(CDbl(reportItem("SendDate")))
+
+            If Not sendFound Then
+                minSendDate = currentSend
+                maxSendDate = currentSend
+                sendFound = True
+            Else
+                If currentSend < minSendDate Then minSendDate = currentSend
+                If currentSend > maxSendDate Then maxSendDate = currentSend
+            End If
+
+            If sendSummary <> vbNullString Then sendSummary = sendSummary & "; "
+            sendSummary = sendSummary & CStr(reportItem("ReportName")) & "=" & _
+                Format$(currentSend, "yyyy-mm-dd")
+        End If
+    Next reportItem
+
+    If productionMismatch Then
+        AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+            U("8DE8,62A5,544A,65E5,671F,4E00,81F4,6027"), _
+            "VIN=" & vinText, productionSummary, 2, _
+            U("540C,4E00,0056,0049,004E,7684,751F,4EA7,65E5,671F,5728,4E0D,540C,62A5,544A,4E2D,4E0D,4E00,81F4,3002"), _
+            issueLog, issueCount
+    End If
+
+    If sendFound Then
+        If DateDiff("d", minSendDate, maxSendDate) > CROSS_SEND_DATE_WARN_DAYS Then
+            AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                U("8DE8,62A5,544A,65E5,671F,4E00,81F4,6027"), _
+                "VIN=" & vinText, sendSummary, 1, _
+                U("540C,4E00,0056,0049,004E,7684,9001,6837,65E5,671F,76F8,5DEE,8D85,8FC7,0037,5929,FF0C,8BF7,6838,5BF9,3002"), _
+                issueLog, issueCount
+        End If
+    End If
+End Sub
+
+Private Sub CheckCrossReportMileageSequence( _
+    ByVal vinText As String, _
+    ByVal reportGroup As Collection, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim sortedRecords() As Object
+    Dim reportItem As Object
+    Dim tempItem As Object
+    Dim validCount As Long
+    Dim i As Long
+    Dim j As Long
+    Dim firstDate As Date
+    Dim secondDate As Date
+    Dim firstMileage As Double
+    Dim secondMileage As Double
+    Dim dateDays As Long
+    Dim mileageDifference As Double
+    Dim minimumIncrease As Double
+    Dim mileageRuleName As String
+    Dim dailyMileage As Double
+    Dim pairSummary As String
+
+    ReDim sortedRecords(1 To reportGroup.Count)
+
+    For Each reportItem In reportGroup
+        If CBool(reportItem("TestValid")) Then
+            validCount = validCount + 1
+            Set sortedRecords(validCount) = reportItem
+        End If
+    Next reportItem
+
+    If validCount < 2 Then Exit Sub
+
+    For i = 1 To validCount - 1
+        For j = i + 1 To validCount
+            If CrossRecordSortValue(sortedRecords(j)) < _
+               CrossRecordSortValue(sortedRecords(i)) Then
+
+                Set tempItem = sortedRecords(i)
+                Set sortedRecords(i) = sortedRecords(j)
+                Set sortedRecords(j) = tempItem
+            End If
+        Next j
+    Next i
+
+    For i = 1 To validCount - 1
+        If CBool(sortedRecords(i)("MileageValid")) And _
+           CBool(sortedRecords(i + 1)("MileageValid")) Then
+
+            firstDate = CDate(CDbl(sortedRecords(i)("TestEnd")))
+            secondDate = CDate(CDbl(sortedRecords(i + 1)("TestEnd")))
+            firstMileage = CDbl(sortedRecords(i)("Mileage"))
+            secondMileage = CDbl(sortedRecords(i + 1)("Mileage"))
+            dateDays = DateDiff("d", firstDate, secondDate)
+            mileageDifference = secondMileage - firstMileage
+            ' The mileage threshold belongs to the test that has just finished,
+            ' not to the next test. The next report mileage is the verification point.
+            minimumIncrease = GetMinimumMileageIncreaseKm( _
+                CStr(sortedRecords(i)("ReportName")))
+            mileageRuleName = GetMileageRuleName( _
+                CStr(sortedRecords(i)("ReportName")))
+            pairSummary = BuildCrossPairSummary(sortedRecords(i), sortedRecords(i + 1))
+
+            ' Hard physical rule: once the test end date moves forward, the
+            ' odometer must also move forward. Equal or lower mileage blocks
+            ' report generation and is not included in force-exportable mileage reminders.
+            If dateDays > 0 And _
+               mileageDifference <= MILEAGE_COMPARE_TOLERANCE_KM Then
+
+                AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                    U("8DE8,62A5,544A,65E5,671F,91CC,7A0B,7269,7406,903B,8F91"), _
+                    "VIN=" & vinText, pairSummary, 2, _
+                    U("540C,4E00,0056,0049,004E,4E0B,FF0C,8BD5,9A8C,7ED3,675F,65E5,671F,589E,52A0,65F6,FF0C,91CC,7A0B,5FC5,987B,540C,6B65,589E,52A0,FF0C,4E0D,5F97,6301,5E73,6216,51CF,5C11,3002,8BE5,9879,4E3A,786C,6027,89C4,5219,FF0C,5FC5,987B,4FEE,6B63,540E,624D,53EF,751F,6210,62A5,544A,3002"), _
+                    issueLog, issueCount
+
+            ElseIf minimumIncrease > 0# And _
+                   mileageDifference + MILEAGE_COMPARE_TOLERANCE_KM < minimumIncrease Then
+
+                AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                    U("8DE8,62A5,544A,91CC,7A0B"), _
+                    "VIN=" & vinText, pairSummary, 1, _
+                    mileageRuleName & U("5B8C,6210,540E,81F3,4E0B,4E00,9879,8BD5,9A8C,524D,FF0C,91CC,7A0B,81F3,5C11,589E,52A0") & " " & _
+                    Format$(minimumIncrease, "0") & " km" & _
+                    U("FF0C,5F53,524D,4EC5,589E,52A0") & " " & Format$(mileageDifference, "0.0") & _
+                    " km" & U("FF0C,8BF7,6838,5BF9,3002"), _
+                    issueLog, issueCount
+
+            ElseIf dateDays = 0 And _
+                   Abs(mileageDifference) > CROSS_SAME_DAY_MILEAGE_WARN Then
+
+                AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                    U("8DE8,62A5,544A,91CC,7A0B"), _
+                    "VIN=" & vinText, pairSummary, 1, _
+                    U("540C,4E00,5929,4E0D,540C,62A5,544A,7684,91CC,7A0B,5DEE,8D85,8FC7,0033,0030,0030,0020,006B,006D,FF0C,8BF7,6838,5BF9,3002"), _
+                    issueLog, issueCount
+
+            ElseIf dateDays > 0 And mileageDifference >= 0 Then
+                dailyMileage = mileageDifference / CDbl(dateDays)
+
+                If dailyMileage > CROSS_DAILY_MILEAGE_WARN Then
+                    AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                        U("8DE8,62A5,544A,91CC,7A0B"), _
+                        "VIN=" & vinText, pairSummary, 1, _
+                        U("76F8,90BB,62A5,544A,5E73,5747,91CC,7A0B,589E,52A0,8D85,8FC7,0031,0035,0030,0030,0020,006B,006D,002F,5929,FF0C,8BF7,6838,5BF9,65E5,671F,6216,91CC,7A0B,3002"), _
+                        issueLog, issueCount
+                End If
+            End If
+        End If
+    Next i
+End Sub
+
+Private Function GetMinimumMileageIncreaseKm( _
+    ByVal reportName As String) As Double
+
+    Select Case GetRecordFormCategory(reportName)
+        Case "EXHAUST", "ENERGY"
+            GetMinimumMileageIncreaseKm = MIN_MILEAGE_INCREASE_NORMAL_KM
+        Case "RDE"
+            GetMinimumMileageIncreaseKm = MIN_MILEAGE_INCREASE_RDE_KM
+        Case "LOW_TEMP"
+            GetMinimumMileageIncreaseKm = MIN_MILEAGE_INCREASE_LOW_TEMP_KM
+        Case "EVAP", "ORVR"
+            GetMinimumMileageIncreaseKm = MIN_MILEAGE_INCREASE_EVAP_ORVR_KM
+    End Select
+End Function
+
+Private Function GetMileageRuleName( _
+    ByVal reportName As String) As String
+
+    Select Case GetRecordFormCategory(reportName)
+        Case "EXHAUST", "ENERGY"
+            GetMileageRuleName = U("5E38,6E29,8BD5,9A8C")
+        Case "RDE"
+            GetMileageRuleName = "RDE"
+        Case "LOW_TEMP"
+            GetMileageRuleName = U("4F4E,6E29,8BD5,9A8C")
+        Case "EVAP"
+            GetMileageRuleName = U("84B8,53D1,8BD5,9A8C")
+        Case "ORVR"
+            GetMileageRuleName = U("52A0,6CB9,8BD5,9A8C")
+        Case Else
+            GetMileageRuleName = reportName
+    End Select
+End Function
+
+Public Function TryGetReportTestEndForCalibration( _
+    ByVal reportWorksheet As Worksheet, _
+    ByVal reportName As String, _
+    ByRef reportTestEnd As Date) As Boolean
+
+    Dim reportTestStart As Date
+
+    If reportWorksheet Is Nothing Then
+        Err.Raise vbObjectError + 3410, "TryGetReportTestEndForCalibration", _
+            U("6821,51C6,6709,6548,671F,6821,5BF9,9700,8981,62A5,544A,5DE5,4F5C,8868,3002")
+    End If
+
+    TryGetReportTestEndForCalibration = ReadCrossReportTestPeriod( _
+        reportWorksheet, reportName, reportTestStart, reportTestEnd)
+End Function
+
+Private Function ReadCrossReportTestPeriod( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByRef testStart As Date, _
+    ByRef testEnd As Date) As Boolean
+
+    Dim sendAddress As String
+    Dim productionAddress As String
+    Dim testAddress As String
+    Dim mileageAddress As String
+    Dim startAddress As String
+    Dim endAddress As String
+    Dim precisionValue As Long
+    Dim dateItems As Collection
+    Dim testText As String
+
+    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
+        testAddress, mileageAddress, startAddress, endAddress
+
+    If startAddress <> vbNullString And endAddress <> vbNullString Then
+        If ReadDateFromAddress(ws, startAddress, testStart, precisionValue) And _
+           ReadDateFromAddress(ws, endAddress, testEnd, precisionValue) Then
+
+            ReadCrossReportTestPeriod = True
+        End If
+        Exit Function
+    End If
+
+    testText = SafeProofCellText(ws, testAddress)
+    Set dateItems = ExtractDatesFromText(testText)
+
+    If dateItems.Count > 0 Then
+        testStart = CDate(dateItems(1))
+        testEnd = CDate(dateItems(dateItems.Count))
+        ReadCrossReportTestPeriod = True
+    ElseIf ReadDateFromAddress(ws, testAddress, testStart, precisionValue) Then
+        testEnd = testStart
+        ReadCrossReportTestPeriod = True
+    End If
+End Function
+
+Private Function GetReportVinAddress( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String) As String
+
+    Dim fixedAddress As String
+    Dim candidateAddress As String
+    Dim vinText As String
+    Dim fixedAddressEligible As Boolean
+
+    Select Case reportName
+        Case U("6392,6C14")
+            fixedAddress = "G120"
+        Case U("0057,004C,0054,0043,6CB9,8017")
+            fixedAddress = "Q121"
+        Case U("004E,0045,0044,0043,6CB9,8017")
+            fixedAddress = "Q106"
+        Case "RDE"
+            fixedAddress = "G117"
+        Case U("4F4E,6E29")
+            fixedAddress = "G106"
+        Case U("66F2,8F74,7BB1")
+            fixedAddress = "G104"
+        Case U("84B8,53D1")
+            fixedAddress = "G104"
+        Case U("8010,4E45")
+            fixedAddress = "G134"
+        Case U("52A0,6CB9")
+            fixedAddress = "G110"
+        Case "OBD"
+            fixedAddress = "G128"
+    End Select
+
+    fixedAddressEligible = _
+        IsAddressEligibleForReportOutput(ws, fixedAddress)
+
+    If fixedAddressEligible Then
+        vinText = NormalizeVinForProof( _
+            SafeProofCellText(ws, fixedAddress))
+        If IsLikelyVinForProof(vinText) Then
+            GetReportVinAddress = fixedAddress
+            Exit Function
+        End If
+    End If
+
+    candidateAddress = FindProofVinAddress(ws)
+    If candidateAddress <> vbNullString Then
+        GetReportVinAddress = candidateAddress
+    ElseIf fixedAddressEligible Then
+        ' The visible output field exists but is blank/invalid, so return it and
+        ' allow proofreading to report the visible problem.
+        GetReportVinAddress = fixedAddress
+    End If
+End Function
+
+Private Function FindProofVinAddress(ByVal ws As Worksheet) As String
+
+    Dim searchRange As Range
+    Dim labelCell As Range
+    Dim candidateCell As Range
+    Dim firstColumn As Long
+    Dim lastColumn As Long
+    Dim columnIndex As Long
+    Dim vinText As String
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    For Each labelCell In searchRange.Cells
+        If ProofCellContainsText(labelCell, "VIN") Or _
+           ProofCellContainsText( _
+                labelCell, U("8F66,8F86,8BC6,522B,4EE3,53F7")) Then
+
+            firstColumn = labelCell.Column + 1
+            If labelCell.MergeCells Then
+                firstColumn = labelCell.MergeArea.Column + _
+                              labelCell.MergeArea.Columns.Count
+            End If
+            lastColumn = firstColumn + 15
+            If lastColumn > ws.Columns.Count Then lastColumn = ws.Columns.Count
+
+            For columnIndex = firstColumn To lastColumn
+                Set candidateCell = ws.Cells(labelCell.Row, columnIndex)
+                If Not Intersect(candidateCell, searchRange) Is Nothing Then
+                    If candidateCell.MergeCells Then
+                        Set candidateCell = candidateCell.MergeArea.Cells(1, 1)
+                    End If
+
+                    vinText = NormalizeVinForProof( _
+                        SafeProofCellText( _
+                            ws, candidateCell.Address(False, False)))
+                    If IsLikelyVinForProof(vinText) Then
+                        FindProofVinAddress = _
+                            candidateCell.Address(False, False)
+                        Exit Function
+                    End If
+                End If
+            Next columnIndex
+        End If
+    Next labelCell
+End Function
+
+Private Function NormalizeVinForProof(ByVal sourceText As String) As String
+
+    Dim normalizedText As String
+
+    normalizedText = UCase$(Trim$(sourceText))
+    normalizedText = Replace(normalizedText, " ", vbNullString)
+    normalizedText = Replace(normalizedText, vbTab, vbNullString)
+    normalizedText = Replace(normalizedText, vbCr, vbNullString)
+    normalizedText = Replace(normalizedText, vbLf, vbNullString)
+    normalizedText = Replace(normalizedText, "-", vbNullString)
+    normalizedText = Replace(normalizedText, U("3000"), vbNullString)
+    normalizedText = Replace(normalizedText, U("FF0D"), vbNullString)
+
+    If normalizedText = U("2014,2014") Or _
+       normalizedText = "/" Or _
+       Left$(normalizedText, 1) = "#" Then
+
+        normalizedText = vbNullString
+    End If
+
+    NormalizeVinForProof = normalizedText
+End Function
+
+Private Function IsLikelyVinForProof(ByVal vinText As String) As Boolean
+
+    Static regexObject As Object
+
+    If Len(vinText) <> 16 And Len(vinText) <> 17 Then Exit Function
+
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = "^[A-HJ-NPR-Z0-9]{16,17}$"
+    End If
+    IsLikelyVinForProof = regexObject.Test(vinText)
+End Function
+
+Private Function DatesRepresentSameProductionDate( _
+    ByVal firstDate As Date, _
+    ByVal firstPrecision As Long, _
+    ByVal secondDate As Date, _
+    ByVal secondPrecision As Long) As Boolean
+
+    If Year(firstDate) <> Year(secondDate) Or _
+       Month(firstDate) <> Month(secondDate) Then Exit Function
+
+    If firstPrecision >= 3 And secondPrecision >= 3 Then
+        DatesRepresentSameProductionDate = (Day(firstDate) = Day(secondDate))
+    Else
+        DatesRepresentSameProductionDate = True
+    End If
+End Function
+
+Private Function FormatProofDate( _
+    ByVal dateValue As Date, _
+    ByVal precisionValue As Long) As String
+
+    If precisionValue >= 3 Then
+        FormatProofDate = Format$(dateValue, "yyyy-mm-dd")
+    Else
+        FormatProofDate = Format$(dateValue, "yyyy-mm")
+    End If
+End Function
+
+Private Function CrossRecordSortValue(ByVal reportItem As Object) As Double
+
+    Dim sortValue As Double
+
+    sortValue = CDbl(reportItem("TestEnd"))
+
+    If CBool(reportItem("MileageValid")) Then
+        sortValue = sortValue + CDbl(reportItem("Mileage")) / 1000000000#
+    End If
+
+    CrossRecordSortValue = sortValue
+End Function
+
+Private Function BuildCrossPairSummary( _
+    ByVal firstItem As Object, _
+    ByVal secondItem As Object) As String
+
+    BuildCrossPairSummary = _
+        CStr(firstItem("ReportName")) & "[" & _
+        Format$(CDate(CDbl(firstItem("TestEnd"))), "yyyy-mm-dd") & ", " & _
+        Format$(CDbl(firstItem("Mileage")), "0.0") & " km] <-> " & _
+        CStr(secondItem("ReportName")) & "[" & _
+        Format$(CDate(CDbl(secondItem("TestEnd"))), "yyyy-mm-dd") & ", " & _
+        Format$(CDbl(secondItem("Mileage")), "0.0") & " km]"
+End Function
+
+Private Function BuildCrossVinSummary(ByVal vinGroups As Object) As String
+
+    Dim vinKey As Variant
+    Dim reportGroup As Collection
+    Dim reportItem As Object
+    Dim oneVinSummary As String
+    Dim resultText As String
+
+    For Each vinKey In vinGroups.Keys
+        Set reportGroup = vinGroups(CStr(vinKey))
+        oneVinSummary = CStr(vinKey) & ": "
+
+        For Each reportItem In reportGroup
+            If Right$(oneVinSummary, 2) <> ": " Then oneVinSummary = oneVinSummary & ", "
+            oneVinSummary = oneVinSummary & CStr(reportItem("ReportName"))
+        Next reportItem
+
+        If resultText <> vbNullString Then resultText = resultText & "; "
+        resultText = resultText & oneVinSummary
+    Next vinKey
+
+    BuildCrossVinSummary = resultText
+End Function
+
+Private Sub CheckReportVisualObstruction( _
+    ByVal wb As Workbook, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim ws As Worksheet
+    Dim formulaCells As Range
+    Dim printRange As Range
+    Dim targetCell As Range
+    Dim displayArea As Range
+    Dim displayText As String
+    Dim coveringShapeName As String
+    Dim foundCount As Long
+    Dim shapeBounds As Variant
+    Dim shapeNames As Variant
+    Dim shapeCount As Long
+    Dim hiddenCache As Object
+
+    Set ws = wb.Worksheets(reportName)
+
+    Set printRange = GetEffectiveReportOutputRange(ws)
+    If printRange Is Nothing Then Exit Sub
+
+    On Error Resume Next
+    Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+    If Not formulaCells Is Nothing Then
+        Set formulaCells = Intersect(formulaCells, printRange)
+    End If
+    On Error GoTo 0
+
+    If formulaCells Is Nothing Then Exit Sub
+
+    ' Cache blocking-shape bounds once per sheet; the loop then does pure
+    ' in-memory comparisons instead of repeated Shape COM property reads.
+    BuildBlockingShapeCache ws, shapeBounds, shapeNames, shapeCount
+
+    ' PERF: hidden row and column states cannot change while the loop runs,
+    ' so each row and column is queried from Excel at most once per sheet.
+    Set hiddenCache = CreateObject("Scripting.Dictionary")
+
+    For Each targetCell In formulaCells.Cells
+        If foundCount >= PROOF_VISUAL_LIMIT Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("53C2,6570,663E,793A"), reportName, vbNullString, 1, _
+                U("7591,4F3C,663E,793A,5F02,5E38,8D85,8FC7,68C0,67E5,4E0A,9650,FF0C,4EC5,5217,51FA,524D") & " " & _
+                CStr(PROOF_VISUAL_LIMIT) & U("9879,FF0C,8BF7,4EBA,5DE5,6D4F,89C8,6574,4EFD,62A5,544A,3002"), _
+                issueLog, issueCount
+            Exit For
+        End If
+
+        ' PERF: an unmerged cell is its own display area, so the MergeArea
+        ' object and the two address strings are only built when the cell is
+        ' actually part of a merge. The accepted cells are the same as before.
+        If targetCell.MergeCells Then
+            Set displayArea = targetCell.MergeArea
+            If targetCell.Address <> displayArea.Cells(1, 1).Address Then GoTo NextCell
+        Else
+            Set displayArea = targetCell
+        End If
+
+        ' Hidden rows/columns must be excluded before evaluating either the
+        ' formula result or its displayed text. Otherwise a hidden error would
+        ' still be reported by this visual-obstruction pass.
+        If AreaHasHiddenRowsOrColumnsCached(displayArea, hiddenCache) Then GoTo NextCell
+
+        If IsError(targetCell.Value) Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("516C,5F0F,9519,8BEF"), reportName & "!" & displayArea.Address(False, False), _
+                CStr(targetCell.Text), 2, _
+                U("62A5,544A,533A,57DF,5185,5B58,5728,516C,5F0F,9519,8BEF,FF0C,5FC5,987B,4FEE,516C,5F0F,6216,6570,636E,6E90,540E,518D,751F,6210,3002"), _
+                issueLog, issueCount
+            foundCount = foundCount + 1
+            GoTo NextCell
+        End If
+
+        displayText = Trim$(CStr(targetCell.Text))
+        If displayText = vbNullString Then GoTo NextCell
+
+        coveringShapeName = FindCoveringShapeNameCached( _
+            displayArea, shapeBounds, shapeNames, shapeCount)
+
+        If coveringShapeName <> vbNullString Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("53C2,6570,663E,793A"), reportName & "!" & displayArea.Address(False, False), _
+                Left$(displayText, 100) & " / " & U("53C2,6570,88AB,5BF9,8C61,906E,6321,FF0C,8986,76D6,5BF9,8C61,FF1A") & coveringShapeName, 2, _
+                U("53C2,6570,88AB,56FE,7247,3001,6587,672C,6846,3001,7EBF,6761,6216,5176,4ED6,5BF9,8C61,8986,76D6,FF0C,8BF7,79FB,52A8,6216,8C03,6574,5BF9,8C61,4F4D,7F6E,3002"), _
+                issueLog, issueCount
+            foundCount = foundCount + 1
+        ElseIf InStr(1, displayText, "###", vbBinaryCompare) > 0 Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("53C2,6570,663E,793A"), reportName & "!" & displayArea.Address(False, False), _
+                displayText, 2, _
+                U("5355,5143,683C,663E,793A,4E3A,0023,0023,0023,FF0C,901A,5E38,7531,5217,5BBD,4E0D,8DB3,6216,8D1F,65E5,671F,65F6,95F4,5F15,8D77,3002"), _
+                issueLog, issueCount
+            foundCount = foundCount + 1
+        ElseIf FormulaTextMatchesFill(targetCell) Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("53C2,6570,663E,793A"), reportName & "!" & displayArea.Address(False, False), _
+                Left$(displayText, 120), 1, _
+                U("6587,5B57,989C,8272,4E0E,5355,5143,683C,5E95,8272,76F8,540C,FF0C,5185,5BB9,53EF,80FD,88AB,9690,85CF,3002"), _
+                issueLog, issueCount
+            foundCount = foundCount + 1
+        ElseIf IsFormulaTextLikelyClipped(targetCell, displayText, displayArea) Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("53C2,6570,663E,793A"), reportName & "!" & displayArea.Address(False, False), _
+                Left$(displayText, 120), 1, _
+                U("516C,5F0F,7ED3,679C,53EF,80FD,8D85,51FA,5F53,524D,5355,5143,683C,663E,793A,533A,57DF,FF0C,5EFA,8BAE,68C0,67E5,5217,5BBD,3001,884C,9AD8,6216,6362,884C,8BBE,7F6E,3002"), _
+                issueLog, issueCount
+            foundCount = foundCount + 1
+        End If
+
+NextCell:
+        Set displayArea = Nothing
+    Next targetCell
+End Sub
+
+Private Sub GetReportProofAddresses( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByRef sendAddress As String, _
+    ByRef productionAddress As String, _
+    ByRef testAddress As String, _
+    ByRef mileageAddress As String, _
+    ByRef startAddress As String, _
+    ByRef endAddress As String)
+
+    sendAddress = vbNullString
+    productionAddress = vbNullString
+    testAddress = vbNullString
+    mileageAddress = vbNullString
+    startAddress = vbNullString
+    endAddress = vbNullString
+
+    ' Fixed addresses remain the fast path for existing templates. V71 then
+    ' validates them and falls back to printed labels/content if rows shifted.
+    Select Case reportName
+        Case U("6392,6C14")
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C116": mileageAddress = "S124"
+        Case U("0057,004C,0054,0043,6CB9,8017")
+            sendAddress = "R66": productionAddress = "R68"
+            testAddress = "C116": mileageAddress = "Q133"
+        Case U("004E,0045,0044,0043,6CB9,8017")
+            sendAddress = "R66": productionAddress = "R68"
+            testAddress = "B101": mileageAddress = "Q112"
+        Case "RDE"
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C113": mileageAddress = "S121"
+        Case U("4F4E,6E29")
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C102": mileageAddress = "S110"
+        Case U("66F2,8F74,7BB1")
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C100": mileageAddress = "S108"
+        Case U("84B8,53D1")
+            sendAddress = "R66": productionAddress = "R68"
+            testAddress = "C100": mileageAddress = "S108"
+        Case U("8010,4E45")
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C125": mileageAddress = "S138"
+            startAddress = "AD122": endAddress = "AD123"
+        Case U("52A0,6CB9")
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C106": mileageAddress = "S114"
+        Case "OBD"
+            sendAddress = "R65": productionAddress = "R67"
+            testAddress = "C120": mileageAddress = "S132"
+    End Select
+
+    ResolveReportProofAddresses ws, sendAddress, productionAddress, _
+        testAddress, mileageAddress, startAddress, endAddress
+
+    ' Final scope filter: a proof address outside the effective Page Layout
+    ' output area, or in a hidden row/column, is not part of the report.
+    KeepProofAddressOnlyWhenOutputVisible ws, sendAddress
+    KeepProofAddressOnlyWhenOutputVisible ws, productionAddress
+    KeepProofAddressOnlyWhenOutputVisible ws, testAddress
+    KeepProofAddressOnlyWhenOutputVisible ws, mileageAddress
+    KeepProofAddressOnlyWhenOutputVisible ws, startAddress
+    KeepProofAddressOnlyWhenOutputVisible ws, endAddress
+End Sub
+
+Private Sub ResolveReportProofAddresses( _
+    ByVal ws As Worksheet, _
+    ByRef sendAddress As String, _
+    ByRef productionAddress As String, _
+    ByRef testAddress As String, _
+    ByRef mileageAddress As String, _
+    ByRef startAddress As String, _
+    ByRef endAddress As String)
+
+    Dim candidateAddress As String
+    Dim parsedDate As Date
+    Dim precisionValue As Long
+    Dim startValid As Boolean
+    Dim endValid As Boolean
+
+    If Not ReadDateFromAddress(ws, sendAddress, parsedDate, precisionValue) Then
+        candidateAddress = FindProofDateAddressByLabel( _
+            ws, U("9001,6837,65E5,671F"))
+        If candidateAddress <> vbNullString Then sendAddress = candidateAddress
+    End If
+
+    If Not ReadDateFromAddress(ws, productionAddress, parsedDate, precisionValue) Then
+        candidateAddress = FindProofDateAddressByLabel( _
+            ws, U("751F,4EA7,65E5,671F"))
+        If candidateAddress <> vbNullString Then productionAddress = candidateAddress
+    End If
+
+    If startAddress <> vbNullString And endAddress <> vbNullString Then
+        startValid = ReadDateFromAddress( _
+            ws, startAddress, parsedDate, precisionValue)
+        endValid = ReadDateFromAddress( _
+            ws, endAddress, parsedDate, precisionValue)
+    End If
+
+    If Not (startValid And endValid) Then
+        If Not IsProofTestAddressValid(ws, testAddress) Then
+            candidateAddress = FindProofTestDateAddress(ws)
+            If candidateAddress <> vbNullString Then
+                testAddress = candidateAddress
+                startAddress = vbNullString
+                endAddress = vbNullString
+            End If
+        End If
+    End If
+
+    If Not IsProofMileageAddressValid(ws, mileageAddress) Then
+        candidateAddress = FindProofMileageAddress(ws)
+        If candidateAddress <> vbNullString Then mileageAddress = candidateAddress
+    End If
+End Sub
+
+Private Function FindProofDateAddressByLabel( _
+    ByVal ws As Worksheet, _
+    ByVal labelText As String) As String
+
+    Dim labelCell As Range
+    Dim searchRange As Range
+    Dim candidateCell As Range
+    Dim candidateDate As Date
+    Dim precisionValue As Long
+    Dim firstColumn As Long
+    Dim lastColumn As Long
+    Dim columnIndex As Long
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    For Each labelCell In searchRange.Cells
+        If ProofCellContainsText(labelCell, labelText) Then
+            firstColumn = labelCell.Column + 1
+            If labelCell.MergeCells Then
+                firstColumn = labelCell.MergeArea.Column + _
+                              labelCell.MergeArea.Columns.Count
+            End If
+            lastColumn = firstColumn + 15
+            If lastColumn > ws.Columns.Count Then lastColumn = ws.Columns.Count
+
+            For columnIndex = firstColumn To lastColumn
+                Set candidateCell = ws.Cells(labelCell.Row, columnIndex)
+                If Not Intersect(candidateCell, searchRange) Is Nothing Then
+                    If candidateCell.MergeCells Then
+                        Set candidateCell = candidateCell.MergeArea.Cells(1, 1)
+                    End If
+
+                    If IsRangeEligibleForReportOutput(ws, candidateCell) Then
+                        If Not IsError(candidateCell.Value) Then
+                            If TryParseDateValue(candidateCell.Value, _
+                            candidateDate, precisionValue) Or _
+                           TryParseDateValue(candidateCell.Text, _
+                            candidateDate, precisionValue) Then
+
+                            FindProofDateAddressByLabel = _
+                                candidateCell.Address(False, False)
+                                Exit Function
+                            End If
+                        End If
+                    End If
+                End If
+            Next columnIndex
+        End If
+    Next labelCell
+End Function
+
+Private Function FindProofTestDateAddress( _
+    ByVal ws As Worksheet) As String
+
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim targetCell As Range
+    Dim dateItems As Collection
+    Dim cellText As String
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    For Each currentCell In searchRange.Cells
+        Set targetCell = currentCell
+        If currentCell.MergeCells Then
+            Set targetCell = currentCell.MergeArea.Cells(1, 1)
+        End If
+
+        cellText = SafeProofCellText( _
+            ws, targetCell.Address(False, False))
+        If InStr(1, cellText, U("68C0,6D4B,4E8E"), vbTextCompare) > 0 Then
+            Set dateItems = ExtractDatesFromText(cellText)
+            If dateItems.Count > 0 Then
+                FindProofTestDateAddress = _
+                    targetCell.Address(False, False)
+                Exit Function
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function FindProofMileageAddress( _
+    ByVal ws As Worksheet) As String
+
+    Dim searchRange As Range
+    Dim labelCell As Range
+    Dim candidateCell As Range
+    Dim firstColumn As Long
+    Dim lastColumn As Long
+    Dim columnIndex As Long
+    Dim mileageValue As Double
+    Dim mileageText As String
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    For Each labelCell In searchRange.Cells
+        If ProofCellContainsText( _
+            labelCell, U("91CC,7A0B,8868,8BFB,6570")) Then
+
+            firstColumn = labelCell.Column + 1
+            If labelCell.MergeCells Then
+                firstColumn = labelCell.MergeArea.Column + _
+                              labelCell.MergeArea.Columns.Count
+            End If
+            lastColumn = firstColumn + 15
+            If lastColumn > ws.Columns.Count Then lastColumn = ws.Columns.Count
+
+            For columnIndex = firstColumn To lastColumn
+                Set candidateCell = ws.Cells(labelCell.Row, columnIndex)
+                If Not Intersect(candidateCell, searchRange) Is Nothing Then
+                    If candidateCell.MergeCells Then
+                        Set candidateCell = candidateCell.MergeArea.Cells(1, 1)
+                    End If
+
+                    mileageText = SafeProofCellText( _
+                        ws, candidateCell.Address(False, False))
+                    If TryParseNumber(mileageText, mileageValue) Then
+                        FindProofMileageAddress = _
+                            candidateCell.Address(False, False)
+                        Exit Function
+                    End If
+                End If
+            Next columnIndex
+        End If
+    Next labelCell
+End Function
+
+Private Function IsProofTestAddressValid( _
+    ByVal ws As Worksheet, _
+    ByVal testAddress As String) As Boolean
+
+    Dim dateItems As Collection
+    Dim testText As String
+    Dim parsedDate As Date
+    Dim precisionValue As Long
+
+    If testAddress = vbNullString Then Exit Function
+
+    testText = SafeProofCellText(ws, testAddress)
+    Set dateItems = ExtractDatesFromText(testText)
+    If dateItems.Count > 0 Then
+        IsProofTestAddressValid = True
+    Else
+        IsProofTestAddressValid = ReadDateFromAddress( _
+            ws, testAddress, parsedDate, precisionValue)
+    End If
+End Function
+
+Private Function IsProofMileageAddressValid( _
+    ByVal ws As Worksheet, _
+    ByVal mileageAddress As String) As Boolean
+
+    Dim mileageValue As Double
+    Dim mileageText As String
+
+    If mileageAddress = vbNullString Then Exit Function
+
+    mileageText = SafeProofCellText(ws, mileageAddress)
+    IsProofMileageAddressValid = _
+        TryParseNumber(mileageText, mileageValue)
+End Function
+
+Private Function ProofCellContainsText( _
+    ByVal targetCell As Range, _
+    ByVal searchText As String) As Boolean
+
+    Dim checkCell As Range
+    Dim valueText As String
+
+    On Error GoTo InvalidCell
+
+    Set checkCell = targetCell
+    If targetCell.MergeCells Then
+        Set checkCell = targetCell.MergeArea.Cells(1, 1)
+    End If
+
+    If Not IsRangeEligibleForReportOutput(checkCell.Parent, checkCell) Then _
+        Exit Function
+    If IsError(checkCell.Value) Then Exit Function
+
+    valueText = Trim$(CStr(checkCell.Value2))
+    ProofCellContainsText = _
+        InStr(1, valueText, searchText, vbTextCompare) > 0
+    Exit Function
+
+InvalidCell:
+    ProofCellContainsText = False
+End Function
+
+Private Function ReadDateFromAddress( _
+    ByVal ws As Worksheet, _
+    ByVal cellAddress As String, _
+    ByRef parsedDate As Date, _
+    ByRef datePrecision As Long) As Boolean
+
+    Dim targetCell As Range
+
+    If cellAddress = vbNullString Then Exit Function
+
+    On Error GoTo InvalidValue
+
+    Set targetCell = ws.Range(cellAddress)
+    If Not IsRangeEligibleForReportOutput(ws, targetCell) Then Exit Function
+    If IsError(targetCell.Value) Then Exit Function
+
+    ReadDateFromAddress = TryParseDateValue( _
+        targetCell.Value, parsedDate, datePrecision)
+
+    If Not ReadDateFromAddress Then
+        ReadDateFromAddress = TryParseDateValue( _
+            targetCell.Text, parsedDate, datePrecision)
+    End If
+    Exit Function
+
+InvalidValue:
+    ReadDateFromAddress = False
+End Function
+
+Private Function TryParseDateValue( _
+    ByVal sourceValue As Variant, _
+    ByRef parsedDate As Date, _
+    ByRef datePrecision As Long) As Boolean
+
+    Dim sourceText As String
+    Dim datesFound As Collection
+
+    On Error GoTo InvalidDate
+
+    If IsError(sourceValue) Or IsEmpty(sourceValue) Then Exit Function
+
+    If IsDate(sourceValue) Then
+        parsedDate = CDate(sourceValue)
+        datePrecision = 3
+        TryParseDateValue = True
+        Exit Function
+    End If
+
+    If IsNumeric(sourceValue) Then
+        If CDbl(sourceValue) > 1 And CDbl(sourceValue) < 100000 Then
+            parsedDate = CDate(CDbl(sourceValue))
+            datePrecision = 3
+            TryParseDateValue = True
+            Exit Function
+        End If
+    End If
+
+    sourceText = Trim$(CStr(sourceValue))
+    If sourceText = vbNullString Then Exit Function
+
+    Set datesFound = ExtractDatesFromText(sourceText)
+    If datesFound.Count > 0 Then
+        parsedDate = CDate(datesFound(1))
+        datePrecision = 3
+        TryParseDateValue = True
+        Exit Function
+    End If
+
+    If TryParseYearMonth(sourceText, parsedDate) Then
+        datePrecision = 2
+        TryParseDateValue = True
+    End If
+    Exit Function
+
+InvalidDate:
+    TryParseDateValue = False
+End Function
+
+Private Function ExtractDatesFromText(ByVal sourceText As String) As Collection
+
+    Dim results As New Collection
+    Static regexCn As Object
+    Static regexIso As Object
+    Dim matches As Object
+    Dim matchItem As Object
+    Dim yearValue As Long
+    Dim monthValue As Long
+    Dim dayValue As Long
+
+    If regexCn Is Nothing Then
+        Set regexCn = CreateObject("VBScript.RegExp")
+        regexCn.Global = True
+        regexCn.IgnoreCase = True
+        regexCn.Pattern = "([0-9]{4})[ ]*" & U("5E74") & _
+                          "[ ]*([0-9]{1,2})[ ]*" & U("6708") & _
+                          "[ ]*([0-9]{1,2})[ ]*" & U("65E5")
+    End If
+
+    Set matches = regexCn.Execute(sourceText)
+    For Each matchItem In matches
+        yearValue = CLng(matchItem.SubMatches(0))
+        monthValue = CLng(matchItem.SubMatches(1))
+        dayValue = CLng(matchItem.SubMatches(2))
+        AddValidDateToCollection results, yearValue, monthValue, dayValue
+    Next matchItem
+
+    If results.Count = 0 Then
+        If regexIso Is Nothing Then
+            Set regexIso = CreateObject("VBScript.RegExp")
+            regexIso.Global = True
+            regexIso.IgnoreCase = True
+            regexIso.Pattern = "([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})"
+        End If
+
+        Set matches = regexIso.Execute(sourceText)
+        For Each matchItem In matches
+            yearValue = CLng(matchItem.SubMatches(0))
+            monthValue = CLng(matchItem.SubMatches(1))
+            dayValue = CLng(matchItem.SubMatches(2))
+            AddValidDateToCollection results, yearValue, monthValue, dayValue
+        Next matchItem
+    End If
+
+    Set ExtractDatesFromText = results
+End Function
+
+Private Sub AddValidDateToCollection( _
+    ByVal results As Collection, _
+    ByVal yearValue As Long, _
+    ByVal monthValue As Long, _
+    ByVal dayValue As Long)
+
+    Dim candidateDate As Date
+
+    On Error GoTo InvalidDate
+    candidateDate = DateSerial(yearValue, monthValue, dayValue)
+
+    If Year(candidateDate) = yearValue And _
+       Month(candidateDate) = monthValue And _
+       Day(candidateDate) = dayValue Then
+
+        results.Add candidateDate
+    End If
+    Exit Sub
+
+InvalidDate:
+End Sub
+
+Private Function TryParseYearMonth( _
+    ByVal sourceText As String, _
+    ByRef parsedDate As Date) As Boolean
+
+    Static regexObject As Object
+    Dim matches As Object
+    Dim yearValue As Long
+    Dim monthValue As Long
+
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = "([0-9]{4})[ ]*" & U("5E74") & _
+                              "[ ]*([0-9]{1,2})[ ]*" & U("6708")
+    End If
+
+    Set matches = regexObject.Execute(sourceText)
+    If matches.Count > 0 Then
+        yearValue = CLng(matches(0).SubMatches(0))
+        monthValue = CLng(matches(0).SubMatches(1))
+
+        If monthValue >= 1 And monthValue <= 12 Then
+            parsedDate = DateSerial(yearValue, monthValue, 1)
+            TryParseYearMonth = True
+        End If
+    End If
+End Function
+
+Private Function TryParseNumber( _
+    ByVal sourceText As String, _
+    ByRef numberValue As Double) As Boolean
+
+    Static regexObject As Object
+    Dim matches As Object
+    Dim normalizedText As String
+
+    normalizedText = Replace(sourceText, ",", vbNullString)
+    normalizedText = Replace(normalizedText, U("FF0C"), vbNullString)
+
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = "[-+]?[0-9]+([.][0-9]+)?"
+    End If
+
+    Set matches = regexObject.Execute(normalizedText)
+    If matches.Count > 0 Then
+        numberValue = CDbl(matches(0).Value)
+        TryParseNumber = True
+    End If
+End Function
+
+Private Function SafeProofCellText( _
+    ByVal ws As Worksheet, _
+    ByVal cellAddress As String) As String
+
+    Dim targetCell As Range
+
+    On Error GoTo InvalidCell
+
+    If cellAddress = vbNullString Then Exit Function
+
+    Set targetCell = ws.Range(cellAddress)
+    If Not IsRangeEligibleForReportOutput(ws, targetCell) Then Exit Function
+
+    If IsError(targetCell.Value) Then
+        SafeProofCellText = CStr(targetCell.Text)
+    Else
+        SafeProofCellText = Trim$(CStr(targetCell.Text))
+
+        If SafeProofCellText = vbNullString Then
+            SafeProofCellText = Trim$(CStr(targetCell.Value2))
+        End If
+    End If
+    Exit Function
+
+InvalidCell:
+    SafeProofCellText = vbNullString
+End Function
+
+Private Function AreaHasHiddenRowsOrColumns(ByVal targetArea As Range) As Boolean
+
+    Dim oneRow As Range
+    Dim oneColumn As Range
+
+    ' Fast path: the common case is a single, non-merged cell.
+    If targetArea.Cells.Count = 1 Then
+        AreaHasHiddenRowsOrColumns = _
+            targetArea.EntireRow.Hidden Or targetArea.EntireColumn.Hidden
+        Exit Function
+    End If
+
+    For Each oneRow In targetArea.Rows
+        If oneRow.EntireRow.Hidden Then
+            AreaHasHiddenRowsOrColumns = True
+            Exit Function
+        End If
+    Next oneRow
+
+    For Each oneColumn In targetArea.Columns
+        If oneColumn.EntireColumn.Hidden Then
+            AreaHasHiddenRowsOrColumns = True
+            Exit Function
+        End If
+    Next oneColumn
+End Function
+
+
+' PERF: same result as AreaHasHiddenRowsOrColumns, but each row and column
+' is only asked once per sheet. Hidden states do not change while the
+' proofreading loop runs, so the cached answer is always the live answer.
+Private Function AreaHasHiddenRowsOrColumnsCached( _
+    ByVal targetArea As Range, _
+    ByVal hiddenCache As Object) As Boolean
+
+    Dim oneRow As Range
+    Dim oneColumn As Range
+
+    If targetArea.Cells.Count = 1 Then
+        AreaHasHiddenRowsOrColumnsCached = _
+            RowIsHiddenCached(targetArea, hiddenCache) Or _
+            ColumnIsHiddenCached(targetArea, hiddenCache)
+        Exit Function
+    End If
+
+    For Each oneRow In targetArea.Rows
+        If RowIsHiddenCached(oneRow, hiddenCache) Then
+            AreaHasHiddenRowsOrColumnsCached = True
+            Exit Function
+        End If
+    Next oneRow
+
+    For Each oneColumn In targetArea.Columns
+        If ColumnIsHiddenCached(oneColumn, hiddenCache) Then
+            AreaHasHiddenRowsOrColumnsCached = True
+            Exit Function
+        End If
+    Next oneColumn
+End Function
+
+Private Function RowIsHiddenCached( _
+    ByVal targetArea As Range, _
+    ByVal hiddenCache As Object) As Boolean
+
+    Dim cacheKey As String
+    Dim cachedValue As Variant
+
+    cacheKey = "R" & CStr(targetArea.Row)
+    cachedValue = hiddenCache(cacheKey)
+
+    If IsEmpty(cachedValue) Then
+        cachedValue = targetArea.EntireRow.Hidden
+        hiddenCache(cacheKey) = cachedValue
+    End If
+
+    RowIsHiddenCached = CBool(cachedValue)
+End Function
+
+Private Function ColumnIsHiddenCached( _
+    ByVal targetArea As Range, _
+    ByVal hiddenCache As Object) As Boolean
+
+    Dim cacheKey As String
+    Dim cachedValue As Variant
+
+    cacheKey = "C" & CStr(targetArea.Column)
+    cachedValue = hiddenCache(cacheKey)
+
+    If IsEmpty(cachedValue) Then
+        cachedValue = targetArea.EntireColumn.Hidden
+        hiddenCache(cacheKey) = cachedValue
+    End If
+
+    ColumnIsHiddenCached = CBool(cachedValue)
+End Function
+
+
+Private Sub BuildBlockingShapeCache( _
+    ByVal ws As Worksheet, _
+    ByRef shapeBounds As Variant, _
+    ByRef shapeNames As Variant, _
+    ByRef shapeCount As Long)
+
+    Dim oneShape As Object
+    Dim total As Long
+    Dim idx As Long
+    Dim blockKind As Long
+    Dim linePadding As Double
+    Dim shapeLeft As Double
+    Dim shapeTop As Double
+    Dim shapeWidth As Double
+    Dim shapeHeight As Double
+    Dim shapeName As String
+    Dim readFailed As Boolean
+    Dim boundsArr() As Double
+    Dim namesArr() As String
+
+    shapeCount = 0
+    shapeBounds = Empty
+    shapeNames = Empty
+
+    On Error GoTo Done
+    total = ws.Shapes.Count
+    If total <= 0 Then Exit Sub
+
+    ReDim boundsArr(1 To total, 1 To 7)
+    ReDim namesArr(1 To total)
+
+    idx = 0
+
+    For Each oneShape In ws.Shapes
+        blockKind = GetBlockingShapeKind(oneShape)
+
+        If blockKind > 0 Then
+            readFailed = False
+
+            On Error Resume Next
+            Err.Clear
+            shapeLeft = CDbl(oneShape.Left)
+            shapeTop = CDbl(oneShape.Top)
+            shapeWidth = CDbl(oneShape.Width)
+            shapeHeight = CDbl(oneShape.Height)
+            shapeName = CStr(oneShape.Name)
+            If Err.Number <> 0 Then readFailed = True
+            Err.Clear
+            On Error GoTo Done
+
+            If Not readFailed Then
+                idx = idx + 1
+
+                If blockKind = 2 Then
+                    linePadding = GetBlockingLinePadding(oneShape)
+                    boundsArr(idx, 1) = shapeLeft - linePadding
+                    boundsArr(idx, 2) = shapeTop - linePadding
+                    boundsArr(idx, 3) = shapeLeft + shapeWidth + linePadding
+                    boundsArr(idx, 4) = shapeTop + shapeHeight + linePadding
+                Else
+                    boundsArr(idx, 1) = shapeLeft
+                    boundsArr(idx, 2) = shapeTop
+                    boundsArr(idx, 3) = shapeLeft + shapeWidth
+                    boundsArr(idx, 4) = shapeTop + shapeHeight
+                End If
+
+                boundsArr(idx, 5) = blockKind
+                boundsArr(idx, 6) = shapeWidth
+                boundsArr(idx, 7) = shapeHeight
+                namesArr(idx) = shapeName
+            End If
+        End If
+    Next oneShape
+
+    shapeCount = idx
+
+    If idx > 0 Then
+        shapeBounds = boundsArr
+        shapeNames = namesArr
+    End If
+
+Done:
+    ' A malformed object must never prevent the other worksheet objects from
+    ' being checked. Successfully cached objects remain available.
+    If idx > 0 Then
+        shapeCount = idx
+        shapeBounds = boundsArr
+        shapeNames = namesArr
+    End If
+End Sub
+
+Private Function FindCoveringShapeNameCached( _
+    ByVal targetArea As Range, _
+    ByVal shapeBounds As Variant, _
+    ByVal shapeNames As Variant, _
+    ByVal shapeCount As Long) As String
+
+    Dim i As Long
+    Dim areaLeft As Double
+    Dim areaTop As Double
+    Dim areaRight As Double
+    Dim areaBottom As Double
+    Dim areaWidth As Double
+    Dim areaHeight As Double
+    Dim targetCenterX As Double
+    Dim targetCenterY As Double
+    Dim targetAreaSize As Double
+    Dim shapeLeft As Double
+    Dim shapeTop As Double
+    Dim shapeRight As Double
+    Dim shapeBottom As Double
+    Dim overlapLeft As Double
+    Dim overlapTop As Double
+    Dim overlapRight As Double
+    Dim overlapBottom As Double
+    Dim overlapWidth As Double
+    Dim overlapHeight As Double
+    Dim overlapArea As Double
+    Dim blockKind As Long
+
+    If shapeCount <= 0 Then Exit Function
+
+    On Error GoTo NoCover
+
+    areaLeft = targetArea.Left
+    areaTop = targetArea.Top
+    areaWidth = targetArea.Width
+    areaHeight = targetArea.Height
+    areaRight = areaLeft + areaWidth
+    areaBottom = areaTop + areaHeight
+    targetCenterX = areaLeft + areaWidth / 2
+    targetCenterY = areaTop + areaHeight / 2
+    targetAreaSize = areaWidth * areaHeight
+
+    For i = 1 To shapeCount
+        shapeLeft = shapeBounds(i, 1)
+        shapeTop = shapeBounds(i, 2)
+        shapeRight = shapeBounds(i, 3)
+        shapeBottom = shapeBounds(i, 4)
+        blockKind = CLng(shapeBounds(i, 5))
+
+        If blockKind = 2 Then
+            If ThinBlockingShapeOverlapsArea( _
+                areaLeft, areaTop, areaRight, areaBottom, _
+                areaWidth, areaHeight, _
+                shapeLeft, shapeTop, shapeRight, shapeBottom, _
+                CDbl(shapeBounds(i, 6)), CDbl(shapeBounds(i, 7))) Then
+
+                FindCoveringShapeNameCached = CStr(shapeNames(i))
+                Exit Function
+            End If
+        Else
+            If shapeLeft > areaLeft Then overlapLeft = shapeLeft Else overlapLeft = areaLeft
+            If shapeTop > areaTop Then overlapTop = shapeTop Else overlapTop = areaTop
+            If shapeRight < areaRight Then overlapRight = shapeRight Else overlapRight = areaRight
+            If shapeBottom < areaBottom Then overlapBottom = shapeBottom Else overlapBottom = areaBottom
+
+            overlapWidth = overlapRight - overlapLeft
+            overlapHeight = overlapBottom - overlapTop
+
+            If overlapWidth > 0 And overlapHeight > 0 Then
+                ' Covering the center is a strong indication that the parameter is obscured.
+                If targetCenterX >= shapeLeft And targetCenterX <= shapeRight And _
+                   targetCenterY >= shapeTop And targetCenterY <= shapeBottom Then
+                    FindCoveringShapeNameCached = CStr(shapeNames(i))
+                    Exit Function
+                End If
+
+                overlapArea = overlapWidth * overlapHeight
+                If targetAreaSize > 0 Then
+                    ' Ignore tiny edge contacts from borders or nearby decorative objects.
+                    If overlapArea >= 36 And overlapArea / targetAreaSize >= 0.08 Then
+                        FindCoveringShapeNameCached = CStr(shapeNames(i))
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+    Next i
+    Exit Function
+
+NoCover:
+    FindCoveringShapeNameCached = vbNullString
+End Function
+
+Private Function FindCoveringShapeName( _
+    ByVal ws As Worksheet, _
+    ByVal targetArea As Range) As String
+
+    Dim oneShape As Object
+
+    On Error GoTo NoCover
+
+    For Each oneShape In ws.Shapes
+        If GetBlockingShapeKind(oneShape) > 0 Then
+            If ShapeSubstantiallyOverlapsRange(oneShape, targetArea) Then
+                FindCoveringShapeName = oneShape.Name
+                Exit Function
+            End If
+        End If
+    Next oneShape
+    Exit Function
+
+NoCover:
+    FindCoveringShapeName = vbNullString
+End Function
+
+Private Function IsPotentialBlockingShape(ByVal oneShape As Object) As Boolean
+    IsPotentialBlockingShape = (GetBlockingShapeKind(oneShape) > 0)
+End Function
+
+Private Function GetBlockingShapeKind(ByVal oneShape As Object) As Long
+
+    Dim hasVisibleFill As Boolean
+    Dim hasText As Boolean
+    Dim hasVisibleLine As Boolean
+    Dim isConnector As Boolean
+    Dim actionText As String
+    Dim shapeType As Long
+    Dim visibleState As Long
+    Dim shapeWidth As Double
+    Dim shapeHeight As Double
+    Dim propertyAvailable As Boolean
+
+    If oneShape Is Nothing Then Exit Function
+
+    ' Objects hidden through the Selection Pane are intentionally ignored.
+    propertyAvailable = False
+    On Error Resume Next
+    Err.Clear
+    visibleState = CLng(oneShape.Visible)
+    propertyAvailable = (Err.Number = 0)
+    Err.Clear
+    On Error GoTo 0
+
+    If propertyAvailable Then
+        If visibleState = msoFalse Then Exit Function
+    End If
+
+    On Error Resume Next
+    Err.Clear
+    shapeWidth = CDbl(oneShape.Width)
+    shapeHeight = CDbl(oneShape.Height)
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+
+    If shapeWidth < 0.5 And shapeHeight < 0.5 Then Exit Function
+
+    ' Macro buttons and form controls are interface elements, not report content.
+    actionText = vbNullString
+    On Error Resume Next
+    Err.Clear
+    actionText = Trim$(CStr(oneShape.OnAction))
+    Err.Clear
+    On Error GoTo 0
+
+    If actionText <> vbNullString Then Exit Function
+
+    shapeType = -1
+    On Error Resume Next
+    Err.Clear
+    shapeType = CLng(oneShape.Type)
+    Err.Clear
+    On Error GoTo 0
+
+    If shapeType = msoFormControl Or shapeType = 12 Then Exit Function
+
+    isConnector = False
+    On Error Resume Next
+    Err.Clear
+    isConnector = (oneShape.Connector = msoTrue)
+    Err.Clear
+    On Error GoTo 0
+
+    ' Assume a line is visible when an old library cannot expose Line.Visible;
+    ' this avoids silently missing an obstruction.
+    hasVisibleLine = True
+    On Error Resume Next
+    Err.Clear
+    hasVisibleLine = (oneShape.Line.Visible = msoTrue)
+    If Err.Number <> 0 Then hasVisibleLine = True
+    Err.Clear
+    On Error GoTo 0
+
+    If shapeType = msoLine Or isConnector Then
+        If hasVisibleLine Then GetBlockingShapeKind = 2
+        Exit Function
+    End If
+
+    Select Case shapeType
+        Case msoPicture, msoLinkedPicture, msoEmbeddedOLEObject, _
+             msoLinkedOLEObject, msoGroup
+            GetBlockingShapeKind = 1
+            Exit Function
+    End Select
+
+    hasVisibleFill = False
+    On Error Resume Next
+    Err.Clear
+    hasVisibleFill = _
+        (oneShape.Fill.Visible = msoTrue And oneShape.Fill.Transparency < 0.85)
+    Err.Clear
+    On Error GoTo 0
+
+    hasText = False
+    On Error Resume Next
+    Err.Clear
+    hasText = (oneShape.TextFrame2.HasText = msoTrue)
+    If Err.Number <> 0 Then
+        Err.Clear
+        hasText = (Len(Trim$(CStr(oneShape.TextFrame.Characters.Text))) > 0)
+    End If
+    Err.Clear
+    On Error GoTo 0
+
+    If hasVisibleFill Or hasText Then GetBlockingShapeKind = 1
+End Function
+
+Private Function GetBlockingLinePadding(ByVal oneShape As Object) As Double
+
+    Dim lineWeight As Double
+    Dim paddingValue As Double
+
+    paddingValue = 2.5
+
+    On Error Resume Next
+    lineWeight = CDbl(oneShape.Line.Weight)
+    On Error GoTo 0
+
+    If lineWeight > 0 Then
+        If lineWeight / 2 + 1.5 > paddingValue Then
+            paddingValue = lineWeight / 2 + 1.5
+        End If
+    End If
+
+    GetBlockingLinePadding = paddingValue
+End Function
+
+Private Function ThinBlockingShapeOverlapsArea( _
+    ByVal areaLeft As Double, _
+    ByVal areaTop As Double, _
+    ByVal areaRight As Double, _
+    ByVal areaBottom As Double, _
+    ByVal areaWidth As Double, _
+    ByVal areaHeight As Double, _
+    ByVal shapeLeft As Double, _
+    ByVal shapeTop As Double, _
+    ByVal shapeRight As Double, _
+    ByVal shapeBottom As Double, _
+    ByVal originalWidth As Double, _
+    ByVal originalHeight As Double) As Boolean
+
+    Dim overlapLeft As Double
+    Dim overlapTop As Double
+    Dim overlapRight As Double
+    Dim overlapBottom As Double
+    Dim overlapWidth As Double
+    Dim overlapHeight As Double
+    Dim minimumSpan As Double
+
+    If shapeRight <= areaLeft Or shapeLeft >= areaRight Or _
+       shapeBottom <= areaTop Or shapeTop >= areaBottom Then Exit Function
+
+    If shapeLeft > areaLeft Then overlapLeft = shapeLeft Else overlapLeft = areaLeft
+    If shapeTop > areaTop Then overlapTop = shapeTop Else overlapTop = areaTop
+    If shapeRight < areaRight Then overlapRight = shapeRight Else overlapRight = areaRight
+    If shapeBottom < areaBottom Then overlapBottom = shapeBottom Else overlapBottom = areaBottom
+
+    overlapWidth = overlapRight - overlapLeft
+    overlapHeight = overlapBottom - overlapTop
+    If overlapWidth <= 0 Or overlapHeight <= 0 Then Exit Function
+
+    If originalWidth >= originalHeight * 2 Or originalHeight < 4 Then
+        minimumSpan = areaWidth * 0.05
+        If minimumSpan < 8 Then minimumSpan = 8
+        ThinBlockingShapeOverlapsArea = (overlapWidth >= minimumSpan)
+    ElseIf originalHeight >= originalWidth * 2 Or originalWidth < 4 Then
+        minimumSpan = areaHeight * 0.15
+        If minimumSpan < 6 Then minimumSpan = 6
+        ThinBlockingShapeOverlapsArea = (overlapHeight >= minimumSpan)
+    Else
+        ' Diagonal line/connector: require meaningful travel in both axes.
+        ThinBlockingShapeOverlapsArea = _
+            (overlapWidth >= 6 And overlapHeight >= 6)
+    End If
+End Function
+
+Private Function ShapeSubstantiallyOverlapsRange( _
+    ByVal oneShape As Object, _
+    ByVal targetArea As Range) As Boolean
+
+    Dim shapeLeft As Double
+    Dim shapeTop As Double
+    Dim shapeRight As Double
+    Dim shapeBottom As Double
+    Dim areaLeft As Double
+    Dim areaTop As Double
+    Dim areaRight As Double
+    Dim areaBottom As Double
+    Dim overlapLeft As Double
+    Dim overlapTop As Double
+    Dim overlapRight As Double
+    Dim overlapBottom As Double
+    Dim overlapWidth As Double
+    Dim overlapHeight As Double
+    Dim overlapArea As Double
+    Dim targetAreaSize As Double
+    Dim targetCenterX As Double
+    Dim targetCenterY As Double
+    Dim blockKind As Long
+    Dim linePadding As Double
+
+    On Error GoTo NoOverlap
+
+    blockKind = GetBlockingShapeKind(oneShape)
+    If blockKind = 0 Then Exit Function
+
+    shapeLeft = oneShape.Left
+    shapeTop = oneShape.Top
+    shapeRight = shapeLeft + oneShape.Width
+    shapeBottom = shapeTop + oneShape.Height
+
+    areaLeft = targetArea.Left
+    areaTop = targetArea.Top
+    areaRight = areaLeft + targetArea.Width
+    areaBottom = areaTop + targetArea.Height
+
+    If blockKind = 2 Then
+        linePadding = GetBlockingLinePadding(oneShape)
+        ShapeSubstantiallyOverlapsRange = ThinBlockingShapeOverlapsArea( _
+            areaLeft, areaTop, areaRight, areaBottom, _
+            targetArea.Width, targetArea.Height, _
+            shapeLeft - linePadding, shapeTop - linePadding, _
+            shapeRight + linePadding, shapeBottom + linePadding, _
+            oneShape.Width, oneShape.Height)
+        Exit Function
+    End If
+
+    overlapLeft = Application.Max(shapeLeft, areaLeft)
+    overlapTop = Application.Max(shapeTop, areaTop)
+    overlapRight = Application.Min(shapeRight, areaRight)
+    overlapBottom = Application.Min(shapeBottom, areaBottom)
+
+    overlapWidth = overlapRight - overlapLeft
+    overlapHeight = overlapBottom - overlapTop
+
+    If overlapWidth <= 0 Or overlapHeight <= 0 Then Exit Function
+
+    targetCenterX = areaLeft + targetArea.Width / 2
+    targetCenterY = areaTop + targetArea.Height / 2
+
+    ' Covering the center is a strong indication that the parameter is obscured.
+    If targetCenterX >= shapeLeft And targetCenterX <= shapeRight And _
+       targetCenterY >= shapeTop And targetCenterY <= shapeBottom Then
+        ShapeSubstantiallyOverlapsRange = True
+        Exit Function
+    End If
+
+    overlapArea = overlapWidth * overlapHeight
+    targetAreaSize = targetArea.Width * targetArea.Height
+
+    If targetAreaSize <= 0 Then Exit Function
+
+    ' Ignore tiny edge contacts from borders or nearby decorative objects.
+    If overlapArea >= 36 And overlapArea / targetAreaSize >= 0.08 Then
+        ShapeSubstantiallyOverlapsRange = True
+    End If
+    Exit Function
+
+NoOverlap:
+    ShapeSubstantiallyOverlapsRange = False
+End Function
+
+Private Function FormulaTextMatchesFill(ByVal targetCell As Range) As Boolean
+
+    On Error GoTo NoMatch
+
+    If targetCell.Font.ColorIndex = xlColorIndexAutomatic Then Exit Function
+    If targetCell.Interior.Pattern = xlPatternNone Then Exit Function
+
+    FormulaTextMatchesFill = _
+        (CLng(targetCell.Font.Color) = CLng(targetCell.Interior.Color))
+    Exit Function
+
+NoMatch:
+    FormulaTextMatchesFill = False
+End Function
+
+Private Function IsFormulaTextLikelyClipped( _
+    ByVal targetCell As Range, _
+    Optional ByVal knownText As String = vbNullString, _
+    Optional ByVal knownArea As Range) As Boolean
+
+    Dim displayArea As Range
+    Dim displayText As String
+    Dim availableWidth As Double
+    Dim availableHeight As Double
+    Dim estimatedWidth As Double
+    Dim requiredHeight As Double
+    Dim lineCount As Long
+    Dim fontSize As Double
+
+    On Error GoTo NotClipped
+
+    If targetCell.ShrinkToFit Then Exit Function
+    If targetCell.HorizontalAlignment = xlCenterAcrossSelection Then Exit Function
+    If targetCell.Orientation <> 0 Then Exit Function
+
+    ' PERF: the caller already resolved the merge area, so it is reused when
+    ' supplied. Without it the behaviour is exactly as before.
+    If knownArea Is Nothing Then
+        Set displayArea = targetCell.MergeArea
+    Else
+        Set displayArea = knownArea
+    End If
+
+    If knownText <> vbNullString Then
+        displayText = knownText
+    Else
+        displayText = CStr(targetCell.Text)
+        If displayText = vbNullString Then displayText = CStr(targetCell.Value2)
+    End If
+    If displayText = vbNullString Then Exit Function
+
+    availableWidth = displayArea.Width - 4
+    availableHeight = displayArea.Height - 2
+    fontSize = targetCell.Font.Size
+
+    If availableWidth <= 2 Or availableHeight <= 2 Or fontSize <= 0 Then Exit Function
+
+    estimatedWidth = EstimateTextWidthPoints(displayText, fontSize)
+
+    If targetCell.WrapText Then
+        lineCount = EstimateWrappedLineCount(displayText, fontSize, availableWidth)
+        requiredHeight = CDbl(lineCount) * fontSize * 1.25
+
+        If requiredHeight > availableHeight * 1.12 Then
+            IsFormulaTextLikelyClipped = True
+        End If
+    Else
+        If estimatedWidth > availableWidth * 1.12 Then
+            IsFormulaTextLikelyClipped = True
+        End If
+    End If
+    Exit Function
+
+NotClipped:
+    IsFormulaTextLikelyClipped = False
+End Function
+
+Private Function EstimateWrappedLineCount( _
+    ByVal sourceText As String, _
+    ByVal fontSize As Double, _
+    ByVal availableWidth As Double) As Long
+
+    Dim lines As Variant
+    Dim oneLine As Variant
+    Dim oneLineWidth As Double
+    Dim lineCount As Long
+
+    lines = Split(Replace(sourceText, vbCrLf, vbLf), vbLf)
+
+    For Each oneLine In lines
+        ' PERF: the text was already split above, so the single line helper
+        ' is called directly instead of splitting each line again.
+        oneLineWidth = EstimateSingleLineWidthPoints(CStr(oneLine), fontSize)
+
+        If oneLineWidth <= availableWidth Then
+            lineCount = lineCount + 1
+        Else
+            lineCount = lineCount + Int((oneLineWidth - 0.0001) / availableWidth) + 1
+        End If
+    Next oneLine
+
+    If lineCount < 1 Then lineCount = 1
+    EstimateWrappedLineCount = lineCount
+End Function
+
+Private Function EstimateTextWidthPoints( _
+    ByVal sourceText As String, _
+    ByVal fontSize As Double) As Double
+
+    Dim lines As Variant
+    Dim oneLine As Variant
+    Dim currentWidth As Double
+    Dim maximumWidth As Double
+
+    lines = Split(Replace(sourceText, vbCrLf, vbLf), vbLf)
+
+    For Each oneLine In lines
+        currentWidth = EstimateSingleLineWidthPoints(CStr(oneLine), fontSize)
+        If currentWidth > maximumWidth Then maximumWidth = currentWidth
+    Next oneLine
+
+    EstimateTextWidthPoints = maximumWidth
+End Function
+
+' Width of a single line. Extracted unchanged from EstimateTextWidthPoints so
+' that callers which already split the text do not split it a second time.
+Private Function EstimateSingleLineWidthPoints( _
+    ByVal lineText As String, _
+    ByVal fontSize As Double) As Double
+
+    Dim i As Long
+    Dim codeValue As Long
+    Dim currentWidth As Double
+
+    For i = 1 To Len(lineText)
+        codeValue = AscW(Mid$(lineText, i, 1))
+        If codeValue < 0 Then codeValue = codeValue + 65536
+
+        If codeValue = 32 Then
+            currentWidth = currentWidth + fontSize * 0.35
+        ElseIf codeValue < 128 Then
+            currentWidth = currentWidth + fontSize * 0.56
+        Else
+            currentWidth = currentWidth + fontSize * 1#
+        End If
+    Next i
+
+    EstimateSingleLineWidthPoints = currentWidth
+End Function
+
+
+'====================================================================
+' User-configurable printing: parameter/cover/new-record sheets only
+'====================================================================
+
+Public Sub OpenManualPrintSettings()
+
+    EnsureChineseHelperSheetNames
+    RefreshManualPrintSettings
+    If WorksheetExists(ThisWorkbook, MANUAL_PRINT_SHEET) Then
+        ThisWorkbook.Worksheets(MANUAL_PRINT_SHEET).Activate
+    End If
+End Sub
+
+Public Sub OpenPrintSettings()
+    OpenManualPrintSettings
+End Sub
+
+Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = True)
+
+    Dim wb As Workbook
+    Dim panelWs As Worksheet
+    Dim sourceWs As Worksheet
+    Dim eligibleSheets As Collection
+    Dim savedSettings As Object
+    Dim savedItem As Variant
+    Dim outputRow As Long
+    Dim listSeparator As String
+    Dim printFlag As String
+    Dim pageSpec As String
+    Dim copyCount As Long
+    Dim eligibleCount As Long
+    Dim pageCount As Long
+    Dim recordPageLimit As Long
+    Dim limitRow As Long
+    Dim savedPreviewPrinter As String
+    Dim savedPreviewFingerprint As String
+    Dim recordFormPreparationLog As String
+    Dim oldScreenUpdating As Boolean
+    Dim screenStateCaptured As Boolean
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    oldScreenUpdating = Application.ScreenUpdating
+    screenStateCaptured = True
+
+    Set wb = ThisWorkbook
+    PrepareRecordFormForOutput wb, recordFormPreparationLog
+
+    If WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        savedPreviewPrinter = Trim$(CStr( _
+            wb.Worksheets(MANUAL_PRINT_SHEET).Range("J2").Value2))
+        savedPreviewFingerprint = Trim$(CStr( _
+            wb.Worksheets(MANUAL_PRINT_SHEET).Range("J3").Value2))
+    End If
+
+    Set savedSettings = GetSavedManualPrintSettings(wb)
+    recordPageLimit = GetSavedRecordFormPageLimit(wb)
+
+    Application.ScreenUpdating = False
+
+    If WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        Set panelWs = wb.Worksheets(MANUAL_PRINT_SHEET)
+        DeleteManualPrintButtons panelWs
+        panelWs.Cells.UnMerge
+        panelWs.Cells.Clear
+    Else
+        Set panelWs = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        panelWs.Name = MANUAL_PRINT_SHEET
+    End If
+
+    panelWs.Range("A1:H1").Merge
+    panelWs.Range("A1").Value = U("53C2,6570,002F,5C01,9762,002F,65B0,8BB0,5F55,5355,6309,9875,7801,6253,5370,8BBE,7F6E")
+    panelWs.Range("A1").Font.Bold = True
+    panelWs.Range("A1").Font.Size = 16
+    panelWs.Range("A1").HorizontalAlignment = xlCenter
+
+    panelWs.Range("A2:H2").Merge
+    panelWs.Range("A2").Value = U("4EC5,5217,51FA,201C,53C2,6570,8868,201D,201C,5C01,9762,201D,548C,201C,65B0,8BB0,5F55,5355,201D,4E09,4E2A,6253,5370,5BF9,8C61,3002,9875,7801,8303,56F4,652F,6301,FF1A,0031,3001,0031,002D,0033,3001,0031,002D,0033,002C,0035,002C,0037,002D,0039,3001,0032,002D,3001,002D,0033,FF1B,53EF,7528,4E2D,6587,6216,82F1,6587,9017,53F7,5206,9694,3002,91CD,590D,9875,7801,4F1A,81EA,52A8,53BB,91CD,FF0C,8FDE,7EED,9875,7801,4F1A,81EA,52A8,5408,5E76,FF1B,4EFD,6570,8868,793A,5B8C,6574,6253,5370,7EC4,5408,7684,5957,6570,3002,4E0B,65B9,81EA,52A8,5217,51FA,5404,62A5,544A,5728,5C01,9762,548C,65B0,8BB0,5F55,5355,4E2D,7684,9875,7801,FF0C,6253,5370,524D,8BF7,70B9,51FB,201C,91CD,65B0,5217,8868,201D,66F4,65B0,3002")
+    panelWs.Range("A2").WrapText = True
+    panelWs.Range("J1").Value = U("6700,8FD1,4E00,6B21,9884,89C8,8BB0,5F55")
+    panelWs.Range("J2").Value = savedPreviewPrinter
+    panelWs.Range("J3").Value = savedPreviewFingerprint
+
+    ' V64: establish the toolbar geometry before the controls are created.
+    ' This prevents Excel/printer preview from inheriting an arbitrary row height.
+    PrepareManualPrintToolbarBase panelWs
+
+    AddManualPrintPanelButton panelWs, "A3:B3", MANUAL_PRINT_PANEL_PREFIX & "REFRESH", _
+        U("91CD,65B0,5217,8868"), "RefreshManualPrintSettings"
+    AddManualPrintPanelButton panelWs, "C3:D3", MANUAL_PRINT_PANEL_PREFIX & "PRINTER", _
+        U("9009,62E9,6253,5370,673A"), "SelectPrinterForManualJobs"
+    AddManualPrintPanelButton panelWs, "E3:F3", MANUAL_PRINT_PANEL_PREFIX & "PREVIEW", _
+        U("6253,5370,9884,89C8"), "PreviewConfiguredPrintJobs"
+    AddManualPrintPanelButton panelWs, "G3:H3", MANUAL_PRINT_PANEL_PREFIX & "PRINT", _
+        U("5F00,59CB,6253,5370"), "PrintConfiguredSpecialSheets"
+
+    panelWs.Range("A4:H4").Value = Array( _
+        U("5E8F,53F7"), U("6253,5370,5BF9,8C61"), U("603B,9875,6570"), U("662F,5426,6253,5370"), _
+        U("9875,7801,8303,56F4"), U("4EFD,6570"), U("72B6,6001"), U("91CD,7F6E"))
+
+    With panelWs.Range("A4:H4")
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+    End With
+
+    outputRow = FIRST_MANUAL_PRINT_ROW
+    Set eligibleSheets = GetManualPrintSheets(wb)
+
+    For Each sourceWs In eligibleSheets
+        eligibleCount = eligibleCount + 1
+        printFlag = U("5426")
+        pageSpec = U("5168,90E8")
+        copyCount = 1
+
+        If savedSettings.Exists(LCase$(sourceWs.Name)) Then
+            savedItem = savedSettings(LCase$(sourceWs.Name))
+            printFlag = CStr(savedItem(0))
+            pageSpec = NormalizeSavedPageSpec(CStr(savedItem(1)))
+            If IsNumeric(savedItem(2)) Then copyCount = CLng(savedItem(2))
+        End If
+
+        pageCount = GetManualPrintPageCount(sourceWs)
+
+        panelWs.Cells(outputRow, "A").Value = eligibleCount
+        panelWs.Cells(outputRow, "B").Value = ManualPrintDisplayName(sourceWs.Name)
+        If pageCount > 0 Then
+            panelWs.Cells(outputRow, "C").Value = pageCount
+        Else
+            panelWs.Cells(outputRow, "C").Value = U("672A,77E5")
+        End If
+        panelWs.Cells(outputRow, "D").Value = printFlag
+        WriteManualPrintPageSpec panelWs.Cells(outputRow, "E"), pageSpec
+        panelWs.Cells(outputRow, "F").Value = copyCount
+        panelWs.Cells(outputRow, "G").Value = U("5F85,6821,9A8C")
+        panelWs.Cells(outputRow, "I").Value = sourceWs.Name
+
+        AddManualPrintRowButton panelWs, outputRow, "H", _
+            MANUAL_PRINT_ROW_CLEAR_PREFIX & Format$(outputRow, "000"), _
+            U("91CD,7F6E"), "ClearManualPrintRangeForRow"
+
+        outputRow = outputRow + 1
+    Next sourceWs
+
+    If eligibleCount > 0 Then
+        With panelWs.Range("A5:H" & CStr(outputRow - 1))
+            .Borders.LineStyle = xlContinuous
+            .VerticalAlignment = xlCenter
+            .WrapText = False
+        End With
+
+        listSeparator = Application.International(xlListSeparator)
+        panelWs.Range("D5:D" & CStr(outputRow - 1)).Validation.Delete
+        panelWs.Range("D5:D" & CStr(outputRow - 1)).Validation.Add _
+            Type:=xlValidateList, AlertStyle:=xlValidAlertStop, _
+            Operator:=xlBetween, Formula1:=U("662F") & listSeparator & U("5426")
+
+        panelWs.Range("F5:F" & CStr(outputRow - 1)).Validation.Delete
+        panelWs.Range("F5:F" & CStr(outputRow - 1)).Validation.Add _
+            Type:=xlValidateWholeNumber, AlertStyle:=xlValidAlertStop, _
+            Operator:=xlBetween, Formula1:="1", Formula2:="99"
+
+        panelWs.Range("E5:E" & CStr(outputRow - 1)).NumberFormat = "@"
+        panelWs.Rows("5:" & CStr(outputRow - 1)).RowHeight = MANUAL_PRINT_DATA_ROW_HEIGHT
+    Else
+        panelWs.Range("A5:H5").Merge
+        panelWs.Range("A5").Value = U("672A,627E,5230,53EF,914D,7F6E,7684,201C,53C2,6570,8868,201D,201C,5C01,9762,201D,6216,201C,65B0,8BB0,5F55,5355,201D,3002")
+    End If
+
+    limitRow = outputRow + 1
+    AppendRecordFormPageLimitSetting panelWs, limitRow, recordPageLimit
+    AppendManualPrintReportPageIndex panelWs, wb, limitRow + 2, recordPageLimit
+
+    panelWs.Columns("A").ColumnWidth = 7
+    panelWs.Columns("B").ColumnWidth = 22
+    panelWs.Columns("C").ColumnWidth = 9
+    panelWs.Columns("D").ColumnWidth = 11
+    panelWs.Columns("E").ColumnWidth = 26
+    panelWs.Columns("F").ColumnWidth = 8
+    panelWs.Columns("G").ColumnWidth = 18
+    panelWs.Columns("H").ColumnWidth = 12
+    panelWs.Columns("I").Hidden = True
+    panelWs.Columns("J").Hidden = True
+    panelWs.Rows("1").RowHeight = 30
+    panelWs.Rows("2").RowHeight = 68
+    panelWs.Rows("3").RowHeight = MANUAL_PRINT_TOOLBAR_ROW_HEIGHT
+    panelWs.Rows("4").RowHeight = 26
+    ApplyManualPrintPanelLayout panelWs
+
+    ' Remove old entry buttons from other sheets and keep one only here.
+    EnsurePrintButtonsOnEligibleSheets wb
+
+    If activatePanel Then
+        panelWs.Activate
+        ActiveWindow.Zoom = 95
+    End If
+
+SafeExit:
+    On Error Resume Next
+    If screenStateCaptured Then Application.ScreenUpdating = oldScreenUpdating
+    On Error GoTo 0
+
+    If Len(failureText) > 0 Then
+        MsgBox U("521B,5EFA,6253,5370,8BBE,7F6E,754C,9762,5931,8D25,FF1A") & vbCrLf & failureText, vbCritical
+    End If
+    Exit Sub
+
+ErrorHandler:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    Resume SafeExit
+End Sub
+
+Private Function GetSavedRecordFormPageLimit(ByVal wb As Workbook) As Long
+
+    Dim ws As Worksheet
+    Dim savedValue As Variant
+    Dim pageLimit As Long
+
+    pageLimit = DEFAULT_RECORD_FORM_PAGES_PER_PROJECT
+
+    If WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        Set ws = wb.Worksheets(MANUAL_PRINT_SHEET)
+        savedValue = ws.Range("J1").Value2
+
+        If IsNumeric(savedValue) Then
+            pageLimit = CLng(savedValue)
+        End If
+    End If
+
+    If pageLimit < MIN_RECORD_FORM_PAGES_PER_PROJECT Or _
+       pageLimit > MAX_RECORD_FORM_PAGE_LIMIT Then
+        pageLimit = DEFAULT_RECORD_FORM_PAGES_PER_PROJECT
+    End If
+
+    GetSavedRecordFormPageLimit = pageLimit
+End Function
+
+Private Sub AppendRecordFormPageLimitSetting( _
+    ByVal panelWs As Worksheet, _
+    ByVal settingRow As Long, _
+    ByVal pageLimit As Long)
+
+    If pageLimit < MIN_RECORD_FORM_PAGES_PER_PROJECT Or _
+       pageLimit > MAX_RECORD_FORM_PAGE_LIMIT Then
+        pageLimit = DEFAULT_RECORD_FORM_PAGES_PER_PROJECT
+    End If
+
+    panelWs.Range("A" & CStr(settingRow) & ":F" & CStr(settingRow)).Merge
+    panelWs.Range("G" & CStr(settingRow) & ":H" & CStr(settingRow)).Merge
+
+    panelWs.Cells(settingRow, "A").Value = _
+        U("65B0,8BB0,5F55,5355,5355,4E2A,9879,76EE,6700,5927,9875,6570,FF08,5EFA,8BAE,4FDD,6301,0033,FF1B,53EF,6309,5B9E,9645,60C5,51B5,8C03,6574,FF09")
+    panelWs.Cells(settingRow, "G").Value2 = pageLimit
+
+    With panelWs.Range("A" & CStr(settingRow) & ":H" & CStr(settingRow))
+        .Borders.LineStyle = xlContinuous
+        .VerticalAlignment = xlCenter
+    End With
+
+    With panelWs.Range("A" & CStr(settingRow) & ":F" & CStr(settingRow))
+        .Font.Bold = True
+        .HorizontalAlignment = xlRight
+    End With
+
+    With panelWs.Range("G" & CStr(settingRow) & ":H" & CStr(settingRow))
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .Interior.Color = RGB(255, 255, 153)
+        .NumberFormat = "0"
+    End With
+
+    panelWs.Cells(settingRow, "G").Validation.Delete
+    panelWs.Cells(settingRow, "G").Validation.Add _
+        Type:=xlValidateWholeNumber, AlertStyle:=xlValidAlertStop, _
+        Operator:=xlBetween, _
+        Formula1:=CStr(MIN_RECORD_FORM_PAGES_PER_PROJECT), _
+        Formula2:=CStr(MAX_RECORD_FORM_PAGE_LIMIT)
+    panelWs.Cells(settingRow, "G").Validation.ErrorTitle = U("8F93,5165,65E0,6548")
+    panelWs.Cells(settingRow, "G").Validation.ErrorMessage = _
+        U("6700,5927,9875,6570,5E94,4E3A,0031,81F3,0032,0030,4E4B,95F4,7684,6574,6570,3002")
+
+    panelWs.Rows(settingRow).RowHeight = 24
+
+    ' J1 is a hidden persistence helper. Its formula follows the visible
+    ' setting so a user edit survives the next complete panel rebuild.
+    panelWs.Range("J1").Formula = "=G" & CStr(settingRow)
+End Sub
+
+Private Function GetSavedManualPrintSettings(ByVal wb As Workbook) As Object
+
+    Dim result As Object
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim sheetName As String
+    Dim printFlag As String
+    Dim pageSpec As String
+    Dim copiesValue As Variant
+
+    Set result = CreateObject("Scripting.Dictionary")
+
+    If WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        Set ws = wb.Worksheets(MANUAL_PRINT_SHEET)
+        lastRow = ws.Cells(ws.Rows.Count, "I").End(xlUp).Row
+
+        For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+            sheetName = Trim$(CStr(ws.Cells(rowIndex, "I").Value))
+            If sheetName <> vbNullString Then
+                ' V16 layout: C=flag, D=cell range, E=copies.
+                ' V17 layout: D=flag, E=page range, F=copies.
+                If IsYesNoValue(CStr(ws.Cells(rowIndex, "D").Value)) Then
+                    printFlag = CStr(ws.Cells(rowIndex, "D").Value)
+                    pageSpec = ReadManualPrintPageSpec(ws.Cells(rowIndex, "E"))
+                    copiesValue = ws.Cells(rowIndex, "F").Value
+                Else
+                    printFlag = CStr(ws.Cells(rowIndex, "C").Value)
+                    pageSpec = ReadManualPrintPageSpec(ws.Cells(rowIndex, "D"))
+                    copiesValue = ws.Cells(rowIndex, "E").Value
+                End If
+
+                result(LCase$(sheetName)) = Array( _
+                    printFlag, NormalizeSavedPageSpec(pageSpec), copiesValue)
+            End If
+        Next rowIndex
+    End If
+
+    Set GetSavedManualPrintSettings = result
+End Function
+
+Private Function IsYesNoValue(ByVal valueText As String) As Boolean
+    valueText = Trim$(valueText)
+    IsYesNoValue = (valueText = U("662F") Or valueText = U("5426"))
+End Function
+
+Private Function ReadManualPrintPageSpec(ByVal targetCell As Range) As String
+
+    Dim rawValue As Variant
+    Dim pageSpec As String
+
+    rawValue = targetCell.Value
+    If IsError(rawValue) Then Exit Function
+
+    ' Under General format Excel interprets values such as 1-2 as a date and
+    ' displays them as a date. Range.Value then returns a Date subtype. Recover
+    ' the intended page range before forcing the cell back to Text format.
+    If VarType(rawValue) = vbDate Then
+        pageSpec = CStr(Month(CDate(rawValue))) & "-" & _
+                   CStr(Day(CDate(rawValue)))
+    Else
+        pageSpec = Trim$(CStr(targetCell.Value2))
+    End If
+
+    ' Keeping the input cell as Text prevents a later edit such as 1-2 from
+    ' being converted by Excel before the preview macro can parse it.
+    WriteManualPrintPageSpec targetCell, pageSpec
+    ReadManualPrintPageSpec = pageSpec
+End Function
+
+Private Sub WriteManualPrintPageSpec( _
+    ByVal targetCell As Range, _
+    ByVal pageSpec As String)
+
+    targetCell.NumberFormat = "@"
+    targetCell.Value2 = CStr(pageSpec)
+End Sub
+
+Private Function NormalizeSavedPageSpec(ByVal pageSpec As String) As String
+
+    pageSpec = Trim$(pageSpec)
+
+    If pageSpec = vbNullString Then
+        NormalizeSavedPageSpec = U("5168,90E8")
+    ElseIf InStr(1, pageSpec, ":", vbBinaryCompare) > 0 Or _
+           InStr(1, pageSpec, "$", vbBinaryCompare) > 0 Or _
+           InStr(1, pageSpec, "!", vbBinaryCompare) > 0 Then
+        ' Old V16 cell-range setting; migrate to all pages.
+        NormalizeSavedPageSpec = U("5168,90E8")
+    ElseIf StrComp(pageSpec, "ALL", vbTextCompare) = 0 Then
+        NormalizeSavedPageSpec = U("5168,90E8")
+    Else
+        NormalizeSavedPageSpec = pageSpec
+    End If
+End Function
+
+Private Function NormalizePrintSheetName(ByVal sheetName As String) As String
+
+    sheetName = Trim$(sheetName)
+    sheetName = Replace(sheetName, " ", vbNullString)
+    sheetName = Replace(sheetName, ChrW$(&H3000), vbNullString)
+    sheetName = Replace(sheetName, ChrW$(&HA0), vbNullString)
+    NormalizePrintSheetName = LCase$(sheetName)
+End Function
+
+Private Function FindWorksheetByNormalizedName( _
+    ByVal wb As Workbook, _
+    ByVal targetName As String) As Worksheet
+
+    Dim ws As Worksheet
+    Dim normalizedTarget As String
+
+    normalizedTarget = NormalizePrintSheetName(targetName)
+
+    For Each ws In wb.Worksheets
+        If NormalizePrintSheetName(ws.Name) = normalizedTarget Then
+            Set FindWorksheetByNormalizedName = ws
+            Exit Function
+        End If
+    Next ws
+End Function
+
+Private Function FindRecordFormWorksheet(ByVal wb As Workbook) As Worksheet
+
+    Dim ws As Worksheet
+    Dim normalizedName As String
+    Dim preferredName As String
+
+    preferredName = NormalizePrintSheetName(U("65B0,8BB0,5F55,5355"))
+
+    For Each ws In wb.Worksheets
+        normalizedName = NormalizePrintSheetName(ws.Name)
+        If normalizedName = preferredName Then
+            Set FindRecordFormWorksheet = ws
+            Exit Function
+        End If
+    Next ws
+
+    For Each ws In wb.Worksheets
+        If IsRecognizedRecordFormWorksheet(ws) Then
+            Set FindRecordFormWorksheet = ws
+            Exit Function
+        End If
+    Next ws
+End Function
+
+Public Function IsRecognizedRecordFormWorksheet( _
+    ByVal worksheet As Worksheet) As Boolean
+
+    Dim titleText As String
+
+    If worksheet Is Nothing Then Exit Function
+
+    If IsKnownRecordFormTitle(worksheet.Name) Then
+        IsRecognizedRecordFormWorksheet = True
+        Exit Function
+    End If
+
+    On Error Resume Next
+    titleText = CStr(worksheet.Range("B1").Value2)
+    On Error GoTo 0
+
+    IsRecognizedRecordFormWorksheet = IsKnownRecordFormTitle(titleText)
+End Function
+
+Private Function IsKnownRecordFormTitle(ByVal valueText As String) As Boolean
+
+    Dim normalizedText As String
+    Dim genericName As String
+    Dim legacyName As String
+
+    normalizedText = NormalizePrintSheetName(valueText)
+    genericName = NormalizePrintSheetName(U("8BB0,5F55,5355"))
+    legacyName = NormalizePrintSheetName(U("8BB0,5F55"))
+
+    IsKnownRecordFormTitle = _
+        (normalizedText = genericName) Or _
+        (normalizedText = legacyName) Or _
+        (normalizedText = NormalizePrintSheetName( _
+            U("5E38,6E29,6392,6C14,6392,653E,3001,80FD,8017,8BB0,5F55,5355"))) Or _
+        (normalizedText = NormalizePrintSheetName( _
+            U("5E38,6E29,6392,6C14,6392,653E,8BB0,5F55,5355"))) Or _
+        (normalizedText = NormalizePrintSheetName( _
+            U("5E38,6E29,80FD,8017,8BB0,5F55,5355"))) Or _
+        (InStr(1, normalizedText, legacyName, vbTextCompare) > 0)
+End Function
+
+' V36: worksheets configured as reports on the settings sheet, restricted to
+' those that currently resolve to a report number. The selection rules are the
+' same ones ExportReportsByReportNumber uses, so the panel and the PDF export
+' always agree on what counts as a report.
+' Each item is Array(sheetName, reportNumber), in configuration order.
+Private Function GetConfiguredReportSheets(ByVal wb As Workbook) As Collection
+
+    Dim results As New Collection
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportNumberReference As String
+    Dim reportNumber As String
+    Dim seenSheets As Object
+
+    Set GetConfiguredReportSheets = results
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    Set seenSheets = CreateObject("Scripting.Dictionary")
+    seenSheets.CompareMode = vbTextCompare
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+        reportSheetName = ResolveConfiguredReportSheetName( _
+            wb, configuredReportName, reportNumberReference)
+
+        If reportSheetName <> vbNullString Then
+            If WorksheetExists(wb, reportSheetName) Then
+                If Not IsExcludedPdfSheet(reportSheetName) Then
+                    If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
+                        reportNumber = ResolveReportNumber( _
+                            wb, reportSheetName, reportNumberReference)
+
+                        If reportNumber <> vbNullString Then
+                            If Not seenSheets.Exists(reportSheetName) Then
+                                seenSheets.Add reportSheetName, True
+                                results.Add Array(reportSheetName, reportNumber, reportNumberReference)
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next rowIndex
+End Function
+' V45: page-index rows represent report projects/sheets. Different projects
+' may share one report number (for example WLTC and NEDC), so rows are
+' deduplicated by configured sheet name. For accuracy, the report number is
+' read from the actual report sheet header first; the settings reference is
+' used only as a fallback. This also allows OBD to appear when an old settings
+' sheet still contains a blank or stale reference.
+Public Function IsZeroPdfOutputUnexpected( _
+    ByVal wb As Workbook, _
+    ByVal pdfCount As Long) As Boolean
+
+    If pdfCount <> 0 Then Exit Function
+    IsZeroPdfOutputUnexpected = (GetConfiguredReportSheets(wb).Count > 0)
+End Function
+
+Private Function GetConfiguredReportPageIndexItems(ByVal wb As Workbook) As Collection
+
+    Dim results As New Collection
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportNumberReference As String
+    Dim reportNumber As String
+    Dim seenSheets As Object
+
+    Set GetConfiguredReportPageIndexItems = results
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    Set seenSheets = CreateObject("Scripting.Dictionary")
+    seenSheets.CompareMode = vbTextCompare
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
+        reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+        reportSheetName = ResolveConfiguredReportSheetName( _
+            wb, configuredReportName, reportNumberReference)
+
+        If reportSheetName <> vbNullString Then
+            If WorksheetExists(wb, reportSheetName) Then
+                If Not IsExcludedPdfSheet(reportSheetName) Then
+                    If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
+                        If Not seenSheets.Exists(reportSheetName) Then
+                            reportNumber = ResolveReportNumber( _
+                                wb, reportSheetName, reportNumberReference)
+
+                            If reportNumber <> vbNullString Then
+                                seenSheets.Add reportSheetName, True
+                                results.Add Array(reportSheetName, reportNumber)
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next rowIndex
+End Function
+Private Function ResolveReportNumber( _
+    ByVal wb As Workbook, _
+    ByVal reportSheetName As String, _
+    ByVal reportNumberReference As String, _
+    Optional ByRef resolvedIdentifier As String) As String
+
+    Dim sheetReportNumber As String
+    Dim referenceReportNumber As String
+
+    If Trim$(reportSheetName) <> vbNullString Then
+        If WorksheetExists(wb, reportSheetName) Then
+            sheetReportNumber = FindReportNumberOnReportSheet( _
+                wb.Worksheets(reportSheetName))
+        End If
+    End If
+
+    If Trim$(reportNumberReference) <> vbNullString Then
+        referenceReportNumber = GetReportNumberFromReference( _
+            wb, reportNumberReference, True)
+    End If
+
+    If sheetReportNumber <> vbNullString And _
+       referenceReportNumber <> vbNullString Then
+
+        If StrComp(Trim$(sheetReportNumber), Trim$(referenceReportNumber), vbTextCompare) <> 0 Then
+            Err.Raise vbObjectError + 1217, , _
+                U("62A5,544A,7F16,53F7,4E0D,4E00,81F4,FF1A") & reportSheetName & _
+                U("0020,8868,5185,FF1A") & sheetReportNumber & _
+                U("FF1B,8BBE,7F6E,5F15,7528,FF1A") & referenceReportNumber
+        End If
+    End If
+
+    If sheetReportNumber <> vbNullString Then
+        resolvedIdentifier = Trim$(sheetReportNumber)
+    Else
+        resolvedIdentifier = Trim$(referenceReportNumber)
+    End If
+
+    If IsReportNumberEligibleForPdf(resolvedIdentifier) Then
+        ResolveReportNumber = resolvedIdentifier
+    End If
+End Function
+
+' Report identifiers used as short internal markers are not formal reports.
+' They are excluded consistently from PDF selection, export and proofreading.
+Public Function IsReportNumberEligibleForPdf( _
+    ByVal reportNumber As String) As Boolean
+
+    Dim identifierLength As Long
+
+    identifierLength = Len(Trim$(reportNumber))
+    IsReportNumberEligibleForPdf = _
+        (identifierLength > 0 And identifierLength <> 2 And identifierLength <> 3)
+End Function
+
+Public Function IsReportNumberExcludedFromGeneration( _
+    ByVal reportNumber As String) As Boolean
+
+    Dim identifierLength As Long
+
+    identifierLength = Len(Trim$(reportNumber))
+    IsReportNumberExcludedFromGeneration = _
+        (identifierLength = 0 Or identifierLength = 2 Or identifierLength = 3)
+End Function
+
+Private Function FindReportNumberOnReportSheet( _
+    ByVal ws As Worksheet) As String
+
+    Dim outputRange As Range
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim candidateCell As Range
+    Dim cellText As String
+    Dim reportNumber As String
+    Dim reportNumberLabel As String
+    Dim rightOffset As Long
+    Dim firstOutputRow As Long
+    Dim lastSearchRow As Long
+
+    Set outputRange = GetEffectiveReportOutputRange(ws)
+    If outputRange Is Nothing Then Exit Function
+
+    firstOutputRow = outputRange.Row
+    lastSearchRow = firstOutputRow + 39
+    If lastSearchRow > ws.Rows.Count Then lastSearchRow = ws.Rows.Count
+
+    On Error Resume Next
+    Set searchRange = Intersect( _
+        outputRange, ws.Rows(CStr(firstOutputRow) & ":" & CStr(lastSearchRow)))
+    On Error GoTo 0
+    If searchRange Is Nothing Then Exit Function
+
+    reportNumberLabel = U("62A5,544A,7F16,53F7")
+
+    For Each currentCell In searchRange.Cells
+        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+            If Not IsError(currentCell.Value2) Then
+                cellText = Trim$(CStr(currentCell.Value2))
+
+                If InStr(1, cellText, reportNumberLabel, vbTextCompare) > 0 Then
+                    reportNumber = ExtractReportNumberToken(cellText)
+
+                    If reportNumber = vbNullString Then
+                        If currentCell.MergeCells Then
+                            reportNumber = ExtractReportNumberToken( _
+                                CStr(currentCell.MergeArea.Cells(1, 1).Value2))
+                        End If
+                    End If
+
+                    If reportNumber = vbNullString Then
+                        For rightOffset = 1 To 6
+                            Set candidateCell = Nothing
+                            On Error Resume Next
+                            Set candidateCell = currentCell.Offset(0, rightOffset)
+                            On Error GoTo 0
+
+                            If Not candidateCell Is Nothing Then
+                                If IsRangeEligibleForReportOutput(ws, candidateCell) Then
+                                    If Not IsError(candidateCell.Value2) Then
+                                        reportNumber = ExtractReportNumberToken( _
+                                            CStr(candidateCell.Value2))
+                                        If reportNumber <> vbNullString Then Exit For
+                                    End If
+                                End If
+                            End If
+                        Next rightOffset
+                    End If
+
+                    If reportNumber <> vbNullString Then
+                        FindReportNumberOnReportSheet = reportNumber
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function ExtractReportNumberToken( _
+    ByVal sourceText As String) As String
+
+    Dim regex As Object
+    Dim matches As Object
+    Dim normalizedText As String
+
+    normalizedText = Trim$(sourceText)
+    If normalizedText = vbNullString Then Exit Function
+
+    normalizedText = Replace(normalizedText, U("2010"), "-")
+    normalizedText = Replace(normalizedText, U("2011"), "-")
+    normalizedText = Replace(normalizedText, U("2012"), "-")
+    normalizedText = Replace(normalizedText, U("2013"), "-")
+    normalizedText = Replace(normalizedText, U("2212"), "-")
+    normalizedText = Replace(normalizedText, " -", "-")
+    normalizedText = Replace(normalizedText, "- ", "-")
+
+    Set regex = CreateObject("VBScript.RegExp")
+    With regex
+        .Global = False
+        .IgnoreCase = True
+        .Pattern = "[0-9A-Z]+(-[0-9A-Z]+){2,}"
+    End With
+
+    If regex.Test(normalizedText) Then
+        Set matches = regex.Execute(normalizedText)
+        ExtractReportNumberToken = CStr(matches(0).Value)
+    End If
+End Function
+
+Private Function IsConfiguredReportSheetName( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String) As Boolean
+
+    Dim reportItems As Collection
+    Dim reportItem As Variant
+
+    Set reportItems = GetConfiguredReportSheets(wb)
+
+    For Each reportItem In reportItems
+        If StrComp(CStr(reportItem(0)), sheetName, vbTextCompare) = 0 Then
+            IsConfiguredReportSheetName = True
+            Exit Function
+        End If
+    Next reportItem
+End Function
+
+Private Sub ApplyManualPrintScale(ByVal ws As Worksheet)
+
+    ' V74: the worksheet's own Page Layout settings are authoritative.
+    ' Do not overwrite Zoom, FitToPagesWide or FitToPagesTall before preview,
+    ' page counting, PDF export or physical printing.
+    If ws Is Nothing Then Exit Sub
+End Sub
+
+' V36: report worksheets are often hidden. GetWorksheetPageCount has to
+' activate the sheet to read the page count, so a hidden sheet is made visible
+' for the measurement only and its original visibility is restored right
+' afterwards. A visible sheet takes exactly the same path as before.
+Private Function GetManualPrintPageCount(ByVal ws As Worksheet) As Long
+
+    Dim oldVisibility As XlSheetVisibility
+
+    ApplyManualPrintScale ws
+    oldVisibility = ws.Visible
+
+    If oldVisibility = xlSheetVisible Then
+        GetManualPrintPageCount = GetWorksheetPageCount(ws)
+        Exit Function
+    End If
+
+    On Error GoTo RestoreVisibility
+    ws.Visible = xlSheetVisible
+    GetManualPrintPageCount = GetWorksheetPageCount(ws)
+
+RestoreVisibility:
+    On Error Resume Next
+    ws.Visible = oldVisibility
+    On Error GoTo 0
+End Function
+
+Private Function GetManualPrintSheets(ByVal wb As Workbook) As Collection
+
+    Dim result As New Collection
+    Dim ws As Worksheet
+    Dim added As Object
+
+    Set added = CreateObject("Scripting.Dictionary")
+
+    Set ws = FindWorksheetByNormalizedName(wb, U("53C2,6570"))
+    If Not ws Is Nothing Then
+        result.Add ws
+        added(LCase$(ws.Name)) = True
+    End If
+
+    Set ws = FindWorksheetByNormalizedName(wb, U("5C01,9762"))
+    If Not ws Is Nothing Then
+        If Not added.Exists(LCase$(ws.Name)) Then
+            result.Add ws
+            added(LCase$(ws.Name)) = True
+        End If
+    End If
+
+    Set ws = FindRecordFormWorksheet(wb)
+    If Not ws Is Nothing Then
+        If Not added.Exists(LCase$(ws.Name)) Then
+            result.Add ws
+            added(LCase$(ws.Name)) = True
+        End If
+    End If
+
+    Set GetManualPrintSheets = result
+End Function
+
+Private Function IsAllowedManualPrintSheetName(ByVal sheetName As String) As Boolean
+
+    Dim normalizedName As String
+
+    normalizedName = NormalizePrintSheetName(sheetName)
+
+    If normalizedName = NormalizePrintSheetName(U("53C2,6570")) Then
+        IsAllowedManualPrintSheetName = True
+        Exit Function
+    End If
+
+    If normalizedName = NormalizePrintSheetName(U("5C01,9762")) Then
+        IsAllowedManualPrintSheetName = True
+        Exit Function
+    End If
+
+    If normalizedName = NormalizePrintSheetName(U("65B0,8BB0,5F55,5355")) Or _
+       InStr(1, normalizedName, NormalizePrintSheetName(U("8BB0,5F55,5355")), vbTextCompare) > 0 Then
+        IsAllowedManualPrintSheetName = True
+    End If
+End Function
+
+Private Function ManualPrintDisplayName(ByVal sheetName As String) As String
+
+    Dim normalizedName As String
+
+    normalizedName = NormalizePrintSheetName(sheetName)
+
+    If normalizedName = NormalizePrintSheetName(U("53C2,6570")) Then
+        ManualPrintDisplayName = U("53C2,6570,8868")
+    ElseIf normalizedName = NormalizePrintSheetName(U("5C01,9762")) Then
+        ManualPrintDisplayName = U("5C01,9762")
+    ElseIf InStr(1, normalizedName, NormalizePrintSheetName(U("8BB0,5F55,5355")), vbTextCompare) > 0 Then
+        ManualPrintDisplayName = U("65B0,8BB0,5F55,5355")
+    Else
+        ManualPrintDisplayName = sheetName
+    End If
+End Function
+
+Private Sub AppendManualPrintReportPageIndex( _
+    ByVal panelWs As Worksheet, _
+    ByVal wb As Workbook, _
+    ByVal startRow As Long, _
+    ByVal maxPagesPerProject As Long)
+
+    Dim reportItems As Collection
+    Dim reportItem As Variant
+    Dim coverWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim reportNames() As String
+    Dim reportNumbers() As String
+    Dim coverStarts() As Long
+    Dim recordStarts() As Long
+    Dim coverTotalPages As Long
+    Dim recordTotalPages As Long
+    Dim titleRow As Long
+    Dim noteRow As Long
+    Dim headerRow As Long
+    Dim dataRow As Long
+    Dim itemIndex As Long
+    Dim itemCount As Long
+
+    titleRow = startRow
+    noteRow = titleRow + 1
+    headerRow = noteRow + 1
+    dataRow = headerRow + 1
+
+    panelWs.Range("A" & CStr(titleRow) & ":H" & CStr(titleRow)).Merge
+    panelWs.Cells(titleRow, "A").Value = U("5C01,9762,4E0E,65B0,8BB0,5F55,5355,9875,7801,7D22,5F15")
+    With panelWs.Range("A" & CStr(titleRow) & ":H" & CStr(titleRow))
+        .Font.Bold = True
+        .Font.Size = 13
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+    End With
+    panelWs.Rows(titleRow).RowHeight = 26
+
+    panelWs.Range("A" & CStr(noteRow) & ":H" & CStr(noteRow)).Merge
+    panelWs.Cells(noteRow, "A").Value = U("5C01,9762,6309,62A5,544A,7F16,53F7,5B9A,4F4D,FF1B,65B0,8BB0,5F55,5355,6309,8BB0,5F55,5355,6807,9898,5B9A,4F4D,3002,6BCF,4E2A,9879,76EE,7684,6700,5927,9875,6570,7531,4E0A,65B9,8BBE,7F6E,63A7,5236,3002,5206,9875,8C03,6574,540E,8BF7,70B9,51FB,201C,91CD,65B0,5217,8868,201D,66F4,65B0,3002")
+    With panelWs.Range("A" & CStr(noteRow) & ":H" & CStr(noteRow))
+        .WrapText = True
+        .VerticalAlignment = xlCenter
+        .Borders.LineStyle = xlContinuous
+    End With
+    panelWs.Rows(noteRow).RowHeight = 42
+
+    Set reportItems = GetConfiguredReportPageIndexItems(wb)
+    itemCount = reportItems.Count
+
+    If itemCount = 0 Then
+        panelWs.Range("A" & CStr(headerRow) & ":H" & CStr(headerRow)).Merge
+        panelWs.Cells(headerRow, "A").Value = U("672A,627E,5230,6709,6548,62A5,544A,7F16,53F7,3002")
+        panelWs.Cells(headerRow, "A").HorizontalAlignment = xlCenter
+        panelWs.Range("A" & CStr(headerRow) & ":H" & CStr(headerRow)).Borders.LineStyle = xlContinuous
+        panelWs.Rows(headerRow).RowHeight = 24
+        Exit Sub
+    End If
+
+    ReDim reportNames(1 To itemCount)
+    ReDim reportNumbers(1 To itemCount)
+    ReDim coverStarts(1 To itemCount)
+    ReDim recordStarts(1 To itemCount)
+
+    Set coverWs = FindWorksheetByNormalizedName(wb, U("5C01,9762"))
+    Set recordWs = FindRecordFormWorksheet(wb)
+
+    If Not coverWs Is Nothing Then coverTotalPages = GetManualPrintPageCount(coverWs)
+    If Not recordWs Is Nothing Then recordTotalPages = GetManualPrintPageCount(recordWs)
+
+    itemIndex = 0
+    For Each reportItem In reportItems
+        itemIndex = itemIndex + 1
+        reportNames(itemIndex) = CStr(reportItem(0))
+        reportNumbers(itemIndex) = CStr(reportItem(1))
+
+        If Not coverWs Is Nothing Then
+            coverStarts(itemIndex) = FindReportFirstPrintedPage( _
+                coverWs, reportNumbers(itemIndex))
+        End If
+    Next reportItem
+
+    If Not recordWs Is Nothing Then
+        AssignRecordFormStartPages _
+            recordWs, reportNames, itemCount, recordStarts
+    End If
+
+    panelWs.Range("A" & CStr(headerRow) & ":B" & CStr(headerRow)).Merge
+    panelWs.Range("C" & CStr(headerRow) & ":E" & CStr(headerRow)).Merge
+    panelWs.Range("G" & CStr(headerRow) & ":H" & CStr(headerRow)).Merge
+    panelWs.Cells(headerRow, "A").Value = U("62A5,544A,9879,76EE")
+    panelWs.Cells(headerRow, "C").Value = U("62A5,544A,7F16,53F7")
+    panelWs.Cells(headerRow, "F").Value = U("5C01,9762,9875,7801")
+    panelWs.Cells(headerRow, "G").Value = U("65B0,8BB0,5F55,5355,9875,7801")
+
+    With panelWs.Range("A" & CStr(headerRow) & ":H" & CStr(headerRow))
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+    End With
+    panelWs.Rows(headerRow).RowHeight = 24
+
+    For itemIndex = 1 To itemCount
+        panelWs.Range("A" & CStr(dataRow) & ":B" & CStr(dataRow)).Merge
+        panelWs.Range("C" & CStr(dataRow) & ":E" & CStr(dataRow)).Merge
+        panelWs.Range("G" & CStr(dataRow) & ":H" & CStr(dataRow)).Merge
+
+        ' V39: keep the source worksheet/config name unchanged, but display
+        ' the refuelling project with its standard ORVR description.
+        panelWs.Cells(dataRow, "A").Value = _
+            GetReportPageIndexDisplayName(reportNames(itemIndex))
+        panelWs.Cells(dataRow, "C").Value = reportNumbers(itemIndex)
+
+        ' Page ranges such as 6-7 must remain text; otherwise Excel may
+        ' automatically display them as date values.
+        panelWs.Range("F" & CStr(dataRow) & ":H" & CStr(dataRow)).NumberFormat = "@"
+        panelWs.Cells(dataRow, "F").Value2 = FormatSinglePrintedPage( _
+            coverStarts(itemIndex))
+        panelWs.Cells(dataRow, "G").Value2 = BuildPrintedPageRange( _
+            recordStarts, itemIndex, recordTotalPages, maxPagesPerProject)
+
+        With panelWs.Range("A" & CStr(dataRow) & ":H" & CStr(dataRow))
+            .VerticalAlignment = xlCenter
+            .Borders.LineStyle = xlContinuous
+        End With
+        panelWs.Range("F" & CStr(dataRow) & ":H" & CStr(dataRow)).HorizontalAlignment = xlCenter
+        panelWs.Rows(dataRow).RowHeight = 24
+        dataRow = dataRow + 1
+    Next itemIndex
+End Sub
+
+Private Function GetReportPageIndexDisplayName( _
+    ByVal reportName As String) As String
+
+    Dim normalizedName As String
+
+    normalizedName = NormalizePrintSheetName(reportName)
+
+    If InStr(1, normalizedName, U("52A0,6CB9"), vbTextCompare) > 0 Or _
+       InStr(1, normalizedName, "orvr", vbTextCompare) > 0 Then
+        GetReportPageIndexDisplayName = "ORVR"
+    Else
+        GetReportPageIndexDisplayName = reportName
+    End If
+End Function
+
+Private Function FindReportFirstPrintedPage( _
+    ByVal ws As Worksheet, _
+    ByVal reportNumber As String) As Long
+
+    FindReportFirstPrintedPage = FindTextFirstPrintedPage(ws, reportNumber)
+End Function
+
+' V38: the new-record-form sheet does not reliably contain the report number.
+' Locate each form by its printed title instead. Common title variants are
+' tried first, followed by a keyword-based fallback for small wording changes.
+Private Function FindRecordFormFirstPrintedPage( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String) As Long
+
+    Dim titleCells As Collection
+    Dim usedCells As Object
+    Dim matchedCell As Range
+
+    Set titleCells = CollectRecordFormTitleCells(ws)
+    Set usedCells = CreateObject("Scripting.Dictionary")
+    usedCells.CompareMode = vbTextCompare
+
+    Set matchedCell = TakeNextRecordFormTitleCell( _
+        titleCells, usedCells, reportName)
+
+    If Not matchedCell Is Nothing Then
+        FindRecordFormFirstPrintedPage = _
+            GetPrintedPageNumberForCell(ws, matchedCell)
+    End If
+End Function
+Private Function GetRecordFormTitleCandidates( _
+    ByVal reportName As String) As Collection
+
+    Dim results As New Collection
+    Dim seen As Object
+    Dim category As String
+    Dim rawName As String
+
+    Set seen = CreateObject("Scripting.Dictionary")
+    seen.CompareMode = vbTextCompare
+    category = GetRecordFormCategory(reportName)
+
+    Select Case category
+        Case "OBD"
+            AddRecordTitleCandidate results, seen, U("004F,0042,0044,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("004F,0042,0044,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("8F66,8F7D,8BCA,65AD,7CFB,7EDF,8BD5,9A8C,8BB0,5F55,5355")
+
+        Case "ORVR"
+            AddRecordTitleCandidate results, seen, U("004F,0052,0056,0052,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("004F,0052,0056,0052,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("8F66,8F7D,52A0,6CB9,6CB9,6C14,56DE,6536,7CFB,7EDF,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("52A0,6CB9,6CB9,6C14,56DE,6536,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("52A0,6CB9,8FC7,7A0B,6C61,67D3,7269,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("52A0,6CB9,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("52A0,6CB9,8BB0,5F55,5355")
+
+        Case "LOW_TEMP"
+            AddRecordTitleCandidate results, seen, U("4F4E,6E29,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("4F4E,6E29,80FD,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("4F4E,6E29,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("4F4E,6E29,73AF,5883,6E29,5EA6,4E0B,51B7,542F,52A8,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+
+        Case "RDE"
+            AddRecordTitleCandidate results, seen, U("0052,0044,0045,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("0052,0044,0045,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("5B9E,9645,9053,8DEF,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("5B9E,9645,884C,9A76,6C61,67D3,7269,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+
+        Case "CRANKCASE"
+            AddRecordTitleCandidate results, seen, U("66F2,8F74,7BB1,6C61,67D3,7269,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("66F2,8F74,7BB1,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("66F2,8F74,7BB1,8BB0,5F55,5355")
+
+        Case "EVAP"
+            AddRecordTitleCandidate results, seen, U("84B8,53D1,6C61,67D3,7269,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("84B8,53D1,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("84B8,53D1,8BB0,5F55,5355")
+
+        Case "DURABILITY"
+            AddRecordTitleCandidate results, seen, U("6392,653E,8010,4E45,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("8010,4E45,6027,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("8010,4E45,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("8010,4E45,8BB0,5F55,5355")
+
+        Case "ENERGY"
+            AddRecordTitleCandidate results, seen, U("5E38,6E29,80FD,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("80FD,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("0057,004C,0054,0043,6CB9,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("0057,004C,0054,0043,80FD,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("004E,0045,0044,0043,6CB9,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("004E,0045,0044,0043,80FD,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("5E38,6E29,6392,6C14,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("5E38,6E29,6392,653E,8BB0,5F55,5355")
+
+        Case "EXHAUST"
+            AddRecordTitleCandidate results, seen, U("5E38,6E29,6392,6C14,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("5E38,6E29,6392,653E,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("6392,6C14,6C61,67D3,7269,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("6392,6C14,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("5E38,6E29,80FD,8017,8BB0,5F55,5355")
+            AddRecordTitleCandidate results, seen, U("80FD,8017,8BB0,5F55,5355")
+    End Select
+
+    rawName = Trim$(reportName)
+    If rawName <> vbNullString Then
+        If InStr(1, NormalizeRecordTitleText(rawName), _
+            NormalizeRecordTitleText(U("8BB0,5F55,5355")), vbTextCompare) > 0 Then
+            AddRecordTitleCandidate results, seen, rawName
+        Else
+            AddRecordTitleCandidate results, seen, rawName & U("8BB0,5F55,5355")
+        End If
+    End If
+
+    Set GetRecordFormTitleCandidates = results
+End Function
+
+Private Sub AddRecordTitleCandidate( _
+    ByVal results As Collection, _
+    ByVal seen As Object, _
+    ByVal candidateText As String)
+
+    Dim keyText As String
+
+    candidateText = Trim$(candidateText)
+    If candidateText = vbNullString Then Exit Sub
+
+    keyText = NormalizeRecordTitleText(candidateText)
+    If keyText = vbNullString Then Exit Sub
+
+    If Not seen.Exists(keyText) Then
+        seen.Add keyText, True
+        results.Add candidateText
+    End If
+End Sub
+
+Private Function GetRecordFormCategory( _
+    ByVal reportName As String) As String
+
+    Dim normalizedName As String
+
+    normalizedName = NormalizeRecordTitleText(reportName)
+
+    If InStr(1, normalizedName, "obd", vbTextCompare) > 0 Or _
+       InStr(1, normalizedName, U("8F66,8F7D,8BCA,65AD"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "OBD"
+
+    ElseIf InStr(1, normalizedName, "orvr", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, U("52A0,6CB9"), vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, U("6CB9,6C14,56DE,6536"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "ORVR"
+
+    ElseIf InStr(1, normalizedName, U("4F4E,6E29"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "LOW_TEMP"
+
+    ElseIf InStr(1, normalizedName, "rde", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, U("5B9E,9645,9053,8DEF"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "RDE"
+
+    ElseIf InStr(1, normalizedName, U("66F2,8F74,7BB1"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "CRANKCASE"
+
+    ElseIf InStr(1, normalizedName, U("84B8,53D1"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "EVAP"
+
+    ElseIf InStr(1, normalizedName, U("8010,4E45"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "DURABILITY"
+
+    ElseIf InStr(1, normalizedName, "wltc", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, "nedc", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, "e7", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, "19573", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, "19578", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, "19753", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, U("6CB9,8017"), vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, U("80FD,8017"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "ENERGY"
+
+    ElseIf InStr(1, normalizedName, U("6392,6C14"), vbTextCompare) > 0 Then
+        GetRecordFormCategory = "EXHAUST"
+
+    Else
+        GetRecordFormCategory = "OTHER"
+    End If
+End Function
+
+Private Function CollectRecordFormTitleCells( _
+    ByVal ws As Worksheet) As Collection
+
+    Dim results As New Collection
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim titleCell As Range
+    Dim seenAddresses As Object
+    Dim addressKey As String
+    Dim normalizedText As String
+
+    Set CollectRecordFormTitleCells = results
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    Set seenAddresses = CreateObject("Scripting.Dictionary")
+    seenAddresses.CompareMode = vbTextCompare
+
+    For Each currentCell In searchRange.Cells
+        Set titleCell = currentCell
+        If currentCell.MergeCells Then
+            Set titleCell = currentCell.MergeArea.Cells(1, 1)
+        End If
+
+        addressKey = titleCell.Address(False, False)
+        If Not seenAddresses.Exists(addressKey) Then
+            seenAddresses.Add addressKey, True
+
+            If Not AreaHasHiddenRowsOrColumns(titleCell) Then
+                If Not IsError(titleCell.Value2) Then
+                normalizedText = NormalizeRecordTitleText( _
+                    CStr(titleCell.Value2))
+
+                If normalizedText <> vbNullString Then
+                    If InStr(1, normalizedText, _
+                        NormalizeRecordTitleText(U("8BB0,5F55,5355")), _
+                        vbTextCompare) > 0 Then
+
+                        results.Add titleCell
+                    End If
+                End If
+            End If
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function TakeNextRecordFormTitleCell( _
+    ByVal titleCells As Collection, _
+    ByVal usedCells As Object, _
+    ByVal reportName As String) As Range
+
+    Dim candidates As Collection
+    Dim candidate As Variant
+    Dim titleCell As Range
+    Dim addressKey As String
+    Dim candidateText As String
+    Dim titleText As String
+
+    Set candidates = GetRecordFormTitleCandidates(reportName)
+
+    ' Pass 1: exact title match. Candidate priority separates exhaust and energy.
+    For Each candidate In candidates
+        candidateText = NormalizeRecordTitleText(CStr(candidate))
+
+        For Each titleCell In titleCells
+            addressKey = titleCell.Address(False, False)
+            If Not usedCells.Exists(addressKey) Then
+                titleText = NormalizeRecordTitleText(CStr(titleCell.Value2))
+
+                If StrComp(titleText, candidateText, vbTextCompare) = 0 Then
+                    usedCells.Add addressKey, True
+                    Set TakeNextRecordFormTitleCell = titleCell
+                    Exit Function
+                End If
+            End If
+        Next titleCell
+    Next candidate
+
+    ' Pass 2: tolerate a prefix/suffix around a known title.
+    For Each candidate In candidates
+        candidateText = NormalizeRecordTitleText(CStr(candidate))
+
+        If Len(candidateText) >= 4 Then
+            For Each titleCell In titleCells
+                addressKey = titleCell.Address(False, False)
+                If Not usedCells.Exists(addressKey) Then
+                    titleText = NormalizeRecordTitleText(CStr(titleCell.Value2))
+
+                    If InStr(1, titleText, candidateText, vbTextCompare) > 0 Then
+                        usedCells.Add addressKey, True
+                        Set TakeNextRecordFormTitleCell = titleCell
+                        Exit Function
+                    End If
+                End If
+            Next titleCell
+        End If
+    Next candidate
+
+    ' Pass 3: category keyword fallback, still consuming a unique occurrence.
+    For Each titleCell In titleCells
+        addressKey = titleCell.Address(False, False)
+        If Not usedCells.Exists(addressKey) Then
+            titleText = NormalizeRecordTitleText(CStr(titleCell.Value2))
+
+            If IsRecordTitleTextForReport(titleText, reportName) Then
+                usedCells.Add addressKey, True
+                Set TakeNextRecordFormTitleCell = titleCell
+                Exit Function
+            End If
+        End If
+    Next titleCell
+End Function
+
+Private Function IsSharedExhaustRecordFormReport( _
+    ByVal reportName As String) As Boolean
+
+    Dim normalizedName As String
+
+    normalizedName = NormalizeRecordTitleText(reportName)
+    IsSharedExhaustRecordFormReport = _
+        InStr(1, normalizedName, "wltc", vbTextCompare) > 0 Or _
+        InStr(1, normalizedName, "nedc", vbTextCompare) > 0
+End Function
+
+Private Sub AssignRecordFormStartPages( _
+    ByVal ws As Worksheet, _
+    ByRef reportNames() As String, _
+    ByVal itemCount As Long, _
+    ByRef pageStarts() As Long)
+
+    Dim titleCells As Collection
+    Dim usedCells As Object
+    Dim matchedCell As Range
+    Dim itemIndex As Long
+    Dim sharedRecordItemIndex As Long
+
+    Set titleCells = CollectRecordFormTitleCells(ws)
+    Set usedCells = CreateObject("Scripting.Dictionary")
+    usedCells.CompareMode = vbTextCompare
+
+    ' Normal exhaust, WLTC and NEDC use one normal-temperature record form.
+    ' Prefer the exhaust item as the shared anchor. If it is absent, use the
+    ' first WLTC/NEDC item so the remaining shared item still reuses its page.
+    For itemIndex = 1 To itemCount
+        If GetRecordFormCategory(reportNames(itemIndex)) = "EXHAUST" Then
+            sharedRecordItemIndex = itemIndex
+            Exit For
+        End If
+    Next itemIndex
+
+    If sharedRecordItemIndex = 0 Then
+        For itemIndex = 1 To itemCount
+            If IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+                sharedRecordItemIndex = itemIndex
+                Exit For
+            End If
+        Next itemIndex
+    End If
+
+    For itemIndex = 1 To itemCount
+        Set matchedCell = Nothing
+
+        If itemIndex = sharedRecordItemIndex Or _
+           Not IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+
+            Set matchedCell = TakeNextRecordFormTitleCell( _
+                titleCells, usedCells, reportNames(itemIndex))
+
+            If Not matchedCell Is Nothing Then
+                pageStarts(itemIndex) = _
+                    GetPrintedPageNumberForCell(ws, matchedCell)
+            End If
+        End If
+    Next itemIndex
+
+    If sharedRecordItemIndex > 0 Then
+        For itemIndex = 1 To itemCount
+            If IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+                pageStarts(itemIndex) = pageStarts(sharedRecordItemIndex)
+            End If
+        Next itemIndex
+    End If
+End Sub
+Private Function FindTextFirstPrintedPage( _
+    ByVal ws As Worksheet, _
+    ByVal searchText As String) As Long
+
+    Dim searchRange As Range
+    Dim foundCell As Range
+    Dim findText As String
+
+    searchText = Trim$(searchText)
+    If searchText = vbNullString Then Exit Function
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    findText = EscapeExcelFindText(searchText)
+
+    On Error Resume Next
+    Set foundCell = searchRange.Find( _
+        What:=findText, _
+        After:=searchRange.Cells(1), _
+        LookIn:=xlValues, _
+        LookAt:=xlWhole, _
+        SearchOrder:=xlByRows, _
+        SearchDirection:=xlNext, _
+        MatchCase:=False)
+    On Error GoTo 0
+
+    If foundCell Is Nothing Then
+        On Error Resume Next
+        Set foundCell = searchRange.Find( _
+            What:=findText, _
+            After:=searchRange.Cells(1), _
+            LookIn:=xlValues, _
+            LookAt:=xlPart, _
+            SearchOrder:=xlByRows, _
+            SearchDirection:=xlNext, _
+            MatchCase:=False)
+        On Error GoTo 0
+    End If
+
+    If Not foundCell Is Nothing Then
+        FindTextFirstPrintedPage = GetPrintedPageNumberForCell(ws, foundCell)
+    End If
+End Function
+
+Private Function FindRecordFormPageByKeywords( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String) As Long
+
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim cellValue As Variant
+    Dim normalizedText As String
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    For Each currentCell In searchRange.Cells
+        cellValue = currentCell.Value2
+
+        If Not IsError(cellValue) Then
+            If Len(CStr(cellValue)) > 0 Then
+                normalizedText = NormalizeRecordTitleText(CStr(cellValue))
+
+                If IsRecordTitleTextForReport( _
+                    normalizedText, reportName) Then
+
+                    FindRecordFormPageByKeywords = _
+                        GetPrintedPageNumberForCell(ws, currentCell)
+                    Exit Function
+                End If
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function IsRecordTitleTextForReport( _
+    ByVal normalizedTitleText As String, _
+    ByVal reportName As String) As Boolean
+
+    Dim category As String
+
+    If InStr(1, normalizedTitleText, _
+        NormalizeRecordTitleText(U("8BB0,5F55,5355")), _
+        vbTextCompare) = 0 Then Exit Function
+
+    category = GetRecordFormCategory(reportName)
+
+    Select Case category
+        Case "OBD"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, "obd", vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("8F66,8F7D,8BCA,65AD"), vbTextCompare) > 0
+
+        Case "ORVR"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, "orvr", vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("52A0,6CB9"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("6CB9,6C14,56DE,6536"), vbTextCompare) > 0
+
+        Case "LOW_TEMP"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, U("4F4E,6E29"), vbTextCompare) > 0
+
+        Case "RDE"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, "rde", vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("5B9E,9645,9053,8DEF"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("5B9E,9645,884C,9A76"), vbTextCompare) > 0
+
+        Case "CRANKCASE"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, U("66F2,8F74,7BB1"), vbTextCompare) > 0
+
+        Case "EVAP"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, U("84B8,53D1"), vbTextCompare) > 0
+
+        Case "DURABILITY"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, U("8010,4E45"), vbTextCompare) > 0
+
+        Case "ENERGY"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, U("80FD,8017"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("6CB9,8017"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, "wltc", vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, "nedc", vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("5E38,6E29,6392,6C14,6392,653E"), vbTextCompare) > 0
+
+        Case "EXHAUST"
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, U("5E38,6E29,6392,6C14,6392,653E"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("6392,6C14,6392,653E"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("6392,6C14"), vbTextCompare) > 0 Or _
+                InStr(1, normalizedTitleText, U("5E38,6E29,80FD,8017"), vbTextCompare) > 0
+
+        Case Else
+            IsRecordTitleTextForReport = _
+                InStr(1, normalizedTitleText, _
+                    NormalizeRecordTitleText(reportName), _
+                    vbTextCompare) > 0
+    End Select
+End Function
+Private Function NormalizeRecordTitleText( _
+    ByVal valueText As String) As String
+
+    valueText = LCase$(Trim$(valueText))
+    valueText = Replace(valueText, " ", vbNullString)
+    valueText = Replace(valueText, ChrW$(&H3000), vbNullString)
+    valueText = Replace(valueText, ChrW$(&HA0), vbNullString)
+    valueText = Replace(valueText, vbCr, vbNullString)
+    valueText = Replace(valueText, vbLf, vbNullString)
+    valueText = Replace(valueText, vbTab, vbNullString)
+    valueText = Replace(valueText, ":", vbNullString)
+    valueText = Replace(valueText, U("FF1A"), vbNullString)
+
+    NormalizeRecordTitleText = valueText
+End Function
+
+Private Function GetEffectiveReportOutputRange( _
+    ByVal ws As Worksheet) As Range
+
+    Dim printAreaText As String
+    Dim outputRange As Range
+
+    On Error GoTo InvalidOutputRange
+
+    If ws Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    printAreaText = Trim$(ws.PageSetup.PrintArea)
+    If printAreaText <> vbNullString Then
+        Set outputRange = ws.Range(printAreaText)
+    End If
+
+    ' When no explicit PrintArea is configured, Excel prints the used range.
+    ' Treat that as the effective Page Layout output area.
+    If outputRange Is Nothing Then Set outputRange = ws.UsedRange
+    If outputRange Is Nothing Then Exit Function
+
+    Set GetEffectiveReportOutputRange = outputRange
+    Exit Function
+
+InvalidOutputRange:
+    Set GetEffectiveReportOutputRange = Nothing
+End Function
+
+Private Function IsRangeEligibleForReportOutput( _
+    ByVal ws As Worksheet, _
+    ByVal targetRange As Range) As Boolean
+
+    Dim outputRange As Range
+    Dim checkArea As Range
+    Dim overlapRange As Range
+
+    On Error GoTo InvalidRange
+
+    If ws Is Nothing Then Exit Function
+    If targetRange Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    Set checkArea = targetRange
+    If targetRange.MergeCells Then Set checkArea = targetRange.MergeArea
+
+    Set outputRange = GetEffectiveReportOutputRange(ws)
+    If outputRange Is Nothing Then Exit Function
+
+    Set overlapRange = Intersect(checkArea, outputRange)
+    If overlapRange Is Nothing Then Exit Function
+
+    ' A field that only partly overlaps the Page Layout output area is not a
+    ' complete report field. It must not be used to validate or block export.
+    If overlapRange.Cells.Count <> checkArea.Cells.Count Then Exit Function
+
+    If AreaHasHiddenRowsOrColumns(checkArea) Then Exit Function
+
+    IsRangeEligibleForReportOutput = True
+    Exit Function
+
+InvalidRange:
+    IsRangeEligibleForReportOutput = False
+End Function
+
+Private Function IsAddressEligibleForReportOutput( _
+    ByVal ws As Worksheet, _
+    ByVal cellAddress As String) As Boolean
+
+    Dim targetRange As Range
+
+    If Trim$(cellAddress) = vbNullString Then Exit Function
+
+    On Error GoTo InvalidAddress
+    Set targetRange = ws.Range(cellAddress)
+    IsAddressEligibleForReportOutput = _
+        IsRangeEligibleForReportOutput(ws, targetRange)
+    Exit Function
+
+InvalidAddress:
+    IsAddressEligibleForReportOutput = False
+End Function
+
+Private Sub KeepProofAddressOnlyWhenOutputVisible( _
+    ByVal ws As Worksheet, _
+    ByRef cellAddress As String)
+
+    If cellAddress = vbNullString Then Exit Sub
+
+    If Not IsAddressEligibleForReportOutput(ws, cellAddress) Then
+        cellAddress = vbNullString
+    End If
+End Sub
+
+Private Function GetPrintableSearchRange(ByVal ws As Worksheet) As Range
+
+    Set GetPrintableSearchRange = GetEffectiveReportOutputRange(ws)
+End Function
+
+Private Function EscapeExcelFindText(ByVal valueText As String) As String
+
+    valueText = Replace(valueText, "~", "~~")
+    valueText = Replace(valueText, "*", "~*")
+    valueText = Replace(valueText, "?", "~?")
+    EscapeExcelFindText = valueText
+End Function
+
+Private Function GetPrintedPageNumberForCell( _
+    ByVal ws As Worksheet, _
+    ByVal targetCell As Range) As Long
+
+    Dim previousSheet As Object
+    Dim previousView As Long
+    Dim oldVisibility As XlSheetVisibility
+    Dim horizontalBreak As HPageBreak
+    Dim verticalBreak As VPageBreak
+    Dim rowPageIndex As Long
+    Dim columnPageIndex As Long
+    Dim rowPageCount As Long
+    Dim columnPageCount As Long
+
+    On Error GoTo SafeExit
+
+    oldVisibility = ws.Visible
+    If oldVisibility <> xlSheetVisible Then ws.Visible = xlSheetVisible
+
+    Set previousSheet = ActiveSheet
+    previousView = Application.ActiveWindow.View
+
+    ws.Activate
+    Application.ActiveWindow.View = xlPageBreakPreview
+    DoEvents
+
+    rowPageIndex = 1
+    columnPageIndex = 1
+
+    For Each horizontalBreak In ws.HPageBreaks
+        If horizontalBreak.Location.Row <= targetCell.Row Then
+            rowPageIndex = rowPageIndex + 1
+        End If
+    Next horizontalBreak
+
+    For Each verticalBreak In ws.VPageBreaks
+        If verticalBreak.Location.Column <= targetCell.Column Then
+            columnPageIndex = columnPageIndex + 1
+        End If
+    Next verticalBreak
+
+    rowPageCount = ws.HPageBreaks.Count + 1
+    columnPageCount = ws.VPageBreaks.Count + 1
+
+    If ws.PageSetup.Order = xlOverThenDown Then
+        GetPrintedPageNumberForCell = _
+            (rowPageIndex - 1) * columnPageCount + columnPageIndex
+    Else
+        GetPrintedPageNumberForCell = _
+            (columnPageIndex - 1) * rowPageCount + rowPageIndex
+    End If
+
+SafeExit:
+    On Error Resume Next
+    Application.ActiveWindow.View = previousView
+    If Not previousSheet Is Nothing Then previousSheet.Activate
+    ws.Visible = oldVisibility
+    On Error GoTo 0
+End Function
+
+Private Function FormatSinglePrintedPage(ByVal pageNumber As Long) As String
+
+    If pageNumber > 0 Then
+        FormatSinglePrintedPage = CStr(pageNumber)
+    Else
+        FormatSinglePrintedPage = U("672A,627E,5230")
+    End If
+End Function
+
+Private Function BuildPrintedPageRange( _
+    ByRef pageStarts() As Long, _
+    ByVal itemIndex As Long, _
+    ByVal totalPages As Long, _
+    ByVal maxPagesPerProject As Long) As String
+
+    Dim startPage As Long
+    Dim nextStartPage As Long
+    Dim endPage As Long
+    Dim otherIndex As Long
+
+    If maxPagesPerProject < MIN_RECORD_FORM_PAGES_PER_PROJECT Or _
+       maxPagesPerProject > MAX_RECORD_FORM_PAGE_LIMIT Then
+        maxPagesPerProject = DEFAULT_RECORD_FORM_PAGES_PER_PROJECT
+    End If
+
+    startPage = pageStarts(itemIndex)
+    If startPage <= 0 Then
+        BuildPrintedPageRange = U("672A,627E,5230")
+        Exit Function
+    End If
+
+    For otherIndex = LBound(pageStarts) To UBound(pageStarts)
+        If pageStarts(otherIndex) > startPage Then
+            If nextStartPage = 0 Or pageStarts(otherIndex) < nextStartPage Then
+                nextStartPage = pageStarts(otherIndex)
+            End If
+        End If
+    Next otherIndex
+
+    If nextStartPage > 0 Then
+        endPage = nextStartPage - 1
+    ElseIf totalPages >= startPage Then
+        endPage = totalPages
+    Else
+        endPage = startPage
+    End If
+
+    If endPage < startPage Then endPage = startPage
+
+    ' V44: the per-project page cap is configurable on the print-settings
+    ' sheet. Keeping a cap prevents an undetected following title from
+    ' extending the displayed range across unrelated record forms.
+    If endPage > startPage + maxPagesPerProject - 1 Then
+        endPage = startPage + maxPagesPerProject - 1
+    End If
+
+    If endPage = startPage Then
+        BuildPrintedPageRange = CStr(startPage)
+    Else
+        BuildPrintedPageRange = CStr(startPage) & "-" & CStr(endPage)
+    End If
+End Function
+
+Private Function GetWorksheetPageCount(ByVal ws As Worksheet) As Long
+
+    Dim previousSheet As Object
+    Dim resultValue As Variant
+
+    On Error GoTo SafeExit
+
+    Set previousSheet = ActiveSheet
+    ws.Activate
+    DoEvents
+    resultValue = Application.ExecuteExcel4Macro("GET.DOCUMENT(50)")
+
+    If IsNumeric(resultValue) Then
+        If CLng(resultValue) > 0 Then GetWorksheetPageCount = CLng(resultValue)
+    End If
+
+SafeExit:
+    On Error Resume Next
+    If Not previousSheet Is Nothing Then previousSheet.Activate
+    On Error GoTo 0
+End Function
+
+Private Function NormalizePageSpecText(ByVal pageSpec As String) As String
+
+    pageSpec = Trim$(pageSpec)
+    pageSpec = Replace(pageSpec, " ", vbNullString)
+    pageSpec = Replace(pageSpec, vbTab, vbNullString)
+    pageSpec = Replace(pageSpec, U("FF0D"), "-")
+    pageSpec = Replace(pageSpec, U("2013"), "-")
+    pageSpec = Replace(pageSpec, U("2014"), "-")
+    pageSpec = Replace(pageSpec, "~", "-")
+    pageSpec = Replace(pageSpec, U("FF5E"), "-")
+    pageSpec = Replace(pageSpec, U("81F3"), "-")
+    pageSpec = Replace(pageSpec, U("FF0C"), ",")
+    pageSpec = Replace(pageSpec, U("3001"), ",")
+    pageSpec = Replace(pageSpec, ";", ",")
+    pageSpec = Replace(pageSpec, U("FF1B"), ",")
+
+    NormalizePageSpecText = pageSpec
+End Function
+
+Private Function TryParsePositiveLong( _
+    ByVal valueText As String, _
+    ByRef parsedValue As Long) As Boolean
+
+    Dim numericValue As Double
+
+    valueText = Trim$(valueText)
+    If valueText = vbNullString Then Exit Function
+    If Not IsNumeric(valueText) Then Exit Function
+
+    numericValue = CDbl(valueText)
+    If numericValue <> Fix(numericValue) Then Exit Function
+    If numericValue < 1 Or numericValue > 32767 Then Exit Function
+
+    parsedValue = CLng(numericValue)
+    TryParsePositiveLong = True
+End Function
+
+Private Function ParsePageRange( _
+    ByVal pageSpec As String, _
+    ByRef fromPage As Long, _
+    ByRef toPage As Long, _
+    ByRef allPages As Boolean, _
+    ByRef openEnded As Boolean, _
+    ByRef errorText As String) As Boolean
+
+    Dim normalizedText As String
+    Dim separatorPosition As Long
+    Dim leftText As String
+    Dim rightText As String
+
+    fromPage = 0
+    toPage = 0
+    allPages = False
+    openEnded = False
+    errorText = vbNullString
+
+    normalizedText = NormalizePageSpecText(pageSpec)
+
+    If normalizedText = vbNullString Or _
+       StrComp(normalizedText, U("5168,90E8"), vbTextCompare) = 0 Or _
+       StrComp(normalizedText, "ALL", vbTextCompare) = 0 Then
+        allPages = True
+        ParsePageRange = True
+        Exit Function
+    End If
+
+    If InStr(1, normalizedText, ",", vbBinaryCompare) > 0 Or _
+       InStr(1, normalizedText, U("FF0C"), vbBinaryCompare) > 0 Then
+        errorText = U("4EC5,652F,6301,8FDE,7EED,9875,7801,8303,56F4,FF0C,4E0D,652F,6301,9017,53F7,5206,9694,7684,79BB,6563,9875,7801,3002")
+        Exit Function
+    End If
+
+    If TryParsePositiveLong(normalizedText, fromPage) Then
+        toPage = fromPage
+        ParsePageRange = True
+        Exit Function
+    End If
+
+    separatorPosition = InStr(1, normalizedText, "-", vbBinaryCompare)
+    If separatorPosition = 0 Or _
+       InStr(separatorPosition + 1, normalizedText, "-", vbBinaryCompare) > 0 Then
+        errorText = U("9875,7801,683C,5F0F,65E0,6548,3002,8BF7,8F93,5165,201C,5168,90E8,201D,3001,5355,9875,5982,0033,3001,8303,56F4,5982,0031,002D,0033,FF0C,6216,4ECE,67D0,9875,5230,672B,9875,5982,0032,002D,3002")
+        Exit Function
+    End If
+
+    leftText = Left$(normalizedText, separatorPosition - 1)
+    rightText = Mid$(normalizedText, separatorPosition + 1)
+
+    If leftText = vbNullString Then
+        fromPage = 1
+    ElseIf Not TryParsePositiveLong(leftText, fromPage) Then
+        errorText = U("8D77,59CB,9875,5FC5,987B,662F,5927,4E8E,7B49,4E8E,0031,7684,6574,6570,3002")
+        Exit Function
+    End If
+
+    If rightText = vbNullString Then
+        openEnded = True
+        ParsePageRange = True
+        Exit Function
+    End If
+
+    If Not TryParsePositiveLong(rightText, toPage) Then
+        errorText = U("7ED3,675F,9875,5FC5,987B,662F,5927,4E8E,7B49,4E8E,0031,7684,6574,6570,3002")
+        Exit Function
+    End If
+
+    If toPage < fromPage Then
+        errorText = U("7ED3,675F,9875,4E0D,80FD,5C0F,4E8E,8D77,59CB,9875,3002")
+        Exit Function
+    End If
+
+    ParsePageRange = True
+End Function
+
+Private Sub AppendPageSegment( _
+    ByRef fromPages() As Long, _
+    ByRef toPages() As Long, _
+    ByRef segmentCount As Long, _
+    ByVal fromPage As Long, _
+    ByVal toPage As Long)
+
+    segmentCount = segmentCount + 1
+
+    If segmentCount = 1 Then
+        ReDim fromPages(1 To 1)
+        ReDim toPages(1 To 1)
+    Else
+        ReDim Preserve fromPages(1 To segmentCount)
+        ReDim Preserve toPages(1 To segmentCount)
+    End If
+
+    fromPages(segmentCount) = fromPage
+    toPages(segmentCount) = toPage
+End Sub
+
+Private Function BuildNormalizedPageSpec( _
+    ByRef fromPages() As Long, _
+    ByRef toPages() As Long, _
+    ByVal segmentCount As Long) As String
+
+    Dim segmentIndex As Long
+    Dim onePart As String
+    Dim resultText As String
+
+    For segmentIndex = 1 To segmentCount
+        If toPages(segmentIndex) = 0 Then
+            onePart = CStr(fromPages(segmentIndex)) & "-"
+        ElseIf fromPages(segmentIndex) = toPages(segmentIndex) Then
+            onePart = CStr(fromPages(segmentIndex))
+        Else
+            onePart = CStr(fromPages(segmentIndex)) & "-" & CStr(toPages(segmentIndex))
+        End If
+
+        If resultText <> vbNullString Then resultText = resultText & ","
+        resultText = resultText & onePart
+    Next segmentIndex
+
+    BuildNormalizedPageSpec = resultText
+End Function
+
+Private Function ParsePageSelection( _
+    ByVal pageSpec As String, _
+    ByVal pageCount As Long, _
+    ByRef fromPages() As Long, _
+    ByRef toPages() As Long, _
+    ByRef segmentCount As Long, _
+    ByRef allPages As Boolean, _
+    ByRef normalizedSpec As String, _
+    ByRef errorText As String) As Boolean
+
+    Dim normalizedText As String
+    Dim pageTokens As Variant
+    Dim tokenIndex As Long
+    Dim tokenText As String
+    Dim oneFrom As Long
+    Dim oneTo As Long
+    Dim oneAll As Boolean
+    Dim oneOpenEnded As Boolean
+    Dim oneError As String
+    Dim selectedPages() As Boolean
+    Dim pageIndex As Long
+    Dim runStart As Long
+    Dim runEnd As Long
+
+    Erase fromPages
+    Erase toPages
+    segmentCount = 0
+    allPages = False
+    normalizedSpec = vbNullString
+    errorText = vbNullString
+
+    normalizedText = NormalizePageSpecText(pageSpec)
+
+    If normalizedText = vbNullString Or _
+       StrComp(normalizedText, U("5168,90E8"), vbTextCompare) = 0 Or _
+       StrComp(normalizedText, "ALL", vbTextCompare) = 0 Then
+        allPages = True
+        normalizedSpec = U("5168,90E8")
+        ParsePageSelection = True
+        Exit Function
+    End If
+
+    pageTokens = Split(normalizedText, ",")
+    If pageCount > 0 Then ReDim selectedPages(1 To pageCount)
+
+    For tokenIndex = LBound(pageTokens) To UBound(pageTokens)
+        tokenText = Trim$(CStr(pageTokens(tokenIndex)))
+
+        If tokenText = vbNullString Then
+            errorText = U("9875,7801,8303,56F4,4E2D,5B58,5728,7A7A,9879,FF0C,8BF7,68C0,67E5,8FDE,7EED,9017,53F7,6216,672B,5C3E,9017,53F7,3002")
+            Exit Function
+        End If
+
+        If StrComp(tokenText, U("5168,90E8"), vbTextCompare) = 0 Or _
+           StrComp(tokenText, "ALL", vbTextCompare) = 0 Then
+            errorText = U("201C,5168,90E8,201D,4E0D,80FD,4E0E,5176,4ED6,9875,7801,6DF7,5408,4F7F,7528,3002")
+            Exit Function
+        End If
+
+        If Not ParsePageRange(tokenText, oneFrom, oneTo, oneAll, oneOpenEnded, oneError) Then
+            errorText = U("7B2C") & CStr(tokenIndex + 1) & _
+                U("9879,201C") & tokenText & U("201D,FF1A") & oneError
+            Exit Function
+        End If
+
+        If pageCount > 0 Then
+            If oneFrom > pageCount Or _
+               (Not oneOpenEnded And oneTo > pageCount) Then
+                errorText = U("7B2C") & CStr(tokenIndex + 1) & _
+                    U("9879,201C") & tokenText & _
+                    U("201D,8D85,51FA,603B,9875,6570") & _
+                    CStr(pageCount) & U("9875,3002")
+                Exit Function
+            End If
+
+            If oneOpenEnded Then oneTo = pageCount
+
+            For pageIndex = oneFrom To oneTo
+                selectedPages(pageIndex) = True
+            Next pageIndex
+        Else
+            If oneOpenEnded Then oneTo = 0
+            AppendPageSegment fromPages, toPages, segmentCount, oneFrom, oneTo
+        End If
+    Next tokenIndex
+
+    If pageCount > 0 Then
+        pageIndex = 1
+
+        Do While pageIndex <= pageCount
+            If selectedPages(pageIndex) Then
+                runStart = pageIndex
+                runEnd = pageIndex
+
+                Do While runEnd < pageCount
+                    If Not selectedPages(runEnd + 1) Then Exit Do
+                    runEnd = runEnd + 1
+                Loop
+
+                AppendPageSegment fromPages, toPages, segmentCount, runStart, runEnd
+                pageIndex = runEnd + 1
+            Else
+                pageIndex = pageIndex + 1
+            End If
+        Loop
+    End If
+
+    If segmentCount = 0 Then
+        errorText = U("9875,7801,8303,56F4,6CA1,6709,5305,542B,4EFB,4F55,6709,6548,9875,9762,3002")
+        Exit Function
+    End If
+
+    normalizedSpec = BuildNormalizedPageSpec(fromPages, toPages, segmentCount)
+    ParsePageSelection = True
+End Function
+
+Public Sub SelectManualPrintRangeForRow()
+    MsgBox U("0056,0031,0038,652F,6301,5728,201C,9875,7801,8303,56F4,201D,5217,8F93,5165,591A,6BB5,9875,7801,FF0C,4F8B,5982,0031,002D,0033,002C,0035,002C,0037,002D,0039,3002,53EF,4F7F,7528,4E2D,6587,6216,82F1,6587,9017,53F7,FF0C,91CD,590D,9875,7801,81EA,52A8,53BB,91CD,3002"), vbInformation
+End Sub
+
+Public Sub ClearManualPrintRangeForRow()
+
+    Dim panelWs As Worksheet
+    Dim callerName As String
+    Dim rowIndex As Long
+
+    If Not WorksheetExists(ThisWorkbook, MANUAL_PRINT_SHEET) Then Exit Sub
+
+    Set panelWs = ThisWorkbook.Worksheets(MANUAL_PRINT_SHEET)
+    callerName = CStr(Application.Caller)
+
+    If Left$(callerName, Len(MANUAL_PRINT_ROW_CLEAR_PREFIX)) <> MANUAL_PRINT_ROW_CLEAR_PREFIX Then Exit Sub
+
+    rowIndex = CLng(Mid$(callerName, Len(MANUAL_PRINT_ROW_CLEAR_PREFIX) + 1))
+    panelWs.Cells(rowIndex, "D").Value = U("5426")
+    WriteManualPrintPageSpec panelWs.Cells(rowIndex, "E"), U("5168,90E8")
+    panelWs.Cells(rowIndex, "F").Value = 1
+    panelWs.Cells(rowIndex, "G").Value = U("5DF2,91CD,7F6E")
+End Sub
+
+Private Function IsAllPagesPrintSpec(ByVal pageSpec As String) As Boolean
+
+    Dim normalizedText As String
+
+    normalizedText = NormalizePageSpecText(pageSpec)
+    IsAllPagesPrintSpec = _
+        (normalizedText = vbNullString Or _
+         StrComp(normalizedText, U("5168,90E8"), vbTextCompare) = 0 Or _
+         StrComp(normalizedText, "ALL", vbTextCompare) = 0)
+End Function
+
+Private Sub RefreshSelectedManualPrintPageCountsFast( _
+    ByVal wb As Workbook, _
+    ByVal panelWs As Worksheet, _
+    ByRef refreshLog As String)
+
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim sheetName As String
+    Dim pageSpec As String
+    Dim pageCount As Long
+
+    refreshLog = vbNullString
+    lastRow = panelWs.Cells(panelWs.Rows.Count, "I").End(xlUp).Row
+
+    ' Full-sheet preview does not need a page count. Only custom page ranges
+    ' are repaginated, and only for the sheets actually selected by the user.
+    For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+        If Trim$(CStr(panelWs.Cells(rowIndex, "D").Value2)) = U("662F") Then
+            sheetName = Trim$(CStr(panelWs.Cells(rowIndex, "I").Value2))
+            pageSpec = ReadManualPrintPageSpec(panelWs.Cells(rowIndex, "E"))
+
+            If Not IsAllPagesPrintSpec(pageSpec) Then
+                If WorksheetExists(wb, sheetName) Then
+                    pageCount = GetManualPrintPageCount(wb.Worksheets(sheetName))
+                    If pageCount > 0 Then
+                        panelWs.Cells(rowIndex, "C").Value2 = pageCount
+                    Else
+                        panelWs.Cells(rowIndex, "C").Value = U("672A,77E5")
+                        AppendLog refreshLog, _
+                            sheetName & U("FF1A,65E0,6CD5,83B7,53D6,6253,5370,603B,9875,6570,3002")
+                    End If
+                End If
+            End If
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub PreviewEnabledFullSheetsSeparately( _
+    ByVal wb As Workbook, _
+    ByVal panelWs As Worksheet, _
+    ByVal selectedPrinter As String)
+
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim sheetName As String
+    Dim copiesCount As Long
+    Dim sourceWs As Worksheet
+    Dim previousSheet As Object
+    Dim originalVisibility As XlSheetVisibility
+    Dim sheetMadeVisible As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    lastRow = panelWs.Cells(panelWs.Rows.Count, "I").End(xlUp).Row
+    Set previousSheet = ActiveSheet
+
+    On Error GoTo PreviewFailed
+
+    ' V63: preview each selected whole worksheet as an independent job.
+    ' PrintOut Preview:=True is modal; after the user closes one preview,
+    ' the next selected worksheet opens in its own preview window.
+    For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+        If Trim$(CStr(panelWs.Cells(rowIndex, "D").Value2)) = U("662F") Then
+            sheetName = Trim$(CStr(panelWs.Cells(rowIndex, "I").Value2))
+            copiesCount = CLng(panelWs.Cells(rowIndex, "F").Value2)
+            Set sourceWs = wb.Worksheets(sheetName)
+
+            originalVisibility = sourceWs.Visible
+            sheetMadeVisible = (sourceWs.Visible <> xlSheetVisible)
+            If sheetMadeVisible Then sourceWs.Visible = xlSheetVisible
+
+            ApplyManualPrintScale sourceWs
+            sourceWs.Activate
+            Application.ScreenUpdating = True
+            sourceWs.PrintOut Copies:=1, Preview:=True, Collate:=True
+            Application.ScreenUpdating = False
+
+            AppendPrintAudit wb, selectedPrinter, sourceWs.Name, _
+                U("5168,90E8"), copiesCount, U("9884,89C8,5B8C,6210"), vbNullString
+
+            panelWs.Activate
+            If sheetMadeVisible Then sourceWs.Visible = originalVisibility
+
+            sheetMadeVisible = False
+            Set sourceWs = Nothing
+        End If
+    Next rowIndex
+
+    If Not previousSheet Is Nothing Then previousSheet.Activate
+    Exit Sub
+
+PreviewFailed:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    On Error Resume Next
+    If Not sourceWs Is Nothing Then
+        If sheetMadeVisible Then sourceWs.Visible = originalVisibility
+    End If
+    panelWs.Activate
+    If Not previousSheet Is Nothing Then previousSheet.Activate
+    On Error GoTo 0
+
+    Err.Raise failureNumber, failureSource, failureText
+End Sub
+
+Public Sub ValidateManualPrintSettings()
+
+    Dim validationLog As String
+
+    If ValidateManualPrintSettingsInternal(ThisWorkbook, validationLog) Then
+        MsgBox U("6253,5370,8BBE,7F6E,6821,9A8C,901A,8FC7,3002"), vbInformation
+    Else
+        MsgBox U("6253,5370,8BBE,7F6E,5B58,5728,95EE,9898,FF1A") & vbCrLf & vbCrLf & validationLog, vbExclamation
+    End If
+End Sub
+
+Private Function IsValidPrintCopyCount(ByVal copiesValue As Variant) As Boolean
+
+    Dim numericValue As Double
+
+    If Not IsNumeric(copiesValue) Then Exit Function
+    numericValue = CDbl(copiesValue)
+    If numericValue <> Fix(numericValue) Then Exit Function
+    If numericValue < 1 Or numericValue > 99 Then Exit Function
+
+    IsValidPrintCopyCount = True
+End Function
+
+Private Function ValidateManualPrintSettingsInternal( _
+    ByVal wb As Workbook, _
+    ByRef validationLog As String) As Boolean
+
+    Dim panelWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim sheetName As String
+    Dim printFlag As String
+    Dim pageSpec As String
+    Dim copiesValue As Variant
+    Dim pageCountValue As Variant
+    Dim pageCount As Long
+    Dim fromPages() As Long
+    Dim toPages() As Long
+    Dim segmentCount As Long
+    Dim allPages As Boolean
+    Dim normalizedSpec As String
+    Dim parseError As String
+    Dim enabledCount As Long
+
+    validationLog = vbNullString
+
+    If Not WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        validationLog = U("5C1A,672A,521B,5EFA,6253,5370,8BBE,7F6E,754C,9762,3002")
+        Exit Function
+    End If
+
+    Set panelWs = wb.Worksheets(MANUAL_PRINT_SHEET)
+    lastRow = panelWs.Cells(panelWs.Rows.Count, "I").End(xlUp).Row
+
+    For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+        sheetName = Trim$(CStr(panelWs.Cells(rowIndex, "I").Value))
+        printFlag = Trim$(CStr(panelWs.Cells(rowIndex, "D").Value))
+
+        If sheetName <> vbNullString Then
+            If printFlag = U("662F") Then
+                enabledCount = enabledCount + 1
+                pageSpec = ReadManualPrintPageSpec(panelWs.Cells(rowIndex, "E"))
+                copiesValue = panelWs.Cells(rowIndex, "F").Value
+                pageCountValue = panelWs.Cells(rowIndex, "C").Value
+                pageCount = 0
+                If IsNumeric(pageCountValue) Then pageCount = CLng(pageCountValue)
+
+                If Not WorksheetExists(wb, sheetName) Then
+                    panelWs.Cells(rowIndex, "G").Value = U("5DE5,4F5C,8868,4E0D,5B58,5728")
+                    AppendLog validationLog, sheetName & U("FF1A,5DE5,4F5C,8868,4E0D,5B58,5728,3002")
+                ElseIf Not IsAllowedManualPrintSheetName(sheetName) Then
+                    panelWs.Cells(rowIndex, "G").Value = U("4E0D,5141,8BB8,6253,5370")
+                    AppendLog validationLog, sheetName & U("FF1A,8BE5,5DE5,4F5C,8868,4E0D,5728,5141,8BB8,6253,5370,8303,56F4,5185,3002")
+                ElseIf Not ParsePageSelection( _
+                    pageSpec, pageCount, fromPages, toPages, segmentCount, _
+                    allPages, normalizedSpec, parseError) Then
+                    panelWs.Cells(rowIndex, "G").Value = U("9875,7801,65E0,6548")
+                    AppendLog validationLog, sheetName & U("FF1A") & parseError
+                ElseIf (Not allPages) And pageCount <= 0 Then
+                    panelWs.Cells(rowIndex, "G").Value = U("603B,9875,6570,672A,77E5")
+                    AppendLog validationLog, _
+                        sheetName & U("FF1A,65E0,6CD5,83B7,53D6,603B,9875,6570,FF0C,8BF7,68C0,67E5,6253,5370,673A,548C,9875,9762,8BBE,7F6E,3002")
+                ElseIf Not IsValidPrintCopyCount(copiesValue) Then
+                    panelWs.Cells(rowIndex, "G").Value = U("4EFD,6570,65E0,6548")
+                    AppendLog validationLog, sheetName & U("FF1A,6253,5370,4EFD,6570,5FC5,987B,4E3A,0031,81F3,0039,0039,4E4B,95F4,7684,6574,6570,3002")
+                Else
+                    WriteManualPrintPageSpec panelWs.Cells(rowIndex, "E"), normalizedSpec
+                    panelWs.Cells(rowIndex, "G").Value = U("8BBE,7F6E,6709,6548")
+                End If
+            Else
+                panelWs.Cells(rowIndex, "G").Value = U("4E0D,6253,5370")
+            End If
+        End If
+    Next rowIndex
+
+    If enabledCount = 0 Then
+        AppendLog validationLog, U("6CA1,6709,9009,62E9,4EFB,4F55,9700,8981,6253,5370,7684,5DE5,4F5C,8868,3002")
+    End If
+
+    ValidateManualPrintSettingsInternal = (validationLog = vbNullString)
+End Function
+
+Public Sub SelectPrinterForManualJobs()
+
+    On Error GoTo ErrorHandler
+
+    If Application.Dialogs(xlDialogPrinterSetup).Show Then
+        MsgBox U("5DF2,9009,62E9,6253,5370,673A,FF1A") & vbCrLf & _
+               Application.ActivePrinter, vbInformation
+    End If
+    Exit Sub
+
+ErrorHandler:
+    MsgBox U("6253,5370,673A,9009,62E9,5931,8D25,FF1A") & vbCrLf & _
+           Err.Description, vbCritical
+End Sub
+
+Public Sub ChoosePrinter()
+    SelectPrinterForManualJobs
+End Sub
+
+Public Sub PreviewConfiguredPrintJobs()
+    RunConfiguredManualPrintJobs True
+End Sub
+
+Public Sub PrintConfiguredSpecialSheets()
+    RunConfiguredManualPrintJobs False
+End Sub
+
+Public Sub PrintSelectedSpecialSheets()
+    PrintConfiguredSpecialSheets
+End Sub
+
+Private Sub RunConfiguredManualPrintJobs(ByVal previewOnly As Boolean)
+
+    Dim wb As Workbook
+    Dim panelWs As Worksheet
+    Dim sourceWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim sheetName As String
+    Dim pageSpec As String
+    Dim copiesCount As Long
+    Dim validationLog As String
+    Dim summaryText As String
+    Dim jobCount As Long
+    Dim pageCount As Long
+    Dim fromPages() As Long
+    Dim toPages() As Long
+    Dim segmentCount As Long
+    Dim allPages As Boolean
+    Dim normalizedSpec As String
+    Dim parseError As String
+    Dim restoreWs As Worksheet
+    Dim restoreVisibility As XlSheetVisibility
+    Dim failureText As String
+    Dim selectedPrinter As String
+    Dim previewPrinter As String
+    Dim currentFingerprint As String
+    Dim previewFingerprint As String
+    Dim currentJobStarted As Boolean
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim recordFormPreparationLog As String
+    Dim fastPageCountLog As String
+    Dim allPreviewJobsAreFullSheets As Boolean
+
+    On Error GoTo ErrorHandler
+
+    Set wb = ThisWorkbook
+    oldScreenUpdating = Application.ScreenUpdating
+    oldEnableEvents = Application.EnableEvents
+    Application.EnableEvents = False
+    Application.StatusBar = U("6B63,5728,51C6,5907,5FEB,901F,6253,5370,9884,89C8,2026")
+
+    ' V60: printer selection is handled by the dedicated Select Printer button.
+    ' Reopening the printer dialog for every preview caused an unnecessary delay.
+    On Error Resume Next
+    selectedPrinter = Trim$(CStr(Application.ActivePrinter))
+    On Error GoTo ErrorHandler
+
+    If selectedPrinter = vbNullString Then
+        If Not Application.Dialogs(xlDialogPrinterSetup).Show Then GoTo CleanExit
+        selectedPrinter = Application.ActivePrinter
+    End If
+
+    If Not PrepareRecordFormForOutput(wb, recordFormPreparationLog) Then
+        Application.ScreenUpdating = True
+        If MsgBox( _
+            U("65B0,8BB0,5F55,5355,51C6,5907,5931,8D25,FF1A") & vbCrLf & _
+            BuildLogPreview(recordFormPreparationLog) & vbCrLf & vbCrLf & _
+            U("9053,8DEF,963B,529B,81EA,52A8,586B,5145,672A,5B8C,6210,FF0C,662F,5426,4ECD,7EE7,7EED,6253,5370,FF1F"), _
+            vbExclamation + vbYesNo + vbDefaultButton2) = vbNo Then
+            GoTo CleanExit
+        End If
+        Application.ScreenUpdating = oldScreenUpdating
+    End If
+
+    ' V60: keep the existing settings panel. The old path rebuilt the report
+    ' page index on every preview and repeatedly entered Page Break Preview.
+    If Not WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        RefreshManualPrintSettings False
+    End If
+
+    If Not WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
+        Err.Raise vbObjectError + 1730, , _
+            U("5C1A,672A,521B,5EFA,6253,5370,8BBE,7F6E,754C,9762,3002")
+    End If
+
+    Set panelWs = wb.Worksheets(MANUAL_PRINT_SHEET)
+
+    ' Only custom page ranges need a fresh page count. Full-sheet previews are
+    ' sent directly to the printer driver without a separate pagination pass.
+    RefreshSelectedManualPrintPageCountsFast wb, panelWs, fastPageCountLog
+    If fastPageCountLog <> vbNullString Then
+        Err.Raise vbObjectError + 1731, , BuildLogPreview(fastPageCountLog)
+    End If
+
+    If Not ValidateManualPrintSettingsInternal(wb, validationLog) Then
+        MsgBox U("6253,5370,8BBE,7F6E,5B58,5728,95EE,9898,FF1A") & vbCrLf & vbCrLf & validationLog, vbExclamation
+        panelWs.Activate
+        GoTo CleanExit
+    End If
+
+    lastRow = panelWs.Cells(panelWs.Rows.Count, "I").End(xlUp).Row
+    currentFingerprint = BuildManualPrintJobFingerprint(panelWs, selectedPrinter)
+    allPreviewJobsAreFullSheets = previewOnly
+
+    For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+        If Trim$(CStr(panelWs.Cells(rowIndex, "D").Value)) = U("662F") Then
+            sheetName = Trim$(CStr(panelWs.Cells(rowIndex, "I").Value))
+            pageSpec = ReadManualPrintPageSpec(panelWs.Cells(rowIndex, "E"))
+            copiesCount = CLng(panelWs.Cells(rowIndex, "F").Value)
+            jobCount = jobCount + 1
+            summaryText = summaryText & sheetName & "  " & U("9875,7801,FF1A") & pageSpec & "  x" & CStr(copiesCount) & vbCrLf
+
+            If Not IsAllPagesPrintSpec(pageSpec) Then
+                allPreviewJobsAreFullSheets = False
+            End If
+        End If
+    Next rowIndex
+
+    If Not previewOnly Then
+        previewPrinter = Trim$(CStr(panelWs.Range("J2").Value2))
+        previewFingerprint = Trim$(CStr(panelWs.Range("J3").Value2))
+
+        If StrComp(previewPrinter, selectedPrinter, vbTextCompare) <> 0 Or _
+           StrComp(previewFingerprint, currentFingerprint, vbBinaryCompare) <> 0 Then
+
+            MsgBox U("5F53,524D,6253,5370,673A,6216,6253,5370,8303,56F4,4E0E,6700,8FD1,4E00,6B21,9884,89C8,4E0D,4E00,81F4,3002") & _
+                   vbCrLf & U("8BF7,4F7F,7528,5F53,524D,6253,5370,673A,548C,5F53,524D,8BBE,7F6E,5148,6267,884C,201C,6253,5370,9884,89C8,201D,FF0C,786E,8BA4,65E0,8BEF,540E,518D,5F00,59CB,6253,5370,3002"), _
+                   vbExclamation, U("9700,8981,91CD,65B0,9884,89C8")
+            GoTo CleanExit
+        End If
+
+        If MsgBox(U("5373,5C06,6253,5370,4EE5,4E0B,5185,5BB9,FF1A") & vbCrLf & vbCrLf & _
+                  summaryText & vbCrLf & _
+                  U("5F53,524D,6253,5370,673A,FF1A") & vbCrLf & _
+                  selectedPrinter & vbCrLf & vbCrLf & _
+                  U("662F,5426,53D1,9001,5230,4EE5,4E0A,6253,5370,673A,FF1F"), _
+                  vbQuestion + vbYesNo, U("786E,8BA4,6253,5370")) = vbNo Then GoTo CleanExit
+    End If
+
+    Application.ScreenUpdating = False
+
+    ' V63: when the selected jobs are whole worksheets, keep the fast path but
+    ' open parameter, cover and new-record-form as separate preview windows.
+    If allPreviewJobsAreFullSheets Then
+        PreviewEnabledFullSheetsSeparately wb, panelWs, selectedPrinter
+
+        panelWs.Range("J2").Value = selectedPrinter
+        panelWs.Range("J3").Value = currentFingerprint
+        MsgBox U("6253,5370,9884,89C8,5DF2,5B8C,6210,FF0C,5DF2,8BB0,5F55,5F53,524D,6253,5370,673A,548C,6253,5370,8303,56F4,3002"), _
+               vbInformation
+        GoTo CleanExit
+    End If
+
+    For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+        If Trim$(CStr(panelWs.Cells(rowIndex, "D").Value)) = U("662F") Then
+            sheetName = Trim$(CStr(panelWs.Cells(rowIndex, "I").Value))
+            pageSpec = ReadManualPrintPageSpec(panelWs.Cells(rowIndex, "E"))
+            copiesCount = CLng(panelWs.Cells(rowIndex, "F").Value)
+            currentJobStarted = True
+
+            Set sourceWs = wb.Worksheets(sheetName)
+
+            ' A hidden report sheet cannot be activated or printed, so it is
+            ' shown for the duration of its own job only.
+            If sourceWs.Visible <> xlSheetVisible Then
+                Set restoreWs = sourceWs
+                restoreVisibility = sourceWs.Visible
+                sourceWs.Visible = xlSheetVisible
+            End If
+
+            pageCount = 0
+            If IsNumeric(panelWs.Cells(rowIndex, "C").Value2) Then
+                pageCount = CLng(panelWs.Cells(rowIndex, "C").Value2)
+            End If
+
+            If Not ParsePageSelection( _
+                pageSpec, pageCount, fromPages, toPages, segmentCount, _
+                allPages, normalizedSpec, parseError) Then
+                Err.Raise vbObjectError + 1717, , _
+                    sheetName & U("FF1A,9875,7801,8303,56F4,65E0,6548,3002")
+            End If
+
+            WriteManualPrintPageSpec panelWs.Cells(rowIndex, "E"), normalizedSpec
+            sourceWs.Activate
+            Application.ScreenUpdating = True
+
+            If Not previewOnly Then
+                AppendPrintAudit wb, selectedPrinter, sheetName, normalizedSpec, _
+                    copiesCount, U("5F00,59CB,53D1,9001"), vbNullString
+            End If
+
+            PrintWorksheetByPageSelection sourceWs, fromPages, toPages, _
+                segmentCount, allPages, copiesCount, previewOnly
+
+            If previewOnly Then
+                AppendPrintAudit wb, selectedPrinter, sheetName, normalizedSpec, _
+                    copiesCount, U("9884,89C8,5B8C,6210"), vbNullString
+            Else
+                AppendPrintAudit wb, selectedPrinter, sheetName, normalizedSpec, _
+                    copiesCount, U("5DF2,53D1,9001,5230,6253,5370,673A"), vbNullString
+            End If
+
+            Application.ScreenUpdating = False
+            currentJobStarted = False
+
+            If Not restoreWs Is Nothing Then
+                restoreWs.Visible = restoreVisibility
+                Set restoreWs = Nothing
+            End If
+        End If
+    Next rowIndex
+
+    Application.ScreenUpdating = True
+    panelWs.Activate
+
+    If previewOnly Then
+        panelWs.Range("J2").Value = selectedPrinter
+        panelWs.Range("J3").Value = currentFingerprint
+        MsgBox U("6253,5370,9884,89C8,5DF2,5B8C,6210,FF0C,5DF2,8BB0,5F55,5F53,524D,6253,5370,673A,548C,6253,5370,8303,56F4,3002"), _
+               vbInformation
+    Else
+        MsgBox U("6253,5370,4EFB,52A1,5DF2,53D1,9001,FF0C,5171") & CStr(jobCount) & U("4E2A,5DE5,4F5C,8868,3002"), vbInformation
+    End If
+
+CleanExit:
+    On Error Resume Next
+    If Not panelWs Is Nothing Then RestoreManualPrintPanelAfterOutput panelWs
+    Application.StatusBar = False
+    Application.EnableEvents = oldEnableEvents
+    Application.ScreenUpdating = oldScreenUpdating
+    On Error GoTo 0
+    Exit Sub
+
+ErrorHandler:
+    failureText = Err.Description
+
+    On Error Resume Next
+    If currentJobStarted And Not previewOnly Then
+        AppendPrintAudit ThisWorkbook, selectedPrinter, sheetName, pageSpec, _
+            copiesCount, U("53D1,9001,5931,8D25"), failureText
+    End If
+    If Not restoreWs Is Nothing Then restoreWs.Visible = restoreVisibility
+    Application.StatusBar = False
+    Application.EnableEvents = oldEnableEvents
+    Application.ScreenUpdating = oldScreenUpdating
+    If WorksheetExists(ThisWorkbook, MANUAL_PRINT_SHEET) Then
+        Set panelWs = ThisWorkbook.Worksheets(MANUAL_PRINT_SHEET)
+        RestoreManualPrintPanelAfterOutput panelWs
+    End If
+    On Error GoTo 0
+
+    MsgBox U("6253,5370,64CD,4F5C,5931,8D25,FF1A") & vbCrLf & failureText, vbCritical
+End Sub
+
+Private Function BuildManualPrintJobFingerprint( _
+    ByVal panelWs As Worksheet, _
+    ByVal printerName As String) As String
+
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim fingerprintText As String
+
+    fingerprintText = Trim$(printerName)
+    lastRow = panelWs.Cells(panelWs.Rows.Count, "I").End(xlUp).Row
+
+    For rowIndex = FIRST_MANUAL_PRINT_ROW To lastRow
+        If Trim$(CStr(panelWs.Cells(rowIndex, "D").Value2)) = U("662F") Then
+            fingerprintText = fingerprintText & vbLf & _
+                LCase$(Trim$(CStr(panelWs.Cells(rowIndex, "I").Value2))) & "|" & _
+                Trim$(CStr(panelWs.Cells(rowIndex, "C").Value2)) & "|" & _
+                ReadManualPrintPageSpec(panelWs.Cells(rowIndex, "E")) & "|" & _
+                Trim$(CStr(panelWs.Cells(rowIndex, "F").Value2))
+        End If
+    Next rowIndex
+
+    BuildManualPrintJobFingerprint = fingerprintText
+End Function
+
+Private Sub AppendPrintAudit( _
+    ByVal wb As Workbook, _
+    ByVal printerName As String, _
+    ByVal sheetName As String, _
+    ByVal pageSpec As String, _
+    ByVal copiesCount As Long, _
+    ByVal statusText As String, _
+    ByVal detailText As String)
+
+    Dim logWs As Worksheet
+    Dim outputRow As Long
+
+    If WorksheetExists(wb, PRINT_LOG_SHEET) Then
+        Set logWs = wb.Worksheets(PRINT_LOG_SHEET)
+    Else
+        Set logWs = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        logWs.Name = PRINT_LOG_SHEET
+        logWs.Range("A1:G1").Value = Array( _
+            U("65F6,95F4"), U("6253,5370,673A"), U("5DE5,4F5C,8868"), _
+            U("9875,7801,8303,56F4"), U("4EFD,6570"), U("72B6,6001"), U("8BE6,7EC6"))
+        logWs.Range("A1:G1").Font.Bold = True
+        logWs.Columns("A").ColumnWidth = 20
+        logWs.Columns("B").ColumnWidth = 35
+        logWs.Columns("C").ColumnWidth = 25
+        logWs.Columns("D").ColumnWidth = 18
+        logWs.Columns("E").ColumnWidth = 10
+        logWs.Columns("F").ColumnWidth = 18
+        logWs.Columns("G").ColumnWidth = 50
+    End If
+
+    outputRow = logWs.Cells(logWs.Rows.Count, "A").End(xlUp).Row + 1
+    logWs.Cells(outputRow, "A").Value = Now
+    logWs.Cells(outputRow, "A").NumberFormat = "yyyy-mm-dd hh:mm:ss"
+    logWs.Cells(outputRow, "B").Value = printerName
+    logWs.Cells(outputRow, "C").Value = sheetName
+    logWs.Cells(outputRow, "D").Value = pageSpec
+    logWs.Cells(outputRow, "E").Value = copiesCount
+    logWs.Cells(outputRow, "F").Value = statusText
+    logWs.Cells(outputRow, "G").Value = detailText
+End Sub
+
+Private Sub PrintOnePageSegment( _
+    ByVal ws As Worksheet, _
+    ByVal fromPage As Long, _
+    ByVal toPage As Long, _
+    ByVal previewOnly As Boolean)
+
+    If toPage = 0 Then
+        ws.PrintOut From:=fromPage, Copies:=1, _
+            Preview:=previewOnly, Collate:=True
+    Else
+        ws.PrintOut From:=fromPage, To:=toPage, Copies:=1, _
+            Preview:=previewOnly, Collate:=True
+    End If
+End Sub
+
+Private Sub PrintWorksheetByPageSelection( _
+    ByVal ws As Worksheet, _
+    ByRef fromPages() As Long, _
+    ByRef toPages() As Long, _
+    ByVal segmentCount As Long, _
+    ByVal allPages As Boolean, _
+    ByVal copiesCount As Long, _
+    ByVal previewOnly As Boolean)
+
+    Dim copyIndex As Long
+    Dim segmentIndex As Long
+
+    ApplyManualPrintScale ws
+
+    If allPages Then
+        If previewOnly Then
+            ws.PrintOut Copies:=1, Preview:=True, Collate:=True
+        Else
+            ws.PrintOut Copies:=copiesCount, Preview:=False, Collate:=True
+        End If
+        Exit Sub
+    End If
+
+    If previewOnly Then
+        For segmentIndex = 1 To segmentCount
+            PrintOnePageSegment ws, fromPages(segmentIndex), _
+                toPages(segmentIndex), True
+        Next segmentIndex
+    Else
+        For copyIndex = 1 To copiesCount
+            For segmentIndex = 1 To segmentCount
+                PrintOnePageSegment ws, fromPages(segmentIndex), _
+                    toPages(segmentIndex), False
+            Next segmentIndex
+        Next copyIndex
+    End If
+End Sub
+
+Private Sub PrepareManualPrintToolbarBase(ByVal ws As Worksheet)
+
+    On Error Resume Next
+
+    ws.Rows("3").RowHeight = MANUAL_PRINT_TOOLBAR_ROW_HEIGHT
+
+    With ws.Range("A3:H3")
+        .Interior.Color = RGB(242, 246, 252)
+        .Borders(xlEdgeTop).LineStyle = xlContinuous
+        .Borders(xlEdgeTop).Color = RGB(190, 202, 218)
+        .Borders(xlEdgeBottom).LineStyle = xlContinuous
+        .Borders(xlEdgeBottom).Color = RGB(190, 202, 218)
+        .VerticalAlignment = xlCenter
+    End With
+
+    On Error GoTo 0
+End Sub
+
+Private Sub AddManualPrintPanelButton( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddress As String, _
+    ByVal buttonName As String, _
+    ByVal captionText As String, _
+    ByVal macroName As String)
+
+    Dim targetRange As Range
+    Dim buttonObject As Object
+
+    Set targetRange = ws.Range(targetAddress)
+    Set buttonObject = ws.Buttons.Add( _
+        targetRange.Left + 2, targetRange.Top + 2, _
+        targetRange.Width - 4, targetRange.Height - 4)
+
+    With buttonObject
+        .Name = buttonName
+        .Caption = captionText
+        .OnAction = WorkbookMacroName(macroName)
+        .Font.Bold = True
+    End With
+
+    StyleAndPositionManualPrintPanelButton ws, buttonName
+End Sub
+
+Private Sub ApplyManualPrintPanelLayout(ByVal ws As Worksheet)
+
+    PrepareManualPrintToolbarBase ws
+
+    StyleAndPositionManualPrintPanelButton ws, MANUAL_PRINT_PANEL_PREFIX & "REFRESH"
+    StyleAndPositionManualPrintPanelButton ws, MANUAL_PRINT_PANEL_PREFIX & "PRINTER"
+    StyleAndPositionManualPrintPanelButton ws, MANUAL_PRINT_PANEL_PREFIX & "PREVIEW"
+    StyleAndPositionManualPrintPanelButton ws, MANUAL_PRINT_PANEL_PREFIX & "PRINT"
+    AlignManualPrintResetButtons ws
+End Sub
+
+Private Sub StyleAndPositionManualPrintPanelButton( _
+    ByVal ws As Worksheet, _
+    ByVal buttonName As String)
+
+    Dim toolbarRange As Range
+    Dim buttonObject As Object
+    Dim buttonShape As Object
+    Dim buttonIndex As Long
+    Dim fillColor As Long
+    Dim lineColor As Long
+    Dim availableWidth As Double
+    Dim buttonWidth As Double
+    Dim buttonLeft As Double
+    Dim buttonTop As Double
+    Dim macroName As String
+
+    On Error GoTo SafeExit
+
+    Select Case buttonName
+        Case MANUAL_PRINT_PANEL_PREFIX & "REFRESH"
+            buttonIndex = 1
+            fillColor = RGB(91, 112, 135)
+            lineColor = RGB(70, 88, 108)
+            macroName = "RefreshManualPrintSettings"
+
+        Case MANUAL_PRINT_PANEL_PREFIX & "PRINTER"
+            buttonIndex = 2
+            fillColor = RGB(65, 105, 170)
+            lineColor = RGB(48, 82, 139)
+            macroName = "SelectPrinterForManualJobs"
+
+        Case MANUAL_PRINT_PANEL_PREFIX & "PREVIEW"
+            buttonIndex = 3
+            fillColor = RGB(0, 122, 153)
+            lineColor = RGB(0, 92, 116)
+            macroName = "PreviewConfiguredPrintJobs"
+
+        Case MANUAL_PRINT_PANEL_PREFIX & "PRINT"
+            buttonIndex = 4
+            fillColor = RGB(46, 125, 85)
+            lineColor = RGB(34, 94, 64)
+            macroName = "PrintConfiguredSpecialSheets"
+
+        Case Else
+            Exit Sub
+    End Select
+
+    Set toolbarRange = ws.Range("A3:H3")
+    Set buttonObject = ws.Buttons(buttonName)
+
+    availableWidth = toolbarRange.Width - _
+        (MANUAL_PRINT_TOOLBAR_OUTER_MARGIN * 2#) - _
+        (MANUAL_PRINT_TOOLBAR_BUTTON_GAP * 3#)
+    buttonWidth = availableWidth / 4#
+    buttonLeft = toolbarRange.Left + MANUAL_PRINT_TOOLBAR_OUTER_MARGIN + _
+        ((buttonIndex - 1) * (buttonWidth + MANUAL_PRINT_TOOLBAR_BUTTON_GAP))
+    buttonTop = toolbarRange.Top + _
+        ((toolbarRange.Height - MANUAL_PRINT_TOOLBAR_BUTTON_HEIGHT) / 2#)
+
+    With buttonObject
+        ' V93: rebind workbook-qualified actions after Save As / rename.
+        .OnAction = WorkbookMacroName(macroName)
+        .Left = buttonLeft
+        .Top = buttonTop
+        .Width = buttonWidth
+        .Height = MANUAL_PRINT_TOOLBAR_BUTTON_HEIGHT
+        .Placement = xlFreeFloating
+        .Display3DShading = False
+        .Font.Name = "Microsoft YaHei"
+        .Font.Size = MANUAL_PRINT_TOOLBAR_FONT_SIZE
+        .Font.Bold = True
+        .Font.Color = RGB(255, 255, 255)
+        .Interior.Color = fillColor
+        .Border.Color = lineColor
+    End With
+
+    ' The underlying Shape receives the same fixed placement and colors.
+    ' Some Office builds ignore one of the Form-control appearance properties,
+    ' so applying both paths keeps the result consistent across Excel versions.
+    Set buttonShape = ws.Shapes(buttonName)
+    With buttonShape
+        .Left = buttonLeft
+        .Top = buttonTop
+        .Width = buttonWidth
+        .Height = MANUAL_PRINT_TOOLBAR_BUTTON_HEIGHT
+        .Placement = xlFreeFloating
+        .Fill.Visible = -1
+        .Fill.Solid
+        .Fill.ForeColor.RGB = fillColor
+        .Line.Visible = -1
+        .Line.ForeColor.RGB = lineColor
+        .Line.Weight = 1.25
+        .Shadow.Visible = 0
+    End With
+
+SafeExit:
+    On Error GoTo 0
+End Sub
+
+Private Sub RestoreManualPrintPanelAfterOutput(ByVal panelWs As Worksheet)
+
+    On Error Resume Next
+
+    panelWs.Activate
+    Application.ActiveWindow.View = xlNormalView
+    Application.ActiveWindow.Zoom = 95
+    ApplyManualPrintPanelLayout panelWs
+    DoEvents
+
+    On Error GoTo 0
+End Sub
+
+Private Sub AddManualPrintRowButton( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal columnLetter As String, _
+    ByVal buttonName As String, _
+    ByVal captionText As String, _
+    ByVal macroName As String)
+
+    Dim targetRange As Range
+    Dim buttonObject As Object
+    Dim buttonShape As Object
+    Dim buttonLeft As Double
+    Dim buttonTop As Double
+    Dim buttonWidth As Double
+    Dim buttonHeight As Double
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    ' Set the final row height before reading the target geometry.  This avoids
+    ' the common Excel behaviour where a form control stretches after the row
+    ' is resized or after returning from Print Preview.
+    ws.Rows(rowIndex).RowHeight = MANUAL_PRINT_DATA_ROW_HEIGHT
+    Set targetRange = ws.Range(columnLetter & CStr(rowIndex))
+
+    ' V92: the reset control must fill its H-column cell exactly.
+    ' No side/top margin is retained, so the button edges coincide with the
+    ' cell boundaries even after row/column resizing.
+    buttonLeft = targetRange.Left
+    buttonTop = targetRange.Top
+    buttonWidth = targetRange.Width
+    buttonHeight = targetRange.Height
+
+    Set buttonObject = ws.Buttons.Add(buttonLeft, buttonTop, buttonWidth, buttonHeight)
+    ' 在重命名前完成 Button 对象的基础设置；重命名后该对象引用在部分
+    ' Excel 版本中会失效，后续可见文字统一通过 Shape 写入。
+    With buttonObject
+        .Caption = captionText
+        .OnAction = WorkbookMacroName(macroName)
+        .Font.Size = MANUAL_PRINT_ROW_BUTTON_FONT_SIZE
+        .Font.Bold = True
+        .Font.Color = RGB(0, 0, 0)
+        .Placement = xlMoveAndSize
+        .PrintObject = False
+        On Error Resume Next
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        On Error GoTo ErrorHandler
+    End With
+
+    ' 某些 Excel 环境中，对新建表单按钮直接赋值 Button.Name
+    ' 会触发 1004。通过其底层 Shape 命名可同步更新 Button 视图。
+    Set buttonShape = ws.Shapes(CStr(buttonObject.Name))
+    buttonShape.Name = buttonName
+
+    ' Give the reset column a subtle card background and style the underlying
+    ' form-control shape as a clear secondary/destructive action.
+    targetRange.Interior.Color = RGB(252, 245, 245)
+
+    Set buttonShape = ws.Shapes(buttonName)
+    With buttonShape
+        ' Shape 是实际渲染对象；在重命名后直接写入，避免显示“按钮 N”。
+        .TextFrame.Characters.Text = captionText
+        .OnAction = WorkbookMacroName(macroName)
+        .Left = buttonLeft
+        .Top = buttonTop
+        .Width = buttonWidth
+        .Height = buttonHeight
+        .Placement = xlMoveAndSize
+        .Fill.Visible = -1
+        .Fill.Solid
+        .Fill.ForeColor.RGB = RGB(192, 80, 77)
+        .Line.Visible = -1
+        .Line.ForeColor.RGB = RGB(139, 52, 50)
+        .Line.Weight = 1.1
+        .Shadow.Visible = 0
+        On Error Resume Next
+        .TextFrame2.VerticalAnchor = 3
+        .TextFrame2.TextRange.ParagraphFormat.Alignment = 2
+        .TextFrame2.TextRange.Font.Fill.ForeColor.RGB = RGB(0, 0, 0)
+        .TextFrame.HorizontalAlignment = xlHAlignCenter
+        .TextFrame.VerticalAlignment = xlVAlignCenter
+        On Error GoTo ErrorHandler
+    End With
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    ' 创建链路任一步骤失败都删除刚创建的控件，不能遗留默认“按钮 N”。
+    ' 直接使用对象引用，避免名称冲突时误删其他 Shape 或遗漏新按钮。
+    On Error Resume Next
+    If Not buttonObject Is Nothing Then buttonObject.Delete
+    If Not buttonShape Is Nothing Then buttonShape.Delete
+    On Error GoTo 0
+
+    Err.Raise failureNumber, "AddManualPrintRowButton", failureText
+End Sub
+
+Private Sub AlignManualPrintResetButtons(ByVal ws As Worksheet)
+
+    Dim allButtons As Object
+    Dim oneButton As Object
+    Dim buttonName As String
+    Dim expectedName As String
+    Dim rowIndex As Long
+    Dim resetColumn As Long
+    Dim targetRange As Range
+    Dim buttonShape As Object
+
+    On Error GoTo ErrorHandler
+
+    Set allButtons = ws.Buttons
+    resetColumn = ws.Range("H1").Column
+
+    For Each oneButton In allButtons
+        buttonName = CStr(oneButton.Name)
+        rowIndex = 0
+        Set targetRange = Nothing
+        Set buttonShape = Nothing
+
+        If Left$(buttonName, Len(MANUAL_PRINT_ROW_CLEAR_PREFIX)) = MANUAL_PRINT_ROW_CLEAR_PREFIX Then
+            If IsNumeric(Mid$(buttonName, Len(MANUAL_PRINT_ROW_CLEAR_PREFIX) + 1)) Then
+                rowIndex = CLng(Mid$(buttonName, Len(MANUAL_PRINT_ROW_CLEAR_PREFIX) + 1))
+            End If
+        Else
+            ' 修复历史版本遗留的默认“按钮 N”：按其所在 H 列数据行识别，
+            ' 而不是依赖已经失败的内部名称。
+            Set targetRange = oneButton.TopLeftCell
+            If targetRange.Column = resetColumn And _
+               targetRange.Row >= FIRST_MANUAL_PRINT_ROW Then
+                rowIndex = targetRange.Row
+            End If
+        End If
+
+        If rowIndex >= FIRST_MANUAL_PRINT_ROW Then
+            expectedName = MANUAL_PRINT_ROW_CLEAR_PREFIX & Format$(rowIndex, "000")
+            Set targetRange = ws.Cells(rowIndex, "H")
+            Set buttonShape = ws.Shapes(buttonName)
+
+            If StrComp(CStr(buttonShape.Name), expectedName, vbBinaryCompare) <> 0 Then
+                buttonShape.Name = expectedName
+                Set buttonShape = ws.Shapes(expectedName)
+            End If
+
+            With buttonShape
+                .TextFrame.Characters.Text = U("91CD,7F6E")
+                .OnAction = WorkbookMacroName("ClearManualPrintRangeForRow")
+                .Left = targetRange.Left
+                .Top = targetRange.Top
+                .Width = targetRange.Width
+                .Height = targetRange.Height
+                .Placement = xlMoveAndSize
+            End With
+        End If
+    Next oneButton
+    Exit Sub
+
+ErrorHandler:
+    Err.Raise Err.Number, "AlignManualPrintResetButtons", Err.Description
+End Sub
+
+Private Sub DeleteManualPrintButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim allButtons As Object
+
+    ' “打印设置”页面会被完整重建；删除全部表单按钮，
+    ' 同时清理命名失败后留下的 Button N 孤儿控件。
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        allButtons(i).Delete
+    Next i
+End Sub
+
+Private Function GetPrintButtonTargetRange(ByVal ws As Worksheet) As Range
+
+    Dim lastColumn As Long
+    Dim targetColumn As Long
+    Dim printAreaText As String
+    Dim printAreaRange As Range
+
+    On Error Resume Next
+    printAreaText = ws.PageSetup.PrintArea
+    If printAreaText <> vbNullString Then
+        Set printAreaRange = ws.Range(printAreaText)
+        If Not printAreaRange Is Nothing Then
+            lastColumn = printAreaRange.Columns(printAreaRange.Columns.Count).Column
+        End If
+    End If
+    On Error GoTo 0
+
+    If lastColumn = 0 Then
+        lastColumn = ws.UsedRange.Columns(ws.UsedRange.Columns.Count).Column
+    End If
+
+    targetColumn = lastColumn + 2
+    If targetColumn < 27 Then targetColumn = 27
+    If targetColumn > ws.Columns.Count - 2 Then targetColumn = ws.Columns.Count - 2
+
+    Set GetPrintButtonTargetRange = ws.Range( _
+        ws.Cells(1, targetColumn), ws.Cells(2, targetColumn + 2))
+End Function
+
+Private Sub EnsureManualPrintSettingsButton(ByVal ws As Worksheet)
+
+    Dim targetRange As Range
+    Dim buttonObject As Object
+
+    On Error Resume Next
+    ws.Buttons(MANUAL_PRINT_BUTTON_NAME).Delete
+    On Error GoTo 0
+
+    If StrComp(ws.Name, MANUAL_PRINT_SHEET, vbTextCompare) <> 0 Then Exit Sub
+
+    Set targetRange = ws.Range("J1:L2")
+    Set buttonObject = ws.Buttons.Add( _
+        targetRange.Left + 2, targetRange.Top + 2, _
+        targetRange.Width - 4, targetRange.Height - 4)
+
+    With buttonObject
+        .Name = MANUAL_PRINT_BUTTON_NAME
+        .Caption = U("6253,5370,8BBE,7F6E")
+        .OnAction = WorkbookMacroName("OpenManualPrintSettings")
+        .Font.Bold = True
+        .PrintObject = False
+        .Placement = xlFreeFloating
+    End With
+End Sub
+
+Private Sub EnsurePrintButtonsOnEligibleSheets(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+
+    ' V89: the PrintSettings sheet already has its own Refresh / Printer /
+    ' Preview / Print toolbar. Remove the old self-entry button everywhere so
+    ' the workflow sheet contains only useful actions.
+    For Each ws In wb.Worksheets
+        On Error Resume Next
+        ws.Buttons(MANUAL_PRINT_BUTTON_NAME).Delete
+        On Error GoTo 0
+    Next ws
+End Sub
+
+Private Sub RemoveReportActionButtonsFromAutomationSheet(ByVal ws As Worksheet)
+
+    ' V89: report proofreading and PDF generation belong to their own workflow
+    ' sheets. Remove legacy entry buttons from AutomationSettings so this sheet
+    ' remains a configuration-only page.
+    On Error Resume Next
+    ws.Buttons(PROOF_BUTTON_NAME).Delete
+    ws.Buttons(REPORT_GENERATE_BUTTON_NAME).Delete
+    ws.Buttons(SINGLE_REPORT_BUTTON_NAME).Delete
+    On Error GoTo 0
+End Sub
+
+Private Sub RemovePdfOutputFolderUi(ByVal ws As Worksheet)
+
+    ' V34: PDF output folder is selected when Report Generation is clicked.
+    ' Remove the legacy dedicated folder button and stored-path row.
+    On Error Resume Next
+    ws.Buttons(PDF_OUTPUT_BUTTON_NAME).Delete
+    ws.Range("B8:G8").UnMerge
+    ws.Range("A8:G8").Clear
+    On Error GoTo 0
+End Sub
+
+Private Function FolderExistsSafe(ByVal folderPath As String) As Boolean
+
+    ' PERF: the FileSystemObject is created once per session instead of once
+    ' per call. Behaviour on failure is unchanged: the function stays False.
+    Static fileSystem As Object
+
+    If Trim$(folderPath) = vbNullString Then Exit Function
+
+    On Error Resume Next
+    If fileSystem Is Nothing Then Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    FolderExistsSafe = fileSystem.FolderExists(folderPath)
+    On Error GoTo 0
+End Function
+
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Sub WriteCheckSheet( _
+    ByVal wb As Workbook, _
+    ByVal manufacturerFile As String, _
+    ByVal resultFiles As Collection, _
+    ByVal importLog As String, _
+    ByVal issueLog As String)
+
+    Dim ws As Worksheet
+    Dim item As Variant
+    Dim rowIndex As Long
+    Dim lines As Variant
+    Dim i As Long
+
+    If WorksheetExists(wb, CHECK_SHEET) Then
+        Set ws = wb.Worksheets(CHECK_SHEET)
+        ws.Cells.Clear
+    Else
+        Set ws = wb.Worksheets.Add( _
+            After:=wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = CHECK_SHEET
+    End If
+
+    ws.Range("A1:D1").Merge
+    ws.Range("A1").Value = U("6392,653E,62A5,544A,81EA,52A8,751F,6210,68C0,67E5,8BB0,5F55")
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 15
+    ws.Range("A1").HorizontalAlignment = xlCenter
+
+    ws.Range("A3").Value = U("751F,6210,65F6,95F4")
+    ws.Range("B3").Value = Now
+    ws.Range("B3").NumberFormat = "yyyy-mm-dd hh:mm:ss"
+
+    ws.Range("A4").Value = U("5382,5BB6,53C2,6570,8868")
+    ws.Range("B4").Value = manufacturerFile
+
+    ws.Range("A6").Value = U("8BD5,9A8C,7ED3,679C,6587,4EF6")
+    rowIndex = 6
+
+    For Each item In resultFiles
+        ws.Cells(rowIndex, "B").Value = CStr(item)
+        rowIndex = rowIndex + 1
+    Next item
+
+    rowIndex = rowIndex + 1
+    ws.Cells(rowIndex, "A").Value = U("94FE,63A5,66F4,6362,8BB0,5F55")
+    ws.Cells(rowIndex, "A").Font.Bold = True
+    rowIndex = rowIndex + 1
+
+    If Trim$(importLog) <> vbNullString Then
+        lines = Split(importLog, vbCrLf)
+        For i = LBound(lines) To UBound(lines)
+            If Trim$(CStr(lines(i))) <> vbNullString Then
+                ws.Cells(rowIndex, "B").Value = CStr(lines(i))
+                rowIndex = rowIndex + 1
+            End If
+        Next i
+    End If
+
+    rowIndex = rowIndex + 1
+    ws.Cells(rowIndex, "A").Value = U("5F02,5E38,53CA,5F85,786E,8BA4,9879,76EE")
+    ws.Cells(rowIndex, "A").Font.Bold = True
+    rowIndex = rowIndex + 1
+
+    If Trim$(issueLog) = vbNullString Then
+        ws.Cells(rowIndex, "B").Value = U("672A,53D1,73B0,5F02,5E38,3002")
+    Else
+        lines = Split(issueLog, vbCrLf)
+
+        For i = LBound(lines) To UBound(lines)
+            If Trim$(CStr(lines(i))) <> vbNullString Then
+                ws.Cells(rowIndex, "B").Value = CStr(lines(i))
+                rowIndex = rowIndex + 1
+            End If
+        Next i
+    End If
+
+    ws.Columns("A").ColumnWidth = 20
+    ws.Columns("B").ColumnWidth = 95
+    ws.Columns("B").WrapText = True
+    ws.UsedRange.Rows.AutoFit
+End Sub
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Function SourceContainsSheet( _
+    ByVal filePath As String, _
+    ByVal requiredSheetName As String) As Boolean
+
+    Dim sourceWb As Workbook
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo Failed
+
+    Set sourceWb = modOfficeSafety.OpenWorkbookSafely( _
+        filePath, 0, True, True, False, False)
+
+    SourceContainsSheet = WorkbookHasTrimmedSheet( _
+        sourceWb, requiredSheetName)
+
+    sourceWb.Close SaveChanges:=False
+    Exit Function
+
+Failed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    On Error Resume Next
+    If Not sourceWb Is Nothing Then sourceWb.Close SaveChanges:=False
+    On Error GoTo 0
+
+    Err.Raise failureNumber, "SourceContainsSheet", failureText
+End Function
+
+Private Function WorkbookHasTrimmedSheet( _
+    ByVal wb As Workbook, _
+    ByVal expectedName As String) As Boolean
+
+    Dim ws As Worksheet
+
+    For Each ws In wb.Worksheets
+        If StrComp(Trim$(ws.Name), Trim$(expectedName), vbTextCompare) = 0 Then
+            WorkbookHasTrimmedSheet = True
+            Exit Function
+        End If
+    Next ws
+End Function
+
+'====================================================================
+' locale-safe
+'====================================================================
+
+Private Function WorksheetExists( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String) As Boolean
+
+    Dim ws As Worksheet
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    WorksheetExists = Not ws Is Nothing
+    On Error GoTo 0
+End Function
+
+Private Sub AppendLog(ByRef targetLog As String, ByVal message As String)
+
+    If Trim$(message) = vbNullString Then Exit Sub
+
+    If targetLog <> vbNullString Then
+        targetLog = targetLog & vbCrLf
+    End If
+
+    targetLog = targetLog & message
+End Sub
+
+Private Function BuildDefaultReportName(ByVal wb As Workbook) As String
+
+    Dim taskNumber As String
+    Dim modelName As String
+
+    taskNumber = SafeCellText(wb, U("53C2,6570"), "H6")
+    modelName = SafeCellText(wb, U("53C2,6570"), "H16")
+
+    taskNumber = Replace(taskNumber, vbTab, vbNullString)
+    modelName = Replace(modelName, vbTab, vbNullString)
+
+    If taskNumber <> vbNullString And modelName <> vbNullString Then
+        BuildDefaultReportName = CleanFileName( _
+            taskNumber & "_" & modelName & U("005F,6392,653E,62A5,544A"))
+    ElseIf modelName <> vbNullString Then
+        BuildDefaultReportName = CleanFileName(modelName & U("005F,6392,653E,62A5,544A"))
+    Else
+        BuildDefaultReportName = U("8F66,8F86,6392,653E,62A5,544A,005F") & Format$(Date, "yyyymmdd")
+    End If
+End Function
+
+Private Function SafeCellText( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String) As String
+
+    If Not WorksheetExists(wb, sheetName) Then Exit Function
+    If IsError(wb.Worksheets(sheetName).Range(cellAddress).Value) Then Exit Function
+
+    SafeCellText = Trim$(CStr( _
+        wb.Worksheets(sheetName).Range(cellAddress).Value2))
+End Function
+
+Private Function NormalizeLinkText(ByVal sourceText As String) As String
+
+    sourceText = Replace(sourceText, "%20", " ")
+    sourceText = Replace(sourceText, "%23", "#")
+    sourceText = Replace(sourceText, "%3A", ":")
+    sourceText = Replace(sourceText, "%3a", ":")
+    sourceText = Replace(sourceText, "/", "\")
+
+    NormalizeLinkText = LCase$(sourceText)
+End Function
+
+Private Function CleanFileName(ByVal fileName As String) As String
+
+    Dim illegalCharacters As Variant
+    Dim characterItem As Variant
+
+    illegalCharacters = Array("\", "/", ":", "*", "?", """", "<", ">", "|")
+
+    For Each characterItem In illegalCharacters
+        fileName = Replace(fileName, CStr(characterItem), "_")
+    Next characterItem
+
+    fileName = Trim$(fileName)
+
+    Do While Len(fileName) > 0 And _
+        (Right$(fileName, 1) = "." Or Right$(fileName, 1) = " ")
+        fileName = Left$(fileName, Len(fileName) - 1)
+    Loop
+
+    CleanFileName = fileName
+End Function
+
+Private Function CombinePath( _
+    ByVal folderPath As String, _
+    ByVal fileName As String) As String
+
+    CombinePath = RemoveTrailingSlash(folderPath) & "\" & fileName
+End Function
+
+Private Function BuildUniqueTemporaryPath( _
+    ByVal folderPath As String, _
+    ByVal filePrefix As String, _
+    ByVal fileExtension As String) As String
+
+    Dim timeStamp As String
+    Dim candidatePath As String
+    Dim sequenceNumber As Long
+
+    timeStamp = Format$(Now, "yyyymmdd_hhnnss")
+    candidatePath = CombinePath(folderPath, filePrefix & timeStamp & fileExtension)
+    sequenceNumber = 1
+
+    Do While Dir(candidatePath) <> vbNullString
+        sequenceNumber = sequenceNumber + 1
+        candidatePath = CombinePath(folderPath, filePrefix & timeStamp & _
+                                     "_" & CStr(sequenceNumber) & fileExtension)
+    Loop
+
+    BuildUniqueTemporaryPath = candidatePath
+End Function
+
+Private Function RemoveTrailingSlash(ByVal folderPath As String) As String
+
+    Do While Len(folderPath) > 0 And _
+        (Right$(folderPath, 1) = "\" Or Right$(folderPath, 1) = "/")
+
+        folderPath = Left$(folderPath, Len(folderPath) - 1)
+    Loop
+
+    RemoveTrailingSlash = folderPath
+End Function
+
+Private Function GetFolderPath(ByVal fullPath As String) As String
+
+    GetFolderPath = Left$(fullPath, InStrRev(fullPath, "\") - 1)
+End Function
+
+Private Function GetFileName(ByVal fullPath As String) As String
+
+    GetFileName = Mid$(fullPath, InStrRev(fullPath, "\") + 1)
+End Function
+
+Private Sub DeleteFileIfExists(ByVal filePath As String)
+
+    On Error Resume Next
+
+    If filePath <> vbNullString Then
+        If Dir(filePath) <> vbNullString Then Kill filePath
+    End If
+
+    On Error GoTo 0
+End Sub
+
+Private Sub VerifyNonEmptyFile( _
+    ByVal filePath As String, _
+    ByVal itemLabel As String)
+
+    If Dir(filePath) = vbNullString Then
+        Err.Raise vbObjectError + 1218, , _
+            itemLabel & U("672A,6210,529F,751F,6210,6587,4EF6,FF1A") & filePath
+    End If
+
+    If FileLen(filePath) <= 0 Then
+        Err.Raise vbObjectError + 1219, , _
+            itemLabel & U("751F,6210,4E86,7A7A,6587,4EF6,FF1A") & filePath
+    End If
+End Sub
+
+Private Function ConfirmOverwrite(ParamArray filePaths() As Variant) As Boolean
+
+    Dim i As Long
+    Dim existingFiles As String
+
+    For i = LBound(filePaths) To UBound(filePaths)
+        If Dir(CStr(filePaths(i))) <> vbNullString Then
+            existingFiles = existingFiles & CStr(filePaths(i)) & vbCrLf
+        End If
+    Next i
+
+    If existingFiles <> vbNullString Then
+        MsgBox U("4EE5,4E0B,6587,4EF6,5DF2,7ECF,5B58,5728,FF0C,4E3A,4FDD,62A4,65E7,7248,4E0D,4F1A,8986,76D6,FF1A") & _
+               vbCrLf & vbCrLf & existingFiles & vbCrLf & _
+               U("8BF7,4F7F,7528,65B0,7684,62A5,544A,540D,79F0,6216,9009,62E9,5176,4ED6,8F93,51FA,76EE,5F55,3002"), _
+               vbExclamation
+        ConfirmOverwrite = False
+        Exit Function
+    End If
+
+    ConfirmOverwrite = True
+End Function
+
+Private Sub RestoreApplicationState( _
+    ByVal oldCalculation As XlCalculation, _
+    ByVal oldScreenUpdating As Boolean, _
+    ByVal oldEnableEvents As Boolean, _
+    ByVal oldDisplayAlerts As Boolean)
+
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.EnableEvents = oldEnableEvents
+    Application.DisplayAlerts = oldDisplayAlerts
+    Application.StatusBar = False
+End Sub
+
+'====================================================================
+' locale-safe
+'
+' locale-safe
+' locale-safe
+' locale-safe
+' locale-safe
+'====================================================================
+
+Public Sub InitializeAndScanExternalLinks()
+
+    Dim settingsCreated As Boolean
+
+    EnsureChineseHelperSheetNames
+
+    On Error GoTo ErrorHandler
+
+    Application.ScreenUpdating = False
+    Application.StatusBar = U("6B63,5728,521D,59CB,5316,8BBE,7F6E,5E76,626B,63CF,5916,90E8,94FE,63A5,2026")
+
+    If Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+        settingsCreated = True
+        mSuppressInitializationMessage = True
+        BuildAutomationSettingsSheet
+        mSuppressInitializationMessage = False
+    Else
+        RemoveReportActionButtonsFromAutomationSheet ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        RemovePdfOutputFolderUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        RefreshPhotoInsertionSettings
+        RefreshManualPrintSettings False
+        EnsurePrintButtonsOnEligibleSheets ThisWorkbook
+    End If
+
+    RefreshAllExternalLinks
+
+    If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        ThisWorkbook.Worksheets(LinkMapSheetName()).Activate
+    End If
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+
+    If settingsCreated Then
+        MsgBox U("81EA,52A8,5316,8BBE,7F6E,5DF2,521B,5EFA,FF0C,4E14,5DF2,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,3002") & vbCrLf & _
+               U("8BF7,76F4,63A5,5728,94FE,63A5,9009,62E9,754C,9762,4E2D,4E3A,9700,8981,7684,94FE,63A5,9009,62E9,65B0,6E90,6587,4EF6,3002"), vbInformation
+    Else
+        MsgBox U("5DF2,91CD,65B0,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,3002") & vbCrLf & _
+               U("539F,6709,81EA,52A8,5316,8BBE,7F6E,672A,88AB,8986,76D6,3002"), vbInformation
+    End If
+
+    Exit Sub
+
+ErrorHandler:
+    mSuppressInitializationMessage = False
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    MsgBox U("521D,59CB,5316,548C,626B,63CF,94FE,63A5,5931,8D25,FF1A") & vbCrLf & Err.Description, vbCritical
+End Sub
+
+Public Sub ScanAllExternalLinks()
+    InitializeAndScanExternalLinks
+End Sub
+
+Public Sub OpenLinkSourceSelector()
+    InitializeAndScanExternalLinks
+End Sub
+
+Public Sub SelectNewSourceForSelectedLinks()
+    ChooseNewSourceForSelectedLinks
+End Sub
+
+Public Sub SelectAllPendingLinkSources()
+    ChooseSourcesForAllReplacementRows
+End Sub
+
+Public Sub SaveSelectedExternalLinks()
+    SaveExternalLinkMappings
+End Sub
+
+Public Sub GenerateReportWithCustomLinks()
+    GenerateFinalReportsFromCurrentWorkbook
+End Sub
+
+Public Sub GenerateEmissionReport()
+    GenerateFinalReportsFromCurrentWorkbook
+End Sub
+
+Public Sub GenerateEmissionReportFullWorkflow()
+    GenerateEmissionReportCustomLinks
+End Sub
+
+Public Sub CheckPdfValidatorEnvironment()
+
+    ' Kept only for compatibility with older buttons/macros. V79 no longer
+    ' requires Python or an external PDF validator.
+    MsgBox U("0056,0037,0039,5DF2,53D6,6D88,5916,90E8,0050,0044,0046,6821,9A8C,5668,4F9D,8D56,3002,0050,0044,0046,751F,6210,540E,4EC5,8FDB,884C,57FA,7840,6587,4EF6,5B8C,6574,6027,68C0,67E5,FF0C,9875,6570,3001,7A7A,767D,9875,548C,62A5,544A,5185,5BB9,7531,4EBA,5458,624B,5DE5,6821,6838,3002"), _
+           vbInformation, U("0050,0044,0046,6821,6838,65B9,5F0F")
+End Sub
+
+Public Sub CheckResidualOldLinksNow()
+
+    Dim validationLog As String
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        MsgBox U("7F3A,5C11,201C,94FE,63A5,66FF,6362,8BBE,7F6E,201D,5DE5,4F5C,8868,FF0C,8BF7,5148,6267,884C,521D,59CB,5316,5E76,626B,63CF,5916,90E8,94FE,63A5,3002"), _
+               vbExclamation, U("65E7,94FE,63A5,6B8B,7559,68C0,67E5")
+        Exit Sub
+    End If
+
+    If ValidateNoResidualReplacedLinks(ThisWorkbook, validationLog) Then
+        MsgBox validationLog, vbInformation, U("65E7,94FE,63A5,6B8B,7559,68C0,67E5")
+    Else
+        MsgBox validationLog, vbCritical, U("65E7,94FE,63A5,6B8B,7559,68C0,67E5")
+    End If
+End Sub
+
+Private Function LinkMapSheetName() As String
+    LinkMapSheetName = U("94FE,63A5,66FF,6362,8BBE,7F6E")
+End Function
+
+Private Function FirstLinkMapRow() As Long
+    FirstLinkMapRow = 5
+End Function
+
+'--------------------------------------------------------------------
+' locale-safe
+' locale-safe
+'--------------------------------------------------------------------
+Public Sub RefreshAllExternalLinks()
+
+    Dim wb As Workbook
+    Dim ws As Worksheet
+    Dim savedMappings As Object
+    Dim links As Variant
+    Dim i As Long
+    Dim outputRow As Long
+    Dim linkSource As String
+    Dim mapKey As String
+    Dim savedItem As Variant
+    Dim referenceCount As Long
+    Dim referenceLocations As String
+    Dim listSeparator As String
+    Dim usageCounts As Object
+    Dim usageLocations As Object
+    Dim knownExcelSources As Object
+    Dim discoveredExcelSources As Object
+    Dim discoveredUsageCounts As Object
+    Dim discoveredUsageLocations As Object
+    Dim sourceKey As Variant
+    Dim oldCalculation As XlCalculation
+    Dim failureText As String
+
+    EnsureChineseHelperSheetNames
+
+    On Error GoTo ErrorHandler
+
+    Set wb = ThisWorkbook
+    Set savedMappings = CreateObject("Scripting.Dictionary")
+
+    If WorksheetExists(wb, LinkMapSheetName()) Then
+        Set ws = wb.Worksheets(LinkMapSheetName())
+        SaveExistingLinkMappings ws, savedMappings
+        DeleteLinkSelectorButtons ws
+        ws.Cells.Clear
+    Else
+        Set ws = wb.Worksheets.Add( _
+            After:=wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = LinkMapSheetName()
+    End If
+
+    Application.ScreenUpdating = False
+
+    ' PERF: the panel sheet is a plain helper table. Suspending calculation
+    ' while it is rebuilt avoids a dependency pass per written cell; the
+    ' previous mode is restored on both the normal and the error path.
+    oldCalculation = Application.Calculation
+    Application.Calculation = xlCalculationManual
+    Application.StatusBar = U("6B63,5728,8BFB,53D6,5168,90E8,0045,0078,0063,0065,006C,5916,90E8,94FE,63A5,5E76,7EDF,8BA1,5F15,7528,4F4D,7F6E,2026,2026")
+
+    With ws
+        .Range("A1:M1").Merge
+        .Range("A1").Value = U("5916,90E8,94FE,63A5,81EA,5B9A,4E49,66FF,6362,8BBE,7F6E")
+        .Range("A1").Font.Bold = True
+        .Range("A1").Font.Size = 16
+        .Range("A1").HorizontalAlignment = xlCenter
+
+        .Range("A2:M2").Merge
+        .Range("A2").Value = U("9ED8,8BA4,4FDD,7559,6240,6709,65E7,94FE,63A5,3002,53EA,9700,70B9,51FB,9700,8981,66FF,6362,7684,94FE,63A5,53F3,4FA7,201C,9009,62E9,201D,6309,94AE,FF1B,9009,62E9,6587,4EF6,540E,4F1A,81EA,52A8,6539,4E3A,201C,66FF,6362,201D,3002,672A,9009,62E9,7684,94FE,63A5,4E0D,4F1A,6821,9A8C,FF0C,4E5F,4E0D,4F1A,66F4,6362,3002")
+        .Range("A2").WrapText = False
+
+        .Range("A4:M4").Value = Array( _
+            U("5E8F,53F7"), U("94FE,63A5,7C7B,578B"), U("5F53,524D,6E90,5B8C,6574,8DEF,5F84"), U("5F53,524D,6E90,6587,4EF6,540D"), _
+            U("5904,7406,65B9,5F0F"), U("65B0,6E90,5B8C,6574,8DEF,5F84"), U("65B0,6E90,6587,4EF6,540D"), U("5F15,7528,6B21,6570"), _
+            U("4E3B,8981,5F15,7528,4F4D,7F6E,FF08,6700,591A,0032,0030,5904,FF09"), U("6821,9A8C,72B6,6001"), U("5907,6CE8"), U("9009,62E9,65B0,6E90"), _
+            U("6E05,9664"))
+    End With
+
+    outputRow = FirstLinkMapRow()
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=xlLinkTypeExcelLinks)
+    On Error GoTo ErrorHandler
+
+    Set usageCounts = CreateObject("Scripting.Dictionary")
+    Set usageLocations = CreateObject("Scripting.Dictionary")
+    Set knownExcelSources = CreateObject("Scripting.Dictionary")
+    Set discoveredExcelSources = CreateObject("Scripting.Dictionary")
+    Set discoveredUsageCounts = CreateObject("Scripting.Dictionary")
+    Set discoveredUsageLocations = CreateObject("Scripting.Dictionary")
+
+    If IsEmpty(links) Then
+        ScanExcelLinkUsage wb, Array(vbNullString), _
+            usageCounts, usageLocations, discoveredExcelSources, _
+            discoveredUsageCounts, discoveredUsageLocations
+    Else
+        ScanExcelLinkUsage wb, links, usageCounts, usageLocations, _
+            discoveredExcelSources, discoveredUsageCounts, _
+            discoveredUsageLocations
+
+        For i = LBound(links) To UBound(links)
+            linkSource = CStr(links(i))
+            knownExcelSources(NormalizeLinkText(linkSource)) = linkSource
+            referenceCount = CLng(usageCounts(i))
+            referenceLocations = CStr(usageLocations(i))
+
+            mapKey = LinkMappingKey(U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), linkSource)
+            If savedMappings.Exists(mapKey) Then
+                savedItem = savedMappings(mapKey)
+            Else
+                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString)
+            End If
+
+            WriteLinkMapRow ws, outputRow, outputRow - FirstLinkMapRow() + 1, _
+                U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), linkSource, CStr(savedItem(0)), _
+                CStr(savedItem(1)), referenceCount, referenceLocations, _
+                CStr(savedItem(2))
+
+            outputRow = outputRow + 1
+        Next i
+    End If
+
+    For Each sourceKey In discoveredExcelSources.Keys
+        linkSource = CStr(discoveredExcelSources(CStr(sourceKey)))
+
+        If Not ExternalWorkbookSourceAlreadyKnown( _
+            linkSource, knownExcelSources) Then
+
+            referenceCount = CLng(discoveredUsageCounts(CStr(sourceKey)))
+            referenceLocations = CStr(discoveredUsageLocations(CStr(sourceKey)))
+            mapKey = LinkMappingKey( _
+                U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), linkSource)
+            If savedMappings.Exists(mapKey) Then
+                savedItem = savedMappings(mapKey)
+            Else
+                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString)
+            End If
+
+            WriteLinkMapRow ws, outputRow, _
+                outputRow - FirstLinkMapRow() + 1, _
+                U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), _
+                linkSource, CStr(savedItem(0)), CStr(savedItem(1)), _
+                referenceCount, referenceLocations, CStr(savedItem(2))
+            knownExcelSources(NormalizeLinkText(linkSource)) = linkSource
+            outputRow = outputRow + 1
+        End If
+    Next sourceKey
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=xlLinkTypeOLELinks)
+    On Error GoTo ErrorHandler
+
+    If Not IsEmpty(links) Then
+        For i = LBound(links) To UBound(links)
+            linkSource = CStr(links(i))
+            referenceCount = 0
+            referenceLocations = U("004F,004C,0045,5BF9,8C61,6216,94FE,63A5,5BF9,8C61")
+
+            mapKey = LinkMappingKey(U("004F,004C,0045,94FE,63A5"), linkSource)
+            If savedMappings.Exists(mapKey) Then
+                savedItem = savedMappings(mapKey)
+            Else
+                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString)
+            End If
+
+            WriteLinkMapRow ws, outputRow, outputRow - FirstLinkMapRow() + 1, _
+                U("004F,004C,0045,94FE,63A5"), linkSource, CStr(savedItem(0)), _
+                CStr(savedItem(1)), referenceCount, referenceLocations, _
+                CStr(savedItem(2))
+
+            outputRow = outputRow + 1
+        Next i
+    End If
+
+    If outputRow = FirstLinkMapRow() Then
+        ws.Cells(outputRow, "C").Value = U("5F53,524D,5DE5,4F5C,7C3F,672A,53D1,73B0,0045,0078,0063,0065,006C,6216,004F,004C,0045,5916,90E8,94FE,63A5,3002")
+    Else
+        listSeparator = Application.International(xlListSeparator)
+        With ws.Range("E" & FirstLinkMapRow() & ":E" & outputRow - 1)
+            .Validation.Delete
+            .Validation.Add _
+                Type:=xlValidateList, _
+                AlertStyle:=xlValidAlertStop, _
+                Operator:=xlBetween, _
+                Formula1:=U("66FF,6362") & listSeparator & U("4FDD,7559")
+        End With
+    End If
+
+    FormatLinkMapSheet ws, outputRow - 1
+    CreateLinkPanelActionButtons ws
+    CreateLinkRowSelectionButtons ws, outputRow - 1
+    ws.Activate
+    ws.Range("A1").Select
+
+    Application.StatusBar = False
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = True
+
+    If Not mSuppressWorkflowPreparationMessages Then
+        MsgBox U("5916,90E8,94FE,63A5,626B,63CF,5B8C,6210,3002") & vbCrLf & _
+               U("672C,6B21,8BFB,53D6,5230,0020") & CStr(outputRow - FirstLinkMapRow()) & U("0020,6761,94FE,63A5,3002") & vbCrLf & _
+               U("8BF7,70B9,51FB,6BCF,6761,94FE,63A5,53F3,4FA7,7684,201C,9009,62E9,6587,4EF6,201D,6309,94AE,6307,5B9A,65B0,6E90,3002"), _
+               vbInformation, U("94FE,63A5,626B,63CF")
+    End If
+    Exit Sub
+
+ErrorHandler:
+    ' The message is captured before any further On Error statement, because
+    ' On Error resets the Err object.
+    failureText = Err.Description
+
+    Application.StatusBar = False
+    On Error Resume Next
+    If oldCalculation <> 0 Then Application.Calculation = oldCalculation
+    On Error GoTo 0
+    Application.ScreenUpdating = True
+    MsgBox U("626B,63CF,5916,90E8,94FE,63A5,5931,8D25,FF1A") & failureText, vbCritical, U("94FE,63A5,626B,63CF")
+End Sub
+
+Private Sub SaveExistingLinkMappings( _
+    ByVal ws As Worksheet, _
+    ByVal savedMappings As Object)
+
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim linkType As String
+    Dim oldSource As String
+    Dim actionText As String
+    Dim newSource As String
+    Dim noteText As String
+    Dim mapKey As String
+
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        linkType = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+        oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+
+        If linkType <> vbNullString And oldSource <> vbNullString Then
+            actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+            newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            noteText = Trim$(CStr(ws.Cells(rowIndex, "K").Value))
+
+            ' V9 migration: an old pending Replace row with no selected file
+            ' becomes Keep, so only explicitly selected links are replaced.
+            If actionText = U("66FF,6362") And newSource = vbNullString Then
+                actionText = U("4FDD,7559")
+            End If
+
+            mapKey = LinkMappingKey(linkType, oldSource)
+            savedMappings(mapKey) = Array(actionText, newSource, noteText)
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub WriteLinkMapRow( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal sequenceNumber As Long, _
+    ByVal linkType As String, _
+    ByVal oldSource As String, _
+    ByVal actionText As String, _
+    ByVal newSource As String, _
+    ByVal referenceCount As Long, _
+    ByVal referenceLocations As String, _
+    ByVal noteText As String)
+
+    ' PERF: columns A to I are written in one assignment instead of nine.
+    ' Column J is still derived from the value read back out of column E, so
+    ' the stored validation text is identical to before.
+    ws.Range(ws.Cells(rowIndex, "A"), ws.Cells(rowIndex, "I")).Value = _
+        Array(sequenceNumber, linkType, oldSource, LinkSourceFileName(oldSource), _
+              IIf(actionText = vbNullString, U("66FF,6362"), actionText), _
+              newSource, LinkSourceFileName(newSource), referenceCount, referenceLocations)
+
+    ws.Cells(rowIndex, "J").Value = ValidateMappingRowText( _
+        CStr(ws.Cells(rowIndex, "E").Value), newSource)
+    ws.Cells(rowIndex, "K").Value = noteText
+
+    If Trim$(newSource) <> vbNullString Then
+        SetLinkMapHyperlinkCell ws, rowIndex, newSource
+    Else
+        ClearLinkMapHyperlinkCell ws, rowIndex
+    End If
+End Sub
+
+Private Sub FormatLinkMapSheet(ByVal ws As Worksheet, ByVal lastRow As Long)
+
+    Dim borderLastRow As Long
+
+    ' Keep the full link data in hidden columns, but show only the fields
+    ' needed for normal operation: sequence, old file, action, new file,
+    ' validation status and the file-picker button.
+    With ws.Range("A4:M4")
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+        .WrapText = False
+    End With
+
+    If lastRow >= FirstLinkMapRow() Then
+        With ws.Range("A" & FirstLinkMapRow() & ":M" & lastRow)
+            .Borders.LineStyle = xlContinuous
+            .VerticalAlignment = xlCenter
+            .WrapText = False
+            .RowHeight = 24
+        End With
+    End If
+
+    ' V92: keep a continuous cell grid across the whole operational block,
+    ' including title/description/toolbar rows and the no-link placeholder row.
+    borderLastRow = lastRow
+    If borderLastRow < FirstLinkMapRow() Then borderLastRow = FirstLinkMapRow()
+    With ws.Range("A1:M" & CStr(borderLastRow))
+        .Borders.LineStyle = xlContinuous
+        .Borders.Weight = xlThin
+    End With
+
+    ' Visible compact columns.
+    ws.Columns("A").ColumnWidth = 6
+    ws.Columns("D").ColumnWidth = 38
+    ws.Columns("E").ColumnWidth = 11
+    ws.Columns("G").ColumnWidth = 38
+    ws.Columns("J").ColumnWidth = 18
+    ws.Columns("L").ColumnWidth = 14
+    ws.Columns("M").ColumnWidth = 14
+
+    ' Internal detail columns remain available to the macros but are hidden.
+    ws.Columns("B:C").Hidden = True
+    ws.Columns("F").Hidden = True
+    ws.Columns("H:I").Hidden = True
+    ws.Columns("K").Hidden = True
+
+    ws.Rows(1).RowHeight = 24
+    ws.Rows(2).RowHeight = 20
+    ws.Rows(3).RowHeight = 26
+    ws.Rows(4).RowHeight = 24
+
+    ws.Range("A4:M4").AutoFilter
+    ws.Activate
+    ' V92: match Photo/Print sheets. Blank cells keep normal Excel gridlines,
+    ' while the operational table above also has explicit borders.
+    ActiveWindow.DisplayGridlines = True
+    ActiveWindow.Zoom = 90
+    ActiveWindow.FreezePanes = False
+    ws.Range("A5").Select
+    ActiveWindow.FreezePanes = True
+End Sub
+
+Private Sub DeleteLinkSelectorButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    ' PERF: ws.Buttons rebuilds a collection on every reference, so it is
+    ' resolved once and each item is fetched once. Same items, same order.
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        If Left$(objectName, Len(LINK_ROW_BUTTON_PREFIX)) = LINK_ROW_BUTTON_PREFIX Or _
+           Left$(objectName, Len(LINK_ROW_CLEAR_PREFIX)) = LINK_ROW_CLEAR_PREFIX Or _
+           Left$(objectName, Len(LINK_PANEL_BUTTON_PREFIX)) = LINK_PANEL_BUTTON_PREFIX Then
+            oneButton.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub CreateLinkPanelActionButtons(ByVal ws As Worksheet)
+
+    DeletePanelActionButtons ws
+
+    ' The normal workflow actions are shown in one compact panel row.
+    AddPanelButton ws, "A3:D3", LINK_PANEL_BUTTON_PREFIX & "Scan", _
+        U("521D,59CB,5316,5E76,626B,63CF"), "InitializeAndScanExternalLinks"
+
+    AddPanelButton ws, "E3:G3", LINK_PANEL_BUTTON_PREFIX & "ChooseAll", _
+        U("9010,6761,9009,62E9"), "SelectAllPendingLinkSources"
+
+    AddPanelButton ws, "H3:J3", LINK_PANEL_BUTTON_PREFIX & "Validate", _
+        U("6821,9A8C"), "ValidateLinkSourceMappingsUI"
+
+    AddPanelButton ws, "K3:L3", LINK_PANEL_BUTTON_PREFIX & "Apply", _
+        U("66FF,6362,94FE,63A5"), "ApplyCustomLinksToCurrentWorkbook"
+
+    AddPanelButton ws, "M3:M3", LINK_PANEL_BUTTON_PREFIX & "Save", _
+        U("4FDD,5B58,94FE,63A5"), "SaveExternalLinkMappings"
+End Sub
+
+Private Sub DeletePanelActionButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    ' PERF: ws.Buttons rebuilds a collection on every reference, so it is
+    ' resolved once and each item is fetched once. Same items, same order.
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        If Left$(objectName, Len(LINK_PANEL_BUTTON_PREFIX)) = LINK_PANEL_BUTTON_PREFIX Then
+            oneButton.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub AddPanelButton( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddress As String, _
+    ByVal buttonName As String, _
+    ByVal buttonCaption As String, _
+    ByVal macroName As String)
+
+    Dim targetRange As Range
+    Dim buttonObject As Object
+
+    Set targetRange = ws.Range(targetAddress)
+    Set buttonObject = ws.Buttons.Add( _
+        targetRange.Left + 2, _
+        targetRange.Top + 2, _
+        targetRange.Width - 4, _
+        targetRange.Height - 4)
+
+    With buttonObject
+        .Name = buttonName
+        .Caption = buttonCaption
+        .OnAction = WorkbookMacroName(macroName)
+        .Placement = xlMoveAndSize
+        .Font.Size = 9
+    End With
+End Sub
+
+Private Sub CreateLinkRowSelectionButtons( _
+    ByVal ws As Worksheet, _
+    ByVal lastRow As Long)
+
+    Dim rowIndex As Long
+    Dim targetRange As Range
+    Dim buttonObject As Object
+    Dim buttonName As String
+
+    DeleteRowSelectionButtons ws
+
+    If lastRow < FirstLinkMapRow() Then Exit Sub
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        If Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
+            Set targetRange = ws.Cells(rowIndex, "L")
+            buttonName = LINK_ROW_BUTTON_PREFIX & CStr(rowIndex)
+
+            Set buttonObject = ws.Buttons.Add( _
+                targetRange.Left + 2, _
+                targetRange.Top + 1, _
+                targetRange.Width - 4, _
+                targetRange.Height - 2)
+
+            With buttonObject
+                .Name = buttonName
+                .Caption = U("9009,62E9")
+                .OnAction = WorkbookMacroName("SelectSourceForLinkRow")
+                .Placement = xlMoveAndSize
+                .Font.Size = 9
+            End With
+
+            Set targetRange = ws.Cells(rowIndex, "M")
+            buttonName = LINK_ROW_CLEAR_PREFIX & CStr(rowIndex)
+
+            Set buttonObject = ws.Buttons.Add( _
+                targetRange.Left + 2, _
+                targetRange.Top + 1, _
+                targetRange.Width - 4, _
+                targetRange.Height - 2)
+
+            With buttonObject
+                .Name = buttonName
+                .Caption = U("6E05,9664")
+                .OnAction = WorkbookMacroName("ClearSourceForLinkRow")
+                .Placement = xlMoveAndSize
+                .Font.Size = 9
+            End With
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub DeleteRowSelectionButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    ' PERF: ws.Buttons rebuilds a collection on every reference, so it is
+    ' resolved once and each item is fetched once. Same items, same order.
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        If Left$(objectName, Len(LINK_ROW_BUTTON_PREFIX)) = LINK_ROW_BUTTON_PREFIX Or _
+           Left$(objectName, Len(LINK_ROW_CLEAR_PREFIX)) = LINK_ROW_CLEAR_PREFIX Then
+            oneButton.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Function WorkbookMacroName(ByVal macroName As String) As String
+    WorkbookMacroName = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!" & macroName
+End Function
+
+Public Sub SelectSourceForLinkRow()
+
+    Dim ws As Worksheet
+    Dim callerName As String
+    Dim rowIndex As Long
+    Dim oldFileName As String
+    Dim newSource As String
+
+    On Error GoTo ErrorHandler
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        RefreshAllExternalLinks
+        Exit Sub
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    callerName = CStr(Application.Caller)
+
+    If Left$(callerName, Len(LINK_ROW_BUTTON_PREFIX)) <> LINK_ROW_BUTTON_PREFIX Then
+        MsgBox U("8BF7,901A,8FC7,94FE,63A5,9009,62E9,754C,9762,4E2D,7684,201C,9009,62E9,6587,4EF6,201D,6309,94AE,8FD0,884C,672C,5B8F,3002"), vbInformation
+        Exit Sub
+    End If
+
+    rowIndex = CLng(Mid$(callerName, Len(LINK_ROW_BUTTON_PREFIX) + 1))
+    SynchronizeCompletedLinkMappingRow ThisWorkbook, ws, rowIndex
+    oldFileName = Trim$(CStr(ws.Cells(rowIndex, "D").Value))
+
+    newSource = PickOneExcelFile( _
+        U("8BF7,9009,62E9,201C") & oldFileName & U("201D,5BF9,5E94,7684,65B0,6E90,6587,4EF6"))
+
+    If newSource = vbNullString Then Exit Sub
+
+    SetLinkMappingRowSource ws, rowIndex, newSource
+    ws.Activate
+    ws.Cells(rowIndex, "F").Select
+    Exit Sub
+
+ErrorHandler:
+    MsgBox U("9009,62E9,65B0,6E90,6587,4EF6,5931,8D25,FF1A") & Err.Description, vbCritical
+End Sub
+
+Public Sub ClearSourceForLinkRow()
+
+    Dim ws As Worksheet
+    Dim callerName As String
+    Dim rowIndex As Long
+
+    On Error GoTo ErrorHandler
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        RefreshAllExternalLinks
+        Exit Sub
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    callerName = CStr(Application.Caller)
+
+    If Left$(callerName, Len(LINK_ROW_CLEAR_PREFIX)) <> LINK_ROW_CLEAR_PREFIX Then
+        MsgBox U("8BF7,901A,8FC7,94FE,63A5,754C,9762,4E2D,7684,201C,6E05,9664,201D,6309,94AE,8FD0,884C,672C,5B8F,3002"), vbInformation
+        Exit Sub
+    End If
+
+    rowIndex = CLng(Mid$(callerName, Len(LINK_ROW_CLEAR_PREFIX) + 1))
+
+    ' Same effect as clearing a selected row: keep the old link and drop the
+    ' chosen new source.
+    ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+    ws.Cells(rowIndex, "F").ClearContents
+    ClearLinkMapHyperlinkCell ws, rowIndex
+    ws.Cells(rowIndex, "J").Value = U("4FDD,7559,65E7,6E90")
+
+    ws.Activate
+    ws.Cells(rowIndex, "E").Select
+    Exit Sub
+
+ErrorHandler:
+    MsgBox U("6E05,9664,65B0,6E90,5931,8D25,FF1A") & Err.Description, vbCritical
+End Sub
+
+Private Sub SetLinkMappingRowSource( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal newSource As String)
+
+    ws.Cells(rowIndex, "E").Value = U("66FF,6362")
+    ws.Cells(rowIndex, "F").Value = newSource
+    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+    ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(U("66FF,6362"), newSource)
+End Sub
+
+Private Sub SetLinkMapHyperlinkCell( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal sourcePath As String)
+
+    Dim targetCell As Range
+    Dim displayName As String
+
+    Set targetCell = ws.Cells(rowIndex, "G")
+    sourcePath = Trim$(sourcePath)
+
+    On Error Resume Next
+    targetCell.Hyperlinks.Delete
+    On Error GoTo 0
+
+    If sourcePath = vbNullString Then
+        targetCell.ClearContents
+        Exit Sub
+    End If
+
+    displayName = LinkSourceFileName(sourcePath)
+    If displayName = vbNullString Then displayName = sourcePath
+    targetCell.Value = displayName
+
+    ' A long or unusual path can exceed Excel's hyperlink limits. The full
+    ' path remains safely stored in hidden column F even if hyperlink creation
+    ' is unavailable, so saving the mapping is never blocked by display logic.
+    On Error Resume Next
+    ws.Hyperlinks.Add _
+        Anchor:=targetCell, _
+        Address:=sourcePath, _
+        TextToDisplay:=displayName
+    On Error GoTo 0
+End Sub
+
+Private Sub ClearLinkMapHyperlinkCell( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long)
+
+    Dim targetCell As Range
+
+    Set targetCell = ws.Cells(rowIndex, "G")
+
+    On Error Resume Next
+    targetCell.Hyperlinks.Delete
+    On Error GoTo 0
+    targetCell.ClearContents
+End Sub
+
+Private Function ExactCurrentLinkSource( _
+    ByVal wb As Workbook, _
+    ByVal expectedSource As String, _
+    ByVal linkType As XlLinkType) As String
+
+    Dim links As Variant
+    Dim i As Long
+    Dim expectedNormalized As String
+    Dim candidateNormalized As String
+
+    expectedSource = Trim$(expectedSource)
+    If expectedSource = vbNullString Then Exit Function
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=linkType)
+    On Error GoTo 0
+
+    If IsEmpty(links) Then Exit Function
+
+    expectedNormalized = NormalizeLinkText(expectedSource)
+
+    For i = LBound(links) To UBound(links)
+        candidateNormalized = NormalizeLinkText(CStr(links(i)))
+        If StrComp(candidateNormalized, expectedNormalized, vbTextCompare) = 0 Then
+            ExactCurrentLinkSource = CStr(links(i))
+            Exit Function
+        End If
+    Next i
+End Function
+
+Private Function LinkTypeFromMappingText(ByVal linkTypeText As String) As XlLinkType
+    If Trim$(linkTypeText) = U("004F,004C,0045,94FE,63A5") Then
+        LinkTypeFromMappingText = xlLinkTypeOLELinks
+    Else
+        LinkTypeFromMappingText = xlLinkTypeExcelLinks
+    End If
+End Function
+
+Private Sub RebaseLinkMappingRowToCurrentSource( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal currentSource As String)
+
+    currentSource = Trim$(currentSource)
+    If currentSource = vbNullString Then Exit Sub
+
+    ws.Cells(rowIndex, "C").Value = currentSource
+    ws.Cells(rowIndex, "D").Value = LinkSourceFileName(currentSource)
+    ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+    ws.Cells(rowIndex, "F").ClearContents
+    ClearLinkMapHyperlinkCell ws, rowIndex
+    ws.Cells(rowIndex, "J").Value = U("5F53,524D,6E90,5DF2,540C,6B65,FF0C,53EF,7EE7,7EED,9009,62E9,65B0,6E90")
+End Sub
+
+Private Function SynchronizeCompletedLinkMappingRow( _
+    ByVal wb As Workbook, _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long) As Boolean
+
+    Dim actionText As String
+    Dim linkTypeText As String
+    Dim oldSource As String
+    Dim configuredNewSource As String
+    Dim currentOldSource As String
+    Dim currentNewSource As String
+    Dim linkType As XlLinkType
+
+    If rowIndex < FirstLinkMapRow() Then Exit Function
+
+    actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+    If actionText <> U("66FF,6362") Then Exit Function
+
+    oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+    configuredNewSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+    If oldSource = vbNullString Or configuredNewSource = vbNullString Then Exit Function
+
+    linkTypeText = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+    linkType = LinkTypeFromMappingText(linkTypeText)
+
+    currentOldSource = ResolveCurrentLinkSource(wb, oldSource, linkType)
+    If currentOldSource <> vbNullString Then Exit Function
+
+    currentNewSource = ExactCurrentLinkSource(wb, configuredNewSource, linkType)
+    If currentNewSource = vbNullString Then Exit Function
+
+    RebaseLinkMappingRowToCurrentSource ws, rowIndex, currentNewSource
+    SynchronizeCompletedLinkMappingRow = True
+End Function
+
+Private Sub SynchronizeCompletedLinkMappingsWithWorkbook(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+
+    If Not WorksheetExists(wb, LinkMapSheetName()) Then Exit Sub
+
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        If Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
+            SynchronizeCompletedLinkMappingRow wb, ws, rowIndex
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub SynchronizeSelectedCompletedLinkMappings( _
+    ByVal wb As Workbook, _
+    ByVal ws As Worksheet, _
+    ByVal selectedRange As Range)
+
+    Dim area As Range
+    Dim rowRange As Range
+    Dim rowIndex As Long
+    Dim processedRows As Object
+
+    Set processedRows = CreateObject("Scripting.Dictionary")
+
+    For Each area In selectedRange.Areas
+        For Each rowRange In area.Rows
+            rowIndex = rowRange.Row
+            If rowIndex >= FirstLinkMapRow() Then
+                If Not processedRows.Exists(CStr(rowIndex)) Then
+                    SynchronizeCompletedLinkMappingRow wb, ws, rowIndex
+                    processedRows(CStr(rowIndex)) = True
+                End If
+            End If
+        Next rowRange
+    Next area
+End Sub
+
+Private Sub RebaseValidatedLinkMappings(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim actionText As String
+    Dim linkTypeText As String
+    Dim newSource As String
+    Dim currentNewSource As String
+    Dim linkType As XlLinkType
+
+    If Not WorksheetExists(wb, LinkMapSheetName()) Then Exit Sub
+
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+        If actionText = U("66FF,6362") Then
+            newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            linkTypeText = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+            linkType = LinkTypeFromMappingText(linkTypeText)
+            currentNewSource = ExactCurrentLinkSource(wb, newSource, linkType)
+
+            If currentNewSource <> vbNullString Then
+                RebaseLinkMappingRowToCurrentSource ws, rowIndex, currentNewSource
+            End If
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub PrepareExternalLinkMappingsForAutomaticSave(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim actionText As String
+    Dim oldSource As String
+    Dim newSource As String
+
+    If Not WorksheetExists(wb, LinkMapSheetName()) Then Exit Sub
+
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+
+        If oldSource <> vbNullString Then
+            actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+            newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+
+            If actionText = U("66FF,6362") Then
+                If newSource <> vbNullString Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
+                ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
+            ElseIf actionText = U("4FDD,7559") Then
+                ws.Cells(rowIndex, "F").ClearContents
+                ClearLinkMapHyperlinkCell ws, rowIndex
+                ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, vbNullString)
+            Else
+                ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
+            End If
+        End If
+    Next rowIndex
+End Sub
+
+Private Function ExecuteFastWorkbookSave( _
+    ByVal wb As Workbook, _
+    ByVal saveMode As Long, _
+    ByVal targetPath As String, _
+    ByVal targetFormat As Long, _
+    ByRef failureText As String) As Boolean
+
+    Dim oldDisplayAlerts As Boolean
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim enableEventsSupported As Boolean
+    Dim oldCalculateBeforeSave As Boolean
+    Dim calculateBeforeSaveSupported As Boolean
+    Dim oldAskToUpdateLinks As Boolean
+    Dim askToUpdateLinksSupported As Boolean
+    Dim oldStatusBar As Variant
+    Dim stateCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureDescription As String
+
+    failureText = vbNullString
+    On Error GoTo SaveFailed
+
+    If wb Is Nothing Then
+        Err.Raise vbObjectError + 1730, , U("5DE5,4F5C,7C3F,5BF9,8C61,4E0D,53EF,7528,3002")
+    End If
+
+    If saveMode = FAST_SAVE_NORMAL Then
+        If wb.ReadOnly Then
+            Err.Raise vbObjectError + 1731, , U("5DE5,4F5C,7C3F,4E3A,53EA,8BFB,72B6,6001,FF0C,65E0,6CD5,539F,4F4D,7F6E,4FDD,5B58,3002")
+        End If
+    ElseIf Trim$(targetPath) = vbNullString Then
+        Err.Raise vbObjectError + 1732, , U("76EE,6807,4FDD,5B58,8DEF,5F84,4E3A,7A7A,3002")
+    End If
+
+    oldDisplayAlerts = Application.DisplayAlerts
+    oldScreenUpdating = Application.ScreenUpdating
+    oldStatusBar = Application.StatusBar
+    enableEventsSupported = TryGetApplicationBooleanProperty( _
+        "EnableEvents", oldEnableEvents)
+    calculateBeforeSaveSupported = TryGetApplicationBooleanProperty( _
+        "CalculateBeforeSave", oldCalculateBeforeSave)
+    askToUpdateLinksSupported = TryGetApplicationBooleanProperty( _
+        "AskToUpdateLinks", oldAskToUpdateLinks)
+    stateCaptured = True
+
+    Application.DisplayAlerts = False
+    Application.ScreenUpdating = False
+    If enableEventsSupported Then
+        TrySetApplicationBooleanProperty "EnableEvents", False
+    End If
+    If calculateBeforeSaveSupported Then
+        TrySetApplicationBooleanProperty "CalculateBeforeSave", False
+    End If
+    If askToUpdateLinksSupported Then
+        TrySetApplicationBooleanProperty "AskToUpdateLinks", False
+    End If
+
+    Select Case saveMode
+        Case FAST_SAVE_NORMAL
+            Application.StatusBar = U("6B63,5728,4FDD,5B58,5DE5,4F5C,7C3F,FF08,8DF3,8FC7,4FDD,5B58,524D,91CD,590D,8BA1,7B97,FF09,2026,2026")
+            DoEvents
+            wb.Save
+
+            If Not wb.Saved Then
+                Err.Raise vbObjectError + 1733, , _
+                    U("5DE5,4F5C,7C3F,4FDD,5B58,540E,4ECD,5904,4E8E,672A,4FDD,5B58,72B6,6001,3002")
+            End If
+
+        Case FAST_SAVE_AS
+            Application.StatusBar = U("6B63,5728,53E6,5B58,5DE5,4F5C,7C3F,2026,2026")
+            DoEvents
+            wb.SaveAs _
+                Filename:=targetPath, _
+                FileFormat:=targetFormat, _
+                CreateBackup:=False
+
+            If Dir$(targetPath) = vbNullString Then
+                Err.Raise vbObjectError + 1734, , _
+                    U("76EE,6807,6587,4EF6,672A,751F,6210,FF1A") & targetPath
+            End If
+
+        Case FAST_SAVE_COPY
+            Application.StatusBar = U("6B63,5728,521B,5EFA,5DE5,4F5C,7C3F,526F,672C,2026,2026")
+            DoEvents
+            wb.SaveCopyAs targetPath
+
+            If Dir$(targetPath) = vbNullString Then
+                Err.Raise vbObjectError + 1735, , _
+                    U("76EE,6807,6587,4EF6,672A,751F,6210,FF1A") & targetPath
+            End If
+
+        Case Else
+            Err.Raise vbObjectError + 1736, , U("672A,77E5,7684,5DE5,4F5C,7C3F,4FDD,5B58,6A21,5F0F,3002")
+    End Select
+
+    ExecuteFastWorkbookSave = True
+
+CleanExit:
+    On Error Resume Next
+    If stateCaptured Then
+        Application.StatusBar = oldStatusBar
+        If askToUpdateLinksSupported Then
+            TrySetApplicationBooleanProperty _
+                "AskToUpdateLinks", oldAskToUpdateLinks
+        End If
+        If calculateBeforeSaveSupported Then
+            TrySetApplicationBooleanProperty _
+                "CalculateBeforeSave", oldCalculateBeforeSave
+        End If
+        If enableEventsSupported Then
+            TrySetApplicationBooleanProperty "EnableEvents", oldEnableEvents
+        End If
+        Application.DisplayAlerts = oldDisplayAlerts
+        Application.ScreenUpdating = oldScreenUpdating
+    End If
+    On Error GoTo 0
+    Exit Function
+
+SaveFailed:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureDescription = Err.Description
+    failureText = CStr(failureNumber) & " - " & failureDescription
+    ExecuteFastWorkbookSave = False
+    Resume CleanExit
+End Function
+
+Private Sub SaveWorkbookOrRaise(ByVal wb As Workbook)
+
+    Dim failureText As String
+
+    If Not SaveWorkbookAutomatically(wb, failureText) Then
+        Err.Raise vbObjectError + 1737, , failureText
+    End If
+End Sub
+
+Private Sub SaveWorkbookAsOrRaise( _
+    ByVal wb As Workbook, _
+    ByVal targetPath As String, _
+    ByVal targetFormat As Long)
+
+    Dim failureText As String
+
+    If Not ExecuteFastWorkbookSave( _
+        wb, FAST_SAVE_AS, targetPath, targetFormat, failureText) Then
+
+        Err.Raise vbObjectError + 1738, , failureText
+    End If
+End Sub
+
+Private Sub SaveWorkbookCopyOrRaise( _
+    ByVal wb As Workbook, _
+    ByVal targetPath As String)
+
+    Dim failureText As String
+
+    If Not ExecuteFastWorkbookSave( _
+        wb, FAST_SAVE_COPY, targetPath, 0, failureText) Then
+
+        Err.Raise vbObjectError + 1739, , failureText
+    End If
+End Sub
+
+Public Sub SafeSaveCurrentTemplate()
+
+    Dim failureText As String
+
+    If SaveWorkbookAutomatically(ThisWorkbook, failureText) Then
+        MsgBox U("4FDD,5B58,5B8C,6210,3002"), vbInformation, _
+               U("5B89,5168,4FDD,5B58,6A21,677F")
+    Else
+        MsgBox U("4FDD,5B58,5931,8D25,FF1A") & vbCrLf & failureText, _
+               vbCritical, U("5B89,5168,4FDD,5B58,6A21,677F")
+    End If
+End Sub
+
+Private Function SaveWorkbookAutomatically( _
+    ByVal wb As Workbook, _
+    ByRef failureText As String) As Boolean
+
+    Dim savedSuccessfully As Boolean
+
+    failureText = vbNullString
+    On Error GoTo SaveFailed
+
+    If wb.Path = vbNullString Then
+        savedSuccessfully = PromptSaveCurrentWorkbookOnce(wb)
+        If Not savedSuccessfully Then
+            failureText = U("7528,6237,53D6,6D88,4FDD,5B58,FF0C,64CD,4F5C,5DF2,505C,6B62,3002")
+            Exit Function
+        End If
+    Else
+        savedSuccessfully = ExecuteFastWorkbookSave( _
+            wb, FAST_SAVE_NORMAL, vbNullString, 0, failureText)
+    End If
+
+    SaveWorkbookAutomatically = savedSuccessfully
+    Exit Function
+
+SaveFailed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+End Function
+
+Public Sub SaveExternalLinkMappings()
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim actionText As String
+    Dim oldSource As String
+    Dim newSource As String
+    Dim savedCount As Long
+    Dim missingCount As Long
+    Dim details As String
+    Dim messageText As String
+    Dim saveFailureText As String
+    Dim oldScreenUpdating As Boolean
+    Dim stateCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        RefreshAllExternalLinks
+        If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then Exit Sub
+    End If
+
+    SynchronizeCompletedLinkMappingsWithWorkbook ThisWorkbook
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    oldScreenUpdating = Application.ScreenUpdating
+    stateCaptured = True
+    Application.ScreenUpdating = False
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+
+        If oldSource <> vbNullString Then
+            actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+            newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+
+            If actionText = U("66FF,6362") Then
+                If newSource <> vbNullString Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                    ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
+                    savedCount = savedCount + 1
+                Else
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                    ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
+                    missingCount = missingCount + 1
+                    AppendLog details, U("7B2C") & CStr(rowIndex) & _
+                        U("884C,FF1A,5DF2,9009,62E9,201C,66FF,6362,201D,FF0C,4F46,672A,6307,5B9A,65B0,6E90,6587,4EF6,3002")
+                End If
+            ElseIf actionText = U("4FDD,7559") Then
+                ws.Cells(rowIndex, "F").ClearContents
+                ClearLinkMapHyperlinkCell ws, rowIndex
+                ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, vbNullString)
+            Else
+                ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
+            End If
+        End If
+    Next rowIndex
+
+    Application.ScreenUpdating = oldScreenUpdating
+    stateCaptured = False
+
+    If savedCount = 0 Then
+        messageText = U("6CA1,6709,53EF,4FDD,5B58,7684,5916,90E8,94FE,63A5,8BBE,7F6E,3002,8BF7,5148,9009,62E9,66FF,6362,6587,4EF6,3002")
+        If missingCount > 0 And Trim$(details) <> vbNullString Then
+            messageText = messageText & vbCrLf & vbCrLf & details
+        End If
+        MsgBox messageText, IIf(missingCount > 0, vbExclamation, vbInformation), _
+               U("4FDD,5B58,94FE,63A5")
+        Exit Sub
+    End If
+
+    On Error Resume Next
+    If ThisWorkbook.Path = vbNullString Then
+        If Not PromptSaveCurrentWorkbookOnce(ThisWorkbook) Then
+            saveFailureText = U("672A,9009,62E9,4FDD,5B58,4F4D,7F6E,3002")
+        End If
+    Else
+        If Not SaveWorkbookAutomatically(ThisWorkbook, saveFailureText) Then
+            If saveFailureText = vbNullString Then _
+                saveFailureText = U("4FDD,5B58,5931,8D25,3002")
+        End If
+    End If
+    Err.Clear
+    On Error GoTo ErrorHandler
+
+    messageText = U("5DF2,4FDD,5B58,5916,90E8,94FE,63A5,8BBE,7F6E,6570,FF1A") & CStr(savedCount)
+
+    If missingCount > 0 Then
+        messageText = messageText & vbCrLf & _
+            U("66FF,6362,4F46,672A,9009,62E9,65B0,6E90,7684,884C,6570,FF1A") & CStr(missingCount)
+    End If
+
+    If Trim$(details) <> vbNullString Then
+        messageText = messageText & vbCrLf & vbCrLf & details
+    End If
+
+    If saveFailureText = vbNullString Then
+        messageText = messageText & vbCrLf & vbCrLf & _
+            U("5916,90E8,94FE,63A5,8BBE,7F6E,5DF2,5199,5165,5E76,4FDD,5B58,5230,5F53,524D,5DE5,4F5C,7C3F,3002")
+    Else
+        messageText = messageText & vbCrLf & vbCrLf & _
+            U("5916,90E8,94FE,63A5,8BBE,7F6E,5DF2,5199,5165,FF0C,4F46,5F53,524D,5DE5,4F5C,7C3F,4FDD,5B58,5931,8D25,FF1A") & saveFailureText
+    End If
+
+    MsgBox messageText, IIf(missingCount > 0 Or saveFailureText <> vbNullString, vbExclamation, vbInformation), _
+           U("4FDD,5B58,94FE,63A5")
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    On Error Resume Next
+    If stateCaptured Then Application.ScreenUpdating = oldScreenUpdating
+    On Error GoTo 0
+
+    MsgBox U("4FDD,5B58,5916,90E8,94FE,63A5,8BBE,7F6E,5931,8D25,FF1A") & vbCrLf & _
+           CStr(failureNumber) & " - " & failureText, vbCritical, _
+           U("4FDD,5B58,94FE,63A5")
+End Sub
+
+Public Sub MarkSelectedLinksAsKeep()
+
+    Dim ws As Worksheet
+    Dim rowsToProcess As Object
+    Dim rowIndex As Variant
+
+    If Not GetSelectedLinkRows(ws, rowsToProcess) Then Exit Sub
+
+    For Each rowIndex In rowsToProcess.Keys
+        ws.Cells(CLng(rowIndex), "E").Value = U("4FDD,7559")
+        ws.Cells(CLng(rowIndex), "F").ClearContents
+        ClearLinkMapHyperlinkCell ws, CLng(rowIndex)
+        ws.Cells(CLng(rowIndex), "J").Value = U("4FDD,7559")
+    Next rowIndex
+
+    MsgBox U("5DF2,5C06,9009,4E2D,94FE,63A5,8BBE,7F6E,4E3A,4FDD,7559,3002"), vbInformation
+End Sub
+
+Public Sub ClearSelectedLinkSources()
+
+    Dim ws As Worksheet
+    Dim rowsToProcess As Object
+    Dim rowIndex As Variant
+
+    If Not GetSelectedLinkRows(ws, rowsToProcess) Then Exit Sub
+
+    For Each rowIndex In rowsToProcess.Keys
+        ws.Cells(CLng(rowIndex), "E").Value = U("4FDD,7559")
+        ws.Cells(CLng(rowIndex), "F").ClearContents
+        ClearLinkMapHyperlinkCell ws, CLng(rowIndex)
+        ws.Cells(CLng(rowIndex), "J").Value = U("4FDD,7559,65E7,6E90")
+    Next rowIndex
+
+    MsgBox U("5DF2,6E05,9664,6240,9009,94FE,63A5,7684,65B0,6E90,FF0C,5E76,6539,4E3A,4FDD,7559,65E7,6E90,3002"), vbInformation
+End Sub
+
+Private Function GetSelectedLinkRows( _
+    ByRef ws As Worksheet, _
+    ByRef rowsToProcess As Object) As Boolean
+
+    Dim selectedRange As Range
+    Dim area As Range
+    Dim rowRange As Range
+    Dim rowIndex As Long
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
+        Exit Function
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    If Not (ActiveSheet Is ws) Then ws.Activate
+
+    Set selectedRange = Intersect(Selection, ws.UsedRange)
+    If selectedRange Is Nothing Then
+        MsgBox U("8BF7,5148,5728,94FE,63A5,5217,8868,4E2D,9009,4E2D,9700,5904,7406,7684,94FE,63A5,884C,3002"), vbInformation
+        Exit Function
+    End If
+
+    Set rowsToProcess = CreateObject("Scripting.Dictionary")
+
+    For Each area In selectedRange.Areas
+        For Each rowRange In area.Rows
+            rowIndex = rowRange.Row
+            If rowIndex >= FirstLinkMapRow() And _
+               Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
+                rowsToProcess(CStr(rowIndex)) = True
+            End If
+        Next rowRange
+    Next area
+
+    If rowsToProcess.Count = 0 Then
+        MsgBox U("8BF7,9009,4E2D,81F3,5C11,4E00,6761,94FE,63A5,6570,6240,5728,884C,3002"), vbInformation
+        Exit Function
+    End If
+
+    GetSelectedLinkRows = True
+End Function
+
+Public Sub ValidateLinkSourceMappingsUI()
+
+    Dim validationLog As String
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        RefreshAllExternalLinks
+        Exit Sub
+    End If
+
+    SynchronizeCompletedLinkMappingsWithWorkbook ThisWorkbook
+
+    If ValidateAllLinkMappings(ThisWorkbook, validationLog) Then
+        MsgBox U("6240,6709,94FE,63A5,66FF,6362,8BBE,7F6E,5DF2,901A,8FC7,6821,9A8C,3002"), vbInformation, U("6821,9A8C,901A,8FC7")
+    Else
+        ThisWorkbook.Worksheets(LinkMapSheetName()).Activate
+        MsgBox U("94FE,63A5,66FF,6362,8BBE,7F6E,5B58,5728,95EE,9898,FF1A") & vbCrLf & vbCrLf & validationLog, _
+               vbExclamation, U("6821,9A8C,901A,8FC7")
+    End If
+End Sub
+
+'--------------------------------------------------------------------
+' locale-safe
+'--------------------------------------------------------------------
+Public Sub ChooseNewSourceForSelectedLinks()
+
+    Dim ws As Worksheet
+    Dim selectedRange As Range
+    Dim area As Range
+    Dim rowRange As Range
+    Dim newSource As String
+    Dim rowIndex As Long
+    Dim changedRows As Object
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+
+    If Not (ActiveSheet Is ws) Then
+        ws.Activate
+        MsgBox U("8BF7,9009,4E2D,9700,8981,8BBE,7F6E,7684,65B0,6E90,94FE,63A5,6240,5728,884C,FF0C,7136,540E,518D,6B21,8FD0,884C,672C,5B8F,3002"), vbInformation
+        Exit Sub
+    End If
+
+    Set selectedRange = Intersect(Selection, ws.Rows)
+    If selectedRange Is Nothing Then Exit Sub
+
+    SynchronizeSelectedCompletedLinkMappings ThisWorkbook, ws, selectedRange
+
+    newSource = PickOneExcelFile(U("8BF7,9009,62E9,65B0,94FE,63A5,6E90,6587,4EF6,FF1B,8BE5,6587,4EF6,5C06,5199,5165,6240,9009,884C"))
+    If newSource = vbNullString Then Exit Sub
+
+    Set changedRows = CreateObject("Scripting.Dictionary")
+
+    For Each area In selectedRange.Areas
+        For Each rowRange In area.Rows
+            rowIndex = rowRange.Row
+
+            If rowIndex >= FirstLinkMapRow() And _
+               Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
+
+                If Not changedRows.Exists(CStr(rowIndex)) Then
+                    SetLinkMappingRowSource ws, rowIndex, newSource
+                    changedRows(CStr(rowIndex)) = True
+                End If
+            End If
+        Next rowRange
+    Next area
+
+    MsgBox U("5DF2,4E3A,0020") & changedRows.Count & U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,3002"), vbInformation
+End Sub
+
+'--------------------------------------------------------------------
+' locale-safe
+'--------------------------------------------------------------------
+Public Sub ChooseSourcesForAllReplacementRows()
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim currentFile As String
+    Dim newSource As String
+    Dim selectedCount As Long
+    Dim keptCount As Long
+    Dim userChoice As VbMsgBoxResult
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        If Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
+            SynchronizeCompletedLinkMappingRow ThisWorkbook, ws, rowIndex
+            currentFile = CStr(ws.Cells(rowIndex, "D").Value)
+
+            userChoice = MsgBox( _
+                U("662F,5426,4E3A,201C") & currentFile & U("201D,9009,62E9,65B0,6E90,6587,4EF6,FF1F") & vbCrLf & vbCrLf & _
+                U("662F,FF1A,9009,62E9,65B0,6E90,6587,4EF6") & vbCrLf & _
+                U("5426,FF1A,4FDD,7559,65E7,6E90") & vbCrLf & _
+                U("53D6,6D88,FF1A,505C,6B62,9010,6761,9009,62E9"), _
+                vbYesNoCancel + vbQuestion, _
+                U("9010,6761,9009,62E9"))
+
+            If userChoice = vbCancel Then Exit For
+
+            If userChoice = vbNo Then
+                ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+                ws.Cells(rowIndex, "F").ClearContents
+                ClearLinkMapHyperlinkCell ws, rowIndex
+                ws.Cells(rowIndex, "J").Value = U("4FDD,7559,65E7,6E90")
+                keptCount = keptCount + 1
+            Else
+                newSource = PickOneExcelFile( _
+                    U("8BF7,9009,62E9,201C") & currentFile & U("201D,5BF9,5E94,7684,65B0,6E90,6587,4EF6"))
+
+                If newSource <> vbNullString Then
+                    SetLinkMappingRowSource ws, rowIndex, newSource
+                    selectedCount = selectedCount + 1
+                Else
+                    ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                    ws.Cells(rowIndex, "J").Value = U("4FDD,7559,65E7,6E90")
+                    keptCount = keptCount + 1
+                End If
+            End If
+        End If
+    Next rowIndex
+
+    MsgBox U("9010,6761,9009,62E9,5B8C,6210,FF0C,5171,8BBE,7F6E,0020") & selectedCount & _
+           U("0020,6761,66FF,6362,94FE,63A5,FF0C,4FDD,7559,0020") & keptCount & _
+           U("0020,6761,94FE,63A5,3002"), vbInformation
+End Sub
+
+'--------------------------------------------------------------------
+' locale-safe
+'--------------------------------------------------------------------
+Public Sub MatchNewSourcesByFileNameFromFolder()
+
+    Dim ws As Worksheet
+    Dim folderPath As String
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim oldFileName As String
+    Dim matchedPath As String
+    Dim matchedCount As Long
+    Dim unmatchedCount As Long
+    Dim conflictCount As Long
+    Dim scanFailureCount As Long
+    Dim candidateCount As Long
+    Dim candidateList As String
+    Dim conflictLog As String
+    Dim oldStatusBar As Variant
+    Dim statusBarCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureDescription As String
+
+    If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    folderPath = PickFolder(U("8BF7,9009,62E9,5305,542B,65B0,6E90,6587,4EF6,7684,9879,76EE,6587,4EF6,5939"))
+    If folderPath = vbNullString Then Exit Sub
+
+    On Error GoTo ErrorHandler
+
+    Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    oldStatusBar = Application.StatusBar
+    statusBarCaptured = True
+    Application.StatusBar = U("6B63,5728,6309,6587,4EF6,540D,5339,914D,65B0,94FE,63A5,6E90,2026,2026")
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        If Trim$(CStr(ws.Cells(rowIndex, "E").Value)) = U("66FF,6362") Then
+            oldFileName = Trim$(CStr(ws.Cells(rowIndex, "D").Value))
+
+            If oldFileName <> vbNullString Then
+                candidateCount = 0
+                candidateList = vbNullString
+                matchedPath = FindUniqueFileInFolderAndOneLevel( _
+                    folderPath, oldFileName, candidateCount, candidateList)
+
+                If candidateCount = 1 And matchedPath <> vbNullString Then
+                    ws.Cells(rowIndex, "F").Value = matchedPath
+                    SetLinkMapHyperlinkCell ws, rowIndex, matchedPath
+                    ws.Cells(rowIndex, "J").Value = U("6587,4EF6,5B58,5728")
+                    matchedCount = matchedCount + 1
+                ElseIf candidateCount > 1 Then
+                    ' A non-unique current search must never retain a stale source.
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                    ws.Cells(rowIndex, "J").Value = U("540C,540D,6587,4EF6,51B2,7A81,FF0C,8BF7,624B,5DE5,9009,62E9")
+                    conflictCount = conflictCount + 1
+                    AppendLog conflictLog, oldFileName & U("FF1A,53D1,73B0") & _
+                        CStr(candidateCount) & U("4E2A,5019,9009,6587,4EF6") & vbCrLf & candidateList
+                ElseIf candidateCount = 0 Then
+                    ' No unique match in this run: clear any path left by a previous run.
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                    unmatchedCount = unmatchedCount + 1
+                    ws.Cells(rowIndex, "J").Value = U("672A,627E,5230,540C,540D,6587,4EF6")
+                Else
+                    ' Scan failure is also non-success; never fall back to a stale path.
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                    scanFailureCount = scanFailureCount + 1
+                    ws.Cells(rowIndex, "J").Value = U("6587,4EF6,5939,626B,63CF,5931,8D25,FF0C,8BF7,624B,5DE5,9009,62E9")
+                End If
+            End If
+        End If
+    Next rowIndex
+
+    If statusBarCaptured Then Application.StatusBar = oldStatusBar
+
+    If conflictCount > 0 Or scanFailureCount > 0 Then
+        MsgBox U("6309,6587,4EF6,540D,5339,914D,5B8C,6210,3002") & vbCrLf & _
+               U("6210,529F,5339,914D,FF1A") & CStr(matchedCount) & vbCrLf & _
+               U("672A,627E,5230,FF1A") & CStr(unmatchedCount) & vbCrLf & _
+               U("540C,540D,51B2,7A81,FF1A") & CStr(conflictCount) & vbCrLf & _
+               U("626B,63CF,5931,8D25,FF1A") & CStr(scanFailureCount) & vbCrLf & vbCrLf & _
+               U("5B58,5728,51B2,7A81,6216,626B,63CF,5931,8D25,65F6,4E0D,4F1A,81EA,52A8,9009,62E9,6587,4EF6,FF0C,8BF7,5728,94FE,63A5,8BBE,7F6E,4E2D,624B,5DE5,786E,8BA4,FF1A") & vbCrLf & _
+               BuildLogPreview(conflictLog), _
+               vbExclamation, U("94FE,63A5,6E90,5339,914D,7ED3,679C")
+    Else
+        MsgBox U("6309,6587,4EF6,540D,5339,914D,5B8C,6210,3002") & vbCrLf & _
+               U("6210,529F,5339,914D,FF1A") & CStr(matchedCount) & vbCrLf & _
+               U("672A,627E,5230,FF1A") & CStr(unmatchedCount), _
+               vbInformation, U("94FE,63A5,6E90,5339,914D,7ED3,679C")
+    End If
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureDescription = Err.Description
+
+    On Error Resume Next
+    If statusBarCaptured Then Application.StatusBar = oldStatusBar
+    On Error GoTo 0
+
+    Err.Raise failureNumber, failureSource, failureDescription
+End Sub
+Private Function FindUniqueFileInFolderAndOneLevel( _
+    ByVal rootFolder As String, _
+    ByVal targetFileName As String, _
+    ByRef matchCount As Long, _
+    ByRef candidateList As String) As String
+
+    Dim fso As Object
+    Dim rootFolderObject As Object
+    Dim subFolder As Object
+    Dim candidatePath As String
+    Dim firstMatch As String
+    Dim candidateListCount As Long
+
+    matchCount = 0
+    candidateList = vbNullString
+    If Trim$(rootFolder) = vbNullString Then Exit Function
+    If Trim$(targetFileName) = vbNullString Then Exit Function
+
+    On Error GoTo SearchFailed
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    If Not fso.FolderExists(rootFolder) Then Exit Function
+    Set rootFolderObject = fso.GetFolder(rootFolder)
+
+    candidatePath = CombinePath(rootFolderObject.Path, targetFileName)
+    If fso.FileExists(candidatePath) Then
+        matchCount = matchCount + 1
+        firstMatch = candidatePath
+        AddFileMatchCandidate candidateList, candidateListCount, candidatePath
+    End If
+
+    For Each subFolder In rootFolderObject.SubFolders
+        candidatePath = CombinePath(CStr(subFolder.Path), targetFileName)
+        If fso.FileExists(candidatePath) Then
+            matchCount = matchCount + 1
+            If firstMatch = vbNullString Then firstMatch = candidatePath
+            AddFileMatchCandidate candidateList, candidateListCount, candidatePath
+        End If
+    Next subFolder
+
+    If matchCount = 1 Then FindUniqueFileInFolderAndOneLevel = firstMatch
+    Exit Function
+
+SearchFailed:
+    ' A folder access error must not result in an arbitrary file being chosen.
+    matchCount = -1
+    candidateList = vbNullString
+    FindUniqueFileInFolderAndOneLevel = vbNullString
+End Function
+
+Private Sub AddFileMatchCandidate( _
+    ByRef candidateList As String, _
+    ByRef candidateListCount As Long, _
+    ByVal candidatePath As String)
+
+    If candidateListCount >= 10 Then Exit Sub
+    If candidateList <> vbNullString Then candidateList = candidateList & vbCrLf
+    candidateList = candidateList & candidatePath
+    candidateListCount = candidateListCount + 1
+End Sub
+
+Private Function FindFileInFolderAndOneLevel( _
+    ByVal rootFolder As String, _
+    ByVal targetFileName As String) As String
+
+    ' Compatibility wrapper retained for any legacy internal call. It returns
+    ' a path only when exactly one candidate exists.
+    Dim matchCount As Long
+    Dim candidateList As String
+
+    FindFileInFolderAndOneLevel = FindUniqueFileInFolderAndOneLevel( _
+        rootFolder, targetFileName, matchCount, candidateList)
+End Function
+
+'--------------------------------------------------------------------
+' locale-safe
+' locale-safe
+'--------------------------------------------------------------------
+Public Sub ApplyCustomLinksToCurrentWorkbook()
+
+    Dim importLog As String
+    Dim issueLog As String
+    Dim refreshLog As String
+    Dim residualLinkLog As String
+    Dim savedSuccessfully As Boolean
+    Dim stateCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureText As String
+    Dim oldDisplayAlerts As Boolean
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim enableEventsSupported As Boolean
+    Dim oldAskToUpdateLinks As Boolean
+    Dim askToUpdateLinksSupported As Boolean
+    Dim oldCalculation As XlCalculation
+    Dim autoSaveFailureText As String
+    Dim stageText As String
+
+    On Error GoTo ErrorHandler
+
+    If MsgBox( _
+        U("6B64,64CD,4F5C,5C06,76F4,63A5,4FEE,6539,5F53,524D,5DE5,4F5C,7C3F,4E2D,7684,5916,90E8,94FE,63A5,3002") & vbCrLf & _
+        U("7A0B,5E8F,5C06,5728,6240,6709,94FE,63A5,66FF,6362,5B8C,6210,540E,FF0C,53EA,5F39,51FA,4E00,6B21,4FDD,5B58,5BF9,8BDD,6846,3002") & vbCrLf & _
+        U("662F,5426,7EE7,7EED,FF1F"), _
+        vbExclamation + vbYesNo, _
+        U("786E,8BA4,66FF,6362")) = vbNo Then Exit Sub
+
+    stageText = "SynchronizeCompletedLinkMappingsWithWorkbook"
+    SynchronizeCompletedLinkMappingsWithWorkbook ThisWorkbook
+
+    stageText = "PrepareExternalLinkMappingsForAutomaticSave"
+    PrepareExternalLinkMappingsForAutomaticSave ThisWorkbook
+
+    stageText = "SaveWorkbookAutomatically(before replacement)"
+    If Not SaveWorkbookAutomatically(ThisWorkbook, autoSaveFailureText) Then
+        MsgBox U("81EA,52A8,4FDD,5B58,5916,90E8,94FE,63A5,5931,8D25,FF1A") & vbCrLf & _
+               autoSaveFailureText, vbExclamation, U("66FF,6362,94FE,63A5")
+        Exit Sub
+    End If
+
+    If Not ValidateAllLinkMappings(ThisWorkbook, issueLog) Then
+        MsgBox U("94FE,63A5,8BBE,7F6E,5B58,5728,95EE,9898,FF1A") & vbCrLf & issueLog & _
+               vbCrLf & vbCrLf & U("624B,52A8,9009,62E9,7684,5916,90E8,94FE,63A5,5DF2,81EA,52A8,4FDD,5B58,3002"), _
+               vbCritical
+        Exit Sub
+    End If
+
+    stageText = "CaptureApplicationState"
+    oldDisplayAlerts = Application.DisplayAlerts
+    oldScreenUpdating = Application.ScreenUpdating
+    enableEventsSupported = TryGetApplicationBooleanProperty( _
+        "EnableEvents", oldEnableEvents)
+    askToUpdateLinksSupported = TryGetApplicationBooleanProperty( _
+        "AskToUpdateLinks", oldAskToUpdateLinks)
+    oldCalculation = Application.Calculation
+    stateCaptured = True
+
+    stageText = "ApplyTemporaryApplicationState"
+    Application.DisplayAlerts = False
+    Application.ScreenUpdating = False
+    If enableEventsSupported Then
+        TrySetApplicationBooleanProperty "EnableEvents", False
+    End If
+    If askToUpdateLinksSupported Then
+        TrySetApplicationBooleanProperty "AskToUpdateLinks", False
+    End If
+    Application.Calculation = xlCalculationManual
+    Application.StatusBar = U("6B63,5728,6279,91CF,66FF,6362,6240,6709,5DF2,9009,62E9,7684,5916,90E8,94FE,63A5,2026,2026")
+
+    stageText = "ApplyConfiguredLinkMappings"
+    ApplyConfiguredLinkMappings ThisWorkbook, importLog, issueLog
+
+    stageText = "RefreshConfiguredLinksAndRecalculate"
+    Application.StatusBar = U("6B63,5728,66F4,65B0,5DF2,66FF,6362,94FE,63A5,5E76,91CD,65B0,8BA1,7B97,2026,2026")
+    RefreshConfiguredLinksAndRecalculate ThisWorkbook, refreshLog
+    AppendLog issueLog, refreshLog
+
+    stageText = "ValidateNoResidualReplacedLinks"
+    Application.StatusBar = U("6B63,5728,68C0,67E5,65E7,94FE,63A5,6B8B,7559,2026,2026")
+    If Not ValidateNoResidualReplacedLinks(ThisWorkbook, residualLinkLog) Then
+        AppendLog issueLog, residualLinkLog
+        Err.Raise vbObjectError + 1720, , _
+            U("66FF,6362,540E,4ECD,68C0,6D4B,5230,65E7,94FE,63A5,6B8B,7559,FF0C,5DE5,4F5C,7C3F,672A,6267,884C,66FF,6362,540E,4FDD,5B58,3002") & vbCrLf & _
+            BuildLogPreview(residualLinkLog)
+    End If
+    AppendLog importLog, residualLinkLog
+
+    stageText = "RebaseValidatedLinkMappings"
+    RebaseValidatedLinkMappings ThisWorkbook
+    AppendLog importLog, U("8FDE,7EED,66FF,6362,57FA,7EBF,5DF2,66F4,65B0,3002")
+
+    Application.StatusBar = False
+    Application.DisplayAlerts = oldDisplayAlerts
+    Application.ScreenUpdating = True
+    If enableEventsSupported Then
+        TrySetApplicationBooleanProperty "EnableEvents", oldEnableEvents
+    End If
+    If askToUpdateLinksSupported Then
+        TrySetApplicationBooleanProperty "AskToUpdateLinks", oldAskToUpdateLinks
+    End If
+    Application.Calculation = oldCalculation
+
+    stageText = "SaveWorkbookAutomatically(after replacement)"
+    savedSuccessfully = SaveWorkbookAutomatically(ThisWorkbook, autoSaveFailureText)
+
+    Application.ScreenUpdating = oldScreenUpdating
+
+    MsgBox U("94FE,63A5,5904,7406,5B8C,6210,3002") & vbCrLf & _
+           IIf(savedSuccessfully, U("5DF2,4FDD,5B58,5F53,524D,6307,5B9A,6587,4EF6,3002"), _
+               U("672A,6267,884C,4FDD,5B58,FF0C,4F46,94FE,63A5,5DF2,66FF,6362,3002")) & _
+           IIf(importLog = vbNullString, vbNullString, vbCrLf & vbCrLf & importLog) & _
+           IIf(issueLog = vbNullString, vbNullString, vbCrLf & vbCrLf & issueLog) & _
+           IIf(savedSuccessfully Or autoSaveFailureText = vbNullString, vbNullString, _
+               vbCrLf & vbCrLf & U("81EA,52A8,4FDD,5B58,5916,90E8,94FE,63A5,5931,8D25,FF1A") & autoSaveFailureText), _
+           IIf(savedSuccessfully, vbInformation, vbExclamation), U("66FF,6362,94FE,63A5")
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    On Error Resume Next
+    Application.StatusBar = False
+    If stateCaptured Then
+        Application.DisplayAlerts = oldDisplayAlerts
+        Application.ScreenUpdating = oldScreenUpdating
+        If enableEventsSupported Then
+            TrySetApplicationBooleanProperty "EnableEvents", oldEnableEvents
+        End If
+        If askToUpdateLinksSupported Then
+            TrySetApplicationBooleanProperty "AskToUpdateLinks", oldAskToUpdateLinks
+        End If
+        Application.Calculation = oldCalculation
+    End If
+    On Error GoTo 0
+
+    MsgBox U("94FE,63A5,66FF,6362,5931,8D25,FF1A") & vbCrLf & _
+           CStr(failureNumber) & " - " & failureText & _
+           IIf(stageText = vbNullString, vbNullString, _
+               vbCrLf & U("6267,884C,9636,6BB5,FF1A") & stageText) & _
+           IIf(refreshLog = vbNullString, vbNullString, _
+               vbCrLf & vbCrLf & U("5237,65B0,65E5,5FD7,FF1A") & vbCrLf & _
+               BuildLogPreview(refreshLog)), _
+           vbCritical, U("66FF,6362,94FE,63A5")
+End Sub
+
+Private Function PromptSaveCurrentWorkbookOnce(ByVal wb As Workbook) As Boolean
+
+    Dim selectedPath As Variant
+    Dim initialPath As String
+    Dim targetPath As String
+    Dim previousDisplayAlerts As Boolean
+    Dim displayAlertsChanged As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    On Error GoTo SaveFailed
+
+    If wb.Path = vbNullString Then
+        initialPath = wb.Name
+    Else
+        initialPath = wb.FullName
+    End If
+
+    selectedPath = Application.GetSaveAsFilename( _
+        InitialFileName:=initialPath, _
+        FileFilter:="Excel Macro-Enabled Workbook (*.xlsm), *.xlsm", _
+        Title:=U("4FDD,5B58,5DF2,66FF,6362,94FE,63A5,7684,62A5,544A"))
+
+    If VarType(selectedPath) = vbBoolean Then
+        If selectedPath = False Then Exit Function
+    End If
+
+    targetPath = Trim$(CStr(selectedPath))
+    If targetPath = vbNullString Then Exit Function
+
+    If LCase$(Right$(targetPath, 5)) <> ".xlsm" Then
+        targetPath = targetPath & ".xlsm"
+    End If
+
+    If wb.Path <> vbNullString And _
+       StrComp(targetPath, wb.FullName, vbTextCompare) = 0 Then
+
+        If Not ExecuteFastWorkbookSave( _
+            wb, FAST_SAVE_NORMAL, vbNullString, 0, failureText) Then
+
+            Err.Raise vbObjectError + 1740, , failureText
+        End If
+    Else
+        If Not ExecuteFastWorkbookSave( _
+            wb, FAST_SAVE_AS, targetPath, _
+            xlOpenXMLWorkbookMacroEnabled, failureText) Then
+
+            Err.Raise vbObjectError + 1741, , failureText
+        End If
+    End If
+
+    PromptSaveCurrentWorkbookOnce = True
+    Exit Function
+
+SaveFailed:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    Err.Raise failureNumber, failureSource, failureText
+End Function
+
+'====================================================================
+' Per-report photo selector
+'====================================================================
+
+Public Sub OpenPhotoSelector()
+
+    EnsureChineseHelperSheetNames
+    RefreshPhotoInsertionSettings
+End Sub
+
+Public Sub RefreshPhotoSettings()
+    RefreshPhotoInsertionSettings
+End Sub
+
+Public Sub ImportSelectedPhotosToCurrentWorkbook()
+
+    Dim validationLog As String
+    Dim photoLog As String
+    Dim photoLinkDetails As String
+    Dim autoSaveFailureText As String
+    Dim savedPhotoLinkCount As Long
+    Dim unresolvedPhotoLinkCount As Long
+    Dim linksSavedSuccessfully As Boolean
+    Dim failureText As String
+    Dim oldScreenUpdating As Boolean
+    Dim oldCalculation As XlCalculation
+    Dim stateCaptured As Boolean
+
+    On Error GoTo ErrorHandler
+
+    If Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+        InitializeAndScanExternalLinks
+        Exit Sub
+    End If
+
+    If Not WorksheetExists(ThisWorkbook, PhotoMapSheetName()) Then
+        RefreshPhotoInsertionSettings
+    End If
+
+    ' Persist manually selected paths before validation. If validation later
+    ' finds a missing file or invalid target area, the user's selections are
+    ' still retained in the workbook for correction on the next attempt.
+    If Not SaveWorkbookAutomatically(ThisWorkbook, autoSaveFailureText) Then
+        MsgBox U("81EA,52A8,4FDD,5B58,7167,7247,94FE,63A5,5931,8D25,FF1A") & vbCrLf & _
+               autoSaveFailureText, vbExclamation, U("56FE,7247,5BFC,5165")
+        Exit Sub
+    End If
+
+    If Not ValidateAllPhotoMappings(ThisWorkbook, validationLog) Then
+        MsgBox U("7167,7247,8BBE,7F6E,5B58,5728,672A,5B8C,6210,9879,76EE,FF1A") & vbCrLf & vbCrLf & _
+               validationLog & vbCrLf & vbCrLf & _
+               U("624B,52A8,9009,62E9,7684,7167,7247,94FE,63A5,5DF2,81EA,52A8,4FDD,5B58,3002"), _
+               vbCritical, U("56FE,7247,5BFC,5165")
+        Exit Sub
+    End If
+
+    oldScreenUpdating = Application.ScreenUpdating
+    oldCalculation = Application.Calculation
+    stateCaptured = True
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationAutomatic
+    Application.StatusBar = U("6B63,5728,5BFC,5165,56FE,7247,2026,2026")
+
+    InsertConfiguredVehiclePhotos ThisWorkbook, photoLog
+
+    ' Re-read the inserted objects so embedded pictures, manually linked
+    ' pictures and one-picture layouts all write their actual source paths
+    ' back to the hidden mapping columns before the workbook is saved.
+    CaptureInsertedPhotoLinks ThisWorkbook, photoLinkDetails, _
+        savedPhotoLinkCount, unresolvedPhotoLinkCount
+
+    If Trim$(photoLinkDetails) <> vbNullString Then
+        AppendLog photoLog, photoLinkDetails
+    End If
+
+    linksSavedSuccessfully = SaveWorkbookAutomatically( _
+        ThisWorkbook, autoSaveFailureText)
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.Calculation = oldCalculation
+    stateCaptured = False
+
+    If Trim$(photoLog) = vbNullString Then
+        If linksSavedSuccessfully Then
+            MsgBox U("5DF2,5C06,9009,4E2D,7684,56FE,7247,5BFC,5165,5F53,524D,62A5,544A,3002,53EF,8FD4,56DE,62A5,544A,5DE5,4F5C,8868,624B,52A8,8C03,6574,56FE,7247,4F4D,7F6E,548C,5927,5C0F,3002") & _
+                   vbCrLf & U("5DF2,63D2,5165,7684,7167,7247,94FE,63A5,5DF2,81EA,52A8,4FDD,5B58,3002"), _
+                   vbInformation, U("56FE,7247,5BFC,5165")
+        Else
+            MsgBox U("5DF2,5C06,9009,4E2D,7684,56FE,7247,5BFC,5165,5F53,524D,62A5,544A,3002") & vbCrLf & _
+                   U("7167,7247,94FE,63A5,81EA,52A8,4FDD,5B58,5931,8D25,FF1A") & autoSaveFailureText, _
+                   vbExclamation, U("56FE,7247,5BFC,5165")
+        End If
+    Else
+        MsgBox U("56FE,7247,5BFC,5165,5B8C,6210,FF0C,4F46,5B58,5728,4EE5,4E0B,63D0,793A,FF1A") & vbCrLf & vbCrLf & _
+               photoLog & IIf(linksSavedSuccessfully, _
+               vbCrLf & vbCrLf & U("5DF2,63D2,5165,7684,7167,7247,94FE,63A5,5DF2,81EA,52A8,4FDD,5B58,3002"), _
+               vbCrLf & vbCrLf & U("7167,7247,94FE,63A5,81EA,52A8,4FDD,5B58,5931,8D25,FF1A") & autoSaveFailureText), _
+               vbExclamation, U("56FE,7247,5BFC,5165")
+    End If
+    Exit Sub
+
+ErrorHandler:
+    failureText = Err.Description
+    Application.StatusBar = False
+
+    If stateCaptured Then
+        On Error Resume Next
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.Calculation = oldCalculation
+        On Error GoTo 0
+    End If
+
+    MsgBox U("56FE,7247,5BFC,5165,5931,8D25,FF1A") & vbCrLf & failureText, _
+           vbCritical, U("56FE,7247,5BFC,5165")
+End Sub
+
+Public Sub InsertSelectedPhotosToCurrentWorkbook()
+    ImportSelectedPhotosToCurrentWorkbook
+End Sub
+
+Public Sub SaveInsertedPhotoLinks()
+
+    Dim details As String
+    Dim messageText As String
+    Dim saveFailureText As String
+    Dim savedCount As Long
+    Dim unresolvedCount As Long
+    Dim oldScreenUpdating As Boolean
+    Dim stateCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    If Not WorksheetExists(ThisWorkbook, PhotoMapSheetName()) Then
+        RefreshPhotoInsertionSettings
+    End If
+
+    ' Legacy embedded pictures can only be archived beside a saved workbook.
+    ' Prompt once here so automatic recovery has a stable destination folder.
+    If ThisWorkbook.Path = vbNullString Then
+        If Not SaveWorkbookAutomatically(ThisWorkbook, saveFailureText) Then
+            MsgBox U("4FDD,5B58,002F,5F52,6863,7167,7247,94FE,63A5,5931,8D25,FF1A") & vbCrLf & _
+                   saveFailureText, vbExclamation, U("4FDD,5B58,7167,7247,94FE,63A5")
+            Exit Sub
+        End If
+        saveFailureText = vbNullString
+    End If
+
+    oldScreenUpdating = Application.ScreenUpdating
+    stateCaptured = True
+    Application.ScreenUpdating = False
+
+    CaptureInsertedPhotoLinks ThisWorkbook, details, savedCount, unresolvedCount
+
+    Application.ScreenUpdating = oldScreenUpdating
+    stateCaptured = False
+
+    If savedCount > 0 Then
+        If Not SaveWorkbookAutomatically(ThisWorkbook, saveFailureText) Then
+            If saveFailureText = vbNullString Then _
+                saveFailureText = U("4FDD,5B58,5931,8D25,3002")
+        End If
+    End If
+
+    If savedCount = 0 And unresolvedCount = 0 Then
+        MsgBox U("672A,627E,5230,53EF,4FDD,5B58,6216,5F52,6863,7684,7167,7247,3002") & vbCrLf & _
+               U("5982,679C,5DE5,4F5C,8868,53D7,4FDD,62A4,3001,56FE,7247,5BF9,8C61,5F02,5E38,6216,5DE5,4F5C,7C3F,672A,4FDD,5B58,FF0C,8BF7,5904,7406,540E,91CD,8BD5,FF1B,4E5F,53EF,4EE5,91CD,65B0,9009,62E9,7167,7247,3002"), _
+               vbInformation, U("4FDD,5B58,7167,7247,94FE,63A5")
+        Exit Sub
+    End If
+
+    messageText = U("5DF2,4FDD,5B58,7167,7247,5916,90E8,94FE,63A5,6570,FF1A") & CStr(savedCount)
+
+    If unresolvedCount > 0 Then
+        messageText = messageText & vbCrLf & _
+            U("65E0,6CD5,8BFB,53D6,5916,90E8,94FE,63A5,7684,5D4C,5165,7167,7247,6570,FF1A") & CStr(unresolvedCount)
+    End If
+
+    If Trim$(details) <> vbNullString Then
+        messageText = messageText & vbCrLf & vbCrLf & details
+    End If
+
+    If saveFailureText <> vbNullString Then
+        messageText = messageText & vbCrLf & vbCrLf & _
+            U("94FE,63A5,5DF2,5199,5165,7167,7247,8BBE,7F6E,8868,FF0C,4F46,5F53,524D,6A21,677F,4FDD,5B58,5931,8D25,FF1A") & saveFailureText
+    ElseIf savedCount > 0 Then
+        messageText = messageText & vbCrLf & vbCrLf & _
+            U("94FE,63A5,5DF2,5199,5165,7167,7247,8BBE,7F6E,8868,5E76,4FDD,5B58,5F53,524D,5DE5,4F5C,7C3F,3002")
+    End If
+
+    MsgBox messageText, IIf(unresolvedCount > 0 Or saveFailureText <> vbNullString, vbExclamation, vbInformation), _
+           U("4FDD,5B58,7167,7247,94FE,63A5")
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    If stateCaptured Then
+        On Error Resume Next
+        Application.ScreenUpdating = oldScreenUpdating
+        On Error GoTo 0
+    End If
+
+    MsgBox U("4FDD,5B58,7167,7247,94FE,63A5,5931,8D25,FF1A") & vbCrLf & failureText, _
+           vbCritical, U("4FDD,5B58,7167,7247,94FE,63A5")
+End Sub
+
+Public Sub SelectPhotosForReportRow()
+
+    Dim ws As Worksheet
+    Dim callerName As String
+    Dim rowIndex As Long
+    Dim selectedFiles As Collection
+
+    If Not WorksheetExists(ThisWorkbook, PhotoMapSheetName()) Then
+        RefreshPhotoInsertionSettings
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(PhotoMapSheetName())
+    callerName = CStr(Application.Caller)
+
+    If Left$(callerName, Len(PHOTO_ROW_SELECT_PREFIX)) <> PHOTO_ROW_SELECT_PREFIX Then Exit Sub
+
+    rowIndex = CLng(Mid$(callerName, Len(PHOTO_ROW_SELECT_PREFIX) + 1))
+    Set selectedFiles = PickMultipleImageFiles(U("8BF7,9009,62E9,8BE5,62A5,544A,7684,8F66,8F86,7167,7247,FF0C,53EF,4E00,6B21,9009,62E9,0031,5F20,6216,0032,5F20") )
+
+    If selectedFiles Is Nothing Then Exit Sub
+    If selectedFiles.Count = 0 Then Exit Sub
+
+    If selectedFiles.Count > 2 Then
+        MsgBox U("5F53,524D,6A21,677F,6BCF,4E2A,62A5,544A,8BBE,7F6E,4E86,4E24,4E2A,7167,7247,4F4D,7F6E,FF0C,8BF7,6700,591A,9009,62E9,4E24,5F20,7167,7247,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    ws.Cells(rowIndex, "K").Value = CStr(selectedFiles(1))
+    SetPhotoLinkCell ws, rowIndex, "F", CStr(selectedFiles(1))
+
+    ws.Cells(rowIndex, "L").ClearContents
+    ClearPhotoLinkCell ws, rowIndex, "G"
+
+    If selectedFiles.Count >= 2 Then
+        ws.Cells(rowIndex, "L").Value = CStr(selectedFiles(2))
+        SetPhotoLinkCell ws, rowIndex, "G", CStr(selectedFiles(2))
+    End If
+
+    UpdatePhotoRowStatus ws, rowIndex
+End Sub
+
+Public Sub ClearPhotosForReportRow()
+
+    Dim ws As Worksheet
+    Dim callerName As String
+    Dim rowIndex As Long
+
+    If Not WorksheetExists(ThisWorkbook, PhotoMapSheetName()) Then Exit Sub
+
+    Set ws = ThisWorkbook.Worksheets(PhotoMapSheetName())
+    callerName = CStr(Application.Caller)
+
+    If Left$(callerName, Len(PHOTO_ROW_CLEAR_PREFIX)) <> PHOTO_ROW_CLEAR_PREFIX Then Exit Sub
+
+    rowIndex = CLng(Mid$(callerName, Len(PHOTO_ROW_CLEAR_PREFIX) + 1))
+    ClearPhotoLinkCell ws, rowIndex, "F"
+    ClearPhotoLinkCell ws, rowIndex, "G"
+    ws.Range("K" & rowIndex & ":L" & rowIndex).ClearContents
+    UpdatePhotoRowStatus ws, rowIndex
+End Sub
+
+Public Sub SelectAllReportPhotos()
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim selectedFiles As Collection
+    Dim reportName As String
+
+    If Not WorksheetExists(ThisWorkbook, PhotoMapSheetName()) Then
+        RefreshPhotoInsertionSettings
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(PhotoMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+
+    For rowIndex = FirstPhotoMapRow() To lastRow
+        reportName = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+        If reportName <> vbNullString Then
+            Set selectedFiles = PickMultipleImageFiles( _
+                U("8BF7,9009,62E9,201C") & reportName & U("201D,62A5,544A,7167,7247,FF0C,53EF,9009,62E9,0031,5F20,6216,0032,5F20,FF1B,53D6,6D88,5219,8DF3,8FC7") )
+
+            If Not selectedFiles Is Nothing Then
+                If selectedFiles.Count > 0 And selectedFiles.Count <= 2 Then
+                    ws.Cells(rowIndex, "K").Value = CStr(selectedFiles(1))
+                    SetPhotoLinkCell ws, rowIndex, "F", CStr(selectedFiles(1))
+                    ws.Cells(rowIndex, "L").ClearContents
+                    ClearPhotoLinkCell ws, rowIndex, "G"
+
+                    If selectedFiles.Count = 2 Then
+                        ws.Cells(rowIndex, "L").Value = CStr(selectedFiles(2))
+                        SetPhotoLinkCell ws, rowIndex, "G", CStr(selectedFiles(2))
+                    End If
+
+                    UpdatePhotoRowStatus ws, rowIndex
+                ElseIf selectedFiles.Count > 2 Then
+                    MsgBox U("6700,591A,9009,62E9,4E24,5F20,7167,7247,FF0C,672C,884C,672A,4FDD,5B58,3002"), vbExclamation
+                End If
+            End If
+        End If
+    Next rowIndex
+End Sub
+
+Public Sub ValidatePhotoSettings()
+
+    Dim details As String
+
+    If ValidateAllPhotoMappings(ThisWorkbook, details) Then
+        MsgBox U("5DF2,9009,62E9,7684,7167,7247,8BBE,7F6E,5747,6709,6548,3002,672A,9009,62E9,7167,7247,7684,62A5,544A,5C06,8DF3,8FC7,63D2,56FE,3002"), vbInformation
+    Else
+        MsgBox U("7167,7247,8BBE,7F6E,5B58,5728,95EE,9898,FF1A" ) & vbCrLf & vbCrLf & details, vbExclamation
+    End If
+End Sub
+
+Public Sub GoToLinkSourceSelector()
+    OpenLinkSourceSelector
+End Sub
+
+Private Function PhotoMapSheetName() As String
+    PhotoMapSheetName = PHOTO_MAP_SHEET
+End Function
+
+Private Function FirstPhotoMapRow() As Long
+    FirstPhotoMapRow = 5
+End Function
+
+Private Sub RefreshPhotoInsertionSettings()
+
+    Dim wb As Workbook
+    Dim ws As Worksheet
+    Dim settingsWs As Worksheet
+    Dim savedMappings As Object
+    Dim lastSettingsRow As Long
+    Dim settingsRow As Long
+    Dim outputRow As Long
+    Dim reportName As String
+    Dim targetReportName As String
+    Dim headerCell As String
+    Dim effectiveLeftArea As String
+    Dim effectiveRightArea As String
+    Dim savedItem As Variant
+    Dim oldScreenUpdating As Boolean
+    Dim oldCalculation As XlCalculation
+    Dim stateChanged As Boolean
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    Set wb = ThisWorkbook
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then
+        MsgBox U("8BF7,5148,8FD0,884C,0020,0049,006E,0069,0074,0069,0061,006C,0069,007A,0065,0041,0075,0074,006F,006D,0061,0074,0069,006F,006E,0053,0065,0074,0074,0069,006E,0067,0073,0020,521B,5EFA,81EA,52A8,5316,8BBE,7F6E,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    Set savedMappings = CreateObject("Scripting.Dictionary")
+
+    ' PERF: this rebuild used to run with screen updating and calculation
+    ' fully live. Both are restored before the panel is activated below, so
+    ' the final selection, zoom and freeze pane behaviour is unchanged.
+    On Error GoTo RestoreState
+    oldScreenUpdating = Application.ScreenUpdating
+    oldCalculation = Application.Calculation
+    stateChanged = True
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    If WorksheetExists(wb, PhotoMapSheetName()) Then
+        Set ws = wb.Worksheets(PhotoMapSheetName())
+        SaveExistingPhotoMappings ws, savedMappings
+        DeletePhotoSelectorButtons ws
+        ws.Cells.Clear
+    Else
+        Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = PhotoMapSheetName()
+    End If
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+
+    With ws
+        .Range("A1:L1").Merge
+        .Range("A1").Value = U("5404,62A5,544A,8F66,8F86,7167,7247,9009,62E9,4E0E,63D2,5165,8BBE,7F6E")
+        .Range("A1").Font.Bold = True
+        .Range("A1").Font.Size = 16
+        .Range("A1").HorizontalAlignment = xlCenter
+
+        .Range("A2:L2").Merge
+        .Range("A2").Value = U("7167,7247,4E3A,53EF,9009,9879,3002,53EA,9700,4E3A,9700,8981,63D2,5165,7167,7247,7684,62A5,544A,9009,62E9,0031,5F20,6216,0032,5F20,FF1B,672A,9009,62E9,7167,7247,7684,62A5,544A,5C06,8DF3,8FC7,63D2,56FE,FF0C,4E0D,5F71,54CD,62A5,544A,751F,6210,3002") & _
+            U("56FE,7247,4F4D,7F6E,5C06,6839,636E,201C,9644,5F55,0032,FF1A,68C0,6D4B,7167,7247,201D,7B49,68C0,9898,4F4D,7F6E,81EA,52A8,786E,5B9A,FF1B,627E,4E0D,5230,6709,6548,6807,9898,65F6,4E0D,63D2,5165,5E76,7ED9,51FA,8B66,544A,3002") & _
+            U("4FDD,5B58,7167,7247,94FE,63A5,65F6,FF0C,65E7,7248,5D4C,5165,7167,7247,4F1A,81EA,52A8,5BFC,51FA,5230,5DE5,4F5C,7C3F,65C1,7684,201C,7167,7247,94FE,63A5,5F52,6863,201D,6587,4EF6,5939,FF0C,5E76,4FDD,5B58,65B0,7684,5916,90E8,8DEF,5F84,3002")
+        .Range("A2").WrapText = False
+
+        .Range("A4:L4").Value = Array( _
+            U("5E8F,53F7"), U("62A5,544A,5DE5,4F5C,8868"), U("63D2,5165,6A21,5F0F"), U("5DE6,56FE,533A,57DF"), _
+            U("53F3,56FE,533A,57DF"), U("5DE6,56FE,6587,4EF6"), U("53F3,56FE,6587,4EF6"), U("72B6,6001"), _
+            U("9009,62E9,7167,7247"), U("6E05,9664"), U("5DE6,56FE,5B8C,6574,8DEF,5F84"), U("53F3,56FE,5B8C,6574,8DEF,5F84"))
+    End With
+
+    outputRow = FirstPhotoMapRow()
+    lastSettingsRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+
+    For settingsRow = FIRST_CONFIG_ROW To lastSettingsRow
+        reportName = Trim$(CStr(settingsWs.Cells(settingsRow, "A").Value))
+
+        If reportName <> vbNullString And _
+           (Trim$(CStr(settingsWs.Cells(settingsRow, "F").Value)) <> vbNullString Or _
+            Trim$(CStr(settingsWs.Cells(settingsRow, "G").Value)) <> vbNullString) Then
+
+            ws.Cells(outputRow, "A").Value = outputRow - FirstPhotoMapRow() + 1
+            ws.Cells(outputRow, "B").Value = reportName
+            ws.Cells(outputRow, "C").Value = settingsWs.Cells(settingsRow, "C").Value
+
+            If ResolvePhotoTargetConfiguration( _
+                wb, reportName, CStr(settingsWs.Cells(settingsRow, "F").Value), _
+                CStr(settingsWs.Cells(settingsRow, "G").Value), targetReportName, _
+                headerCell, effectiveLeftArea, effectiveRightArea) Then
+
+                ws.Cells(outputRow, "D").Value = effectiveLeftArea
+                ws.Cells(outputRow, "E").Value = effectiveRightArea
+            Else
+                ws.Cells(outputRow, "D").Value = settingsWs.Cells(settingsRow, "F").Value
+                ws.Cells(outputRow, "E").Value = settingsWs.Cells(settingsRow, "G").Value
+            End If
+
+            If savedMappings.Exists(LCase$(reportName)) Then
+                savedItem = savedMappings(LCase$(reportName))
+                ws.Cells(outputRow, "K").Value = CStr(savedItem(0))
+                ws.Cells(outputRow, "L").Value = CStr(savedItem(1))
+                If CStr(savedItem(0)) <> vbNullString Then SetPhotoLinkCell ws, outputRow, "F", CStr(savedItem(0))
+                If CStr(savedItem(1)) <> vbNullString Then SetPhotoLinkCell ws, outputRow, "G", CStr(savedItem(1))
+            End If
+
+            UpdatePhotoRowStatus ws, outputRow
+            outputRow = outputRow + 1
+        End If
+    Next settingsRow
+
+    With ws.Range("A4:L4")
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .VerticalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+        .Borders.LineStyle = xlContinuous
+    End With
+
+    If outputRow > FirstPhotoMapRow() Then
+        With ws.Range("A" & FirstPhotoMapRow() & ":J" & outputRow - 1)
+            .Borders.LineStyle = xlContinuous
+            .VerticalAlignment = xlCenter
+            .WrapText = False
+            .RowHeight = 24
+        End With
+    End If
+
+    ws.Columns("A").ColumnWidth = 6
+    ws.Columns("B").ColumnWidth = 17
+    ws.Columns("C").ColumnWidth = 11
+    ws.Columns("D:E").ColumnWidth = 15
+    ws.Columns("F:G").ColumnWidth = 28
+    ws.Columns("H").ColumnWidth = 14
+    ws.Columns("I:J").ColumnWidth = 11
+    ws.Columns("K:L").Hidden = True
+    ws.Rows("1:2").RowHeight = 24
+    ws.Rows("3:3").RowHeight = 28
+    ws.Rows("4:4").RowHeight = 25
+
+    CreatePhotoPanelActionButtons ws
+
+    CreatePhotoRowButtons ws, outputRow - 1
+
+    ' Restore the original application state before touching the window, so
+    ' activation, zoom and freeze panes behave exactly as they did before.
+    Application.Calculation = oldCalculation
+    Application.ScreenUpdating = oldScreenUpdating
+    stateChanged = False
+
+    ws.Activate
+    ActiveWindow.Zoom = 90
+    ActiveWindow.FreezePanes = False
+    ws.Range("A5").Select
+    ActiveWindow.FreezePanes = True
+    Exit Sub
+
+RestoreState:
+    ' Never leave the application muted. The original error is captured first
+    ' because On Error resets Err, then re raised so the caller sees exactly
+    ' the same failure as before this optimisation.
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+
+    If stateChanged Then
+        On Error Resume Next
+        Application.Calculation = oldCalculation
+        Application.ScreenUpdating = oldScreenUpdating
+        On Error GoTo 0
+    End If
+
+    If failureNumber <> 0 Then Err.Raise failureNumber, failureSource, failureText
+End Sub
+
+Private Sub SaveExistingPhotoMappings(ByVal ws As Worksheet, ByVal savedMappings As Object)
+
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim reportName As String
+
+    lastRow = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+
+    For rowIndex = FirstPhotoMapRow() To lastRow
+        reportName = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+        If reportName <> vbNullString Then
+            savedMappings(LCase$(reportName)) = Array( _
+                Trim$(CStr(ws.Cells(rowIndex, "K").Value)), _
+                Trim$(CStr(ws.Cells(rowIndex, "L").Value)))
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub CreatePhotoRowButtons(ByVal ws As Worksheet, ByVal lastRow As Long)
+
+    Dim rowIndex As Long
+    Dim targetRange As Range
+    Dim buttonObject As Object
+
+    DeletePhotoRowButtons ws
+
+    For rowIndex = FirstPhotoMapRow() To lastRow
+        If Trim$(CStr(ws.Cells(rowIndex, "B").Value)) <> vbNullString Then
+            Set targetRange = ws.Cells(rowIndex, "I")
+            Set buttonObject = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 1, targetRange.Width - 4, targetRange.Height - 2)
+            With buttonObject
+                .Name = PHOTO_ROW_SELECT_PREFIX & CStr(rowIndex)
+                .Caption = U("9009,62E9,7167,7247")
+                .OnAction = WorkbookMacroName("SelectPhotosForReportRow")
+                .Placement = xlMoveAndSize
+                .Font.Size = 9
+            End With
+
+            Set targetRange = ws.Cells(rowIndex, "J")
+            Set buttonObject = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 1, targetRange.Width - 4, targetRange.Height - 2)
+            With buttonObject
+                .Name = PHOTO_ROW_CLEAR_PREFIX & CStr(rowIndex)
+                .Caption = U("6E05,9664")
+                .OnAction = WorkbookMacroName("ClearPhotosForReportRow")
+                .Placement = xlMoveAndSize
+                .Font.Size = 9
+            End With
+        End If
+    Next rowIndex
+End Sub
+
+Private Sub DeletePhotoRowButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    ' PERF: ws.Buttons rebuilds a collection on every reference, so it is
+    ' resolved once and each item is fetched once. Same items, same order.
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        If Left$(objectName, Len(PHOTO_ROW_SELECT_PREFIX)) = PHOTO_ROW_SELECT_PREFIX Or _
+           Left$(objectName, Len(PHOTO_ROW_CLEAR_PREFIX)) = PHOTO_ROW_CLEAR_PREFIX Then
+            oneButton.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub DeletePhotoSelectorButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    ' PERF: ws.Buttons rebuilds a collection on every reference, so it is
+    ' resolved once and each item is fetched once. Same items, same order.
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        If Left$(objectName, Len(PHOTO_ROW_SELECT_PREFIX)) = PHOTO_ROW_SELECT_PREFIX Or _
+           Left$(objectName, Len(PHOTO_ROW_CLEAR_PREFIX)) = PHOTO_ROW_CLEAR_PREFIX Or _
+           Left$(objectName, Len(PHOTO_PANEL_BUTTON_PREFIX)) = PHOTO_PANEL_BUTTON_PREFIX Then
+            oneButton.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub CreatePhotoPanelActionButtons(ByVal ws As Worksheet)
+
+    ' V89: each workflow sheet exposes only actions for its own stage.
+    ' Rebuild just the photo toolbar so existing mappings are preserved.
+    DeletePhotoPanelActionButtons ws
+
+    AddPhotoPanelButton ws, "A3:C3", PHOTO_PANEL_BUTTON_PREFIX & "REFRESH", _
+        U("5237,65B0,7167,7247,5217,8868"), "RefreshPhotoSettings"
+    AddPhotoPanelButton ws, "D3:E3", PHOTO_PANEL_BUTTON_PREFIX & "VALIDATE", _
+        U("6821,9A8C,5DF2,9009,7167,7247"), "ValidatePhotoSettings"
+    AddPhotoPanelButton ws, "F3:H3", PHOTO_PANEL_BUTTON_PREFIX & "IMPORT", _
+        U("63D2,5165,56FE,7247"), "InsertSelectedPhotosToCurrentWorkbook"
+    AddPhotoPanelButton ws, "I3:J3", PHOTO_PANEL_BUTTON_PREFIX & "SAVE_LINKS", _
+        U("4FDD,5B58,002F,5F52,6863,94FE,63A5"), "SaveInsertedPhotoLinks"
+End Sub
+
+Private Sub DeletePhotoPanelActionButtons(ByVal ws As Worksheet)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        If Left$(objectName, Len(PHOTO_PANEL_BUTTON_PREFIX)) = PHOTO_PANEL_BUTTON_PREFIX Then
+            oneButton.Delete
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub AddPhotoPanelButton( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddress As String, _
+    ByVal buttonName As String, _
+    ByVal buttonCaption As String, _
+    ByVal macroName As String)
+
+    Dim targetRange As Range
+    Dim buttonObject As Object
+
+    Set targetRange = ws.Range(targetAddress)
+    Set buttonObject = ws.Buttons.Add( _
+        targetRange.Left + 2, targetRange.Top + 2, _
+        targetRange.Width - 4, targetRange.Height - 4)
+
+    With buttonObject
+        .Name = buttonName
+        .Caption = buttonCaption
+        .OnAction = WorkbookMacroName(macroName)
+        .Placement = xlMoveAndSize
+        .Font.Size = 9
+    End With
+End Sub
+
+Private Function PickMultipleImageFiles(ByVal dialogTitle As String) As Collection
+
+    Dim fd As Object
+    Dim selectedFiles As New Collection
+    Dim item As Variant
+
+    Set fd = Application.FileDialog(msoFileDialogFilePicker)
+
+    With fd
+        .Title = dialogTitle
+        .AllowMultiSelect = True
+        .Filters.Clear
+        .Filters.Add U("56FE,7247,6587,4EF6"), "*.jpg;*.jpeg;*.png;*.bmp"
+
+        If .Show <> -1 Then
+            Set PickMultipleImageFiles = Nothing
+            Exit Function
+        End If
+
+        For Each item In .SelectedItems
+            selectedFiles.Add CStr(item)
+        Next item
+    End With
+
+    Set PickMultipleImageFiles = selectedFiles
+End Function
+
+Private Sub UpdatePhotoRowStatus(ByVal ws As Worksheet, ByVal rowIndex As Long)
+
+    Dim leftPath As String
+    Dim rightPath As String
+    Dim statusText As String
+
+    leftPath = Trim$(CStr(ws.Cells(rowIndex, "K").Value))
+    rightPath = Trim$(CStr(ws.Cells(rowIndex, "L").Value))
+
+    If leftPath = vbNullString And rightPath = vbNullString Then
+        statusText = U("672A,9009,62E9,FF08,53EF,9009,FF09")
+    ElseIf leftPath <> vbNullString And Dir(leftPath) = vbNullString Then
+        statusText = U("5DE6,56FE,4E0D,5B58,5728")
+    ElseIf rightPath <> vbNullString And Dir(rightPath) = vbNullString Then
+        statusText = U("53F3,56FE,4E0D,5B58,5728")
+    ElseIf rightPath = vbNullString Then
+        statusText = U("5DF2,9009,62E9,0031,5F20")
+    Else
+        statusText = U("5DF2,9009,62E9,0032,5F20")
+    End If
+
+    ws.Cells(rowIndex, "H").Value = statusText
+End Sub
+
+Private Sub CaptureInsertedPhotoLinks( _
+    ByVal wb As Workbook, _
+    ByRef details As String, _
+    ByRef savedCount As Long, _
+    ByRef unresolvedCount As Long)
+
+    Dim mapWs As Worksheet
+    Dim reportWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim detailLengthBefore As Long
+    Dim reportName As String
+    Dim targetReportName As String
+    Dim headerCell As String
+    Dim leftArea As String
+    Dim rightArea As String
+    Dim effectiveLeftArea As String
+    Dim effectiveRightArea As String
+    Dim existingLeft As String
+    Dim existingRight As String
+    Dim onePath As String
+    Dim leftPath As String
+    Dim rightPath As String
+    Dim leftShapeName As String
+    Dim rightShapeName As String
+    Dim hasUnresolvedPicture As Boolean
+    Dim targetResolved As Boolean
+
+    details = vbNullString
+    savedCount = 0
+    unresolvedCount = 0
+
+    If Not WorksheetExists(wb, PhotoMapSheetName()) Then Exit Sub
+
+    Set mapWs = wb.Worksheets(PhotoMapSheetName())
+    lastRow = mapWs.Cells(mapWs.Rows.Count, "B").End(xlUp).Row
+
+    For rowIndex = FirstPhotoMapRow() To lastRow
+        detailLengthBefore = Len(details)
+        reportName = Trim$(CStr(mapWs.Cells(rowIndex, "B").Value))
+        leftArea = Trim$(CStr(mapWs.Cells(rowIndex, "D").Value))
+        rightArea = Trim$(CStr(mapWs.Cells(rowIndex, "E").Value))
+        existingLeft = Trim$(CStr(mapWs.Cells(rowIndex, "K").Value))
+        existingRight = Trim$(CStr(mapWs.Cells(rowIndex, "L").Value))
+
+        If reportName = vbNullString Then GoTo NextPhotoLinkRow
+
+        targetResolved = ResolvePhotoTargetConfiguration( _
+            wb, reportName, leftArea, rightArea, targetReportName, _
+            headerCell, effectiveLeftArea, effectiveRightArea)
+
+        If Not targetResolved Then
+            ' Optional rows without a selected photo are not an error. This is
+            ' common in compact workbooks where unused report sheets are deleted.
+            If existingLeft <> vbNullString Or existingRight <> vbNullString Then
+                AppendLog details, _
+                    BuildPhotoTargetWarning(wb, reportName, targetReportName)
+            End If
+            GoTo NextPhotoLinkRow
+        End If
+
+        ' A logical WLTC/NEDC row that reuses the exhaust sheet should not
+        ' capture the exhaust row's picture unless this logical row has its own
+        ' selected source. This prevents duplicated saved links and warnings.
+        If StrComp(targetReportName, reportName, vbTextCompare) <> 0 And _
+           existingLeft = vbNullString And existingRight = vbNullString Then
+            GoTo NextPhotoLinkRow
+        End If
+
+        Set reportWs = wb.Worksheets(targetReportName)
+        onePath = FindPhotoSourceByName(reportWs, PHOTO_PREFIX & "ONE", existingLeft)
+        leftPath = FindPhotoSourceByName(reportWs, PHOTO_PREFIX & "LEFT", existingLeft)
+        rightPath = FindPhotoSourceByName(reportWs, PHOTO_PREFIX & "RIGHT", existingRight)
+
+        If leftPath = vbNullString Then
+            leftPath = FindPhotoSourceInArea(reportWs, effectiveLeftArea, leftShapeName)
+        End If
+
+        If rightPath = vbNullString Then
+            rightPath = FindPhotoSourceInArea(reportWs, effectiveRightArea, rightShapeName)
+        End If
+
+        ' Old embedded pictures do not expose their original file path. If the
+        ' same picture spans both configured areas, archive it only once.
+        If onePath = vbNullString Then
+            If leftShapeName <> vbNullString And _
+               rightShapeName <> vbNullString And _
+               StrComp(leftShapeName, rightShapeName, vbTextCompare) = 0 Then
+
+                If leftPath <> vbNullString Then
+                    onePath = leftPath
+                ElseIf rightPath <> vbNullString Then
+                    onePath = rightPath
+                Else
+                    onePath = ArchivePhotoShapeByName( _
+                        wb, reportWs, leftShapeName, reportName, "ONE", details)
+                End If
+
+                leftPath = vbNullString
+                rightPath = vbNullString
+            Else
+                If leftPath = vbNullString And leftShapeName <> vbNullString Then
+                    leftPath = ArchivePhotoShapeByName( _
+                        wb, reportWs, leftShapeName, reportName, "LEFT", details)
+                End If
+
+                If rightPath = vbNullString And rightShapeName <> vbNullString Then
+                    rightPath = ArchivePhotoShapeByName( _
+                        wb, reportWs, rightShapeName, reportName, "RIGHT", details)
+                End If
+            End If
+        End If
+
+        ' A manually linked single picture can span both configured areas.
+        ' If both searches return the same source, store it as one picture.
+        If onePath = vbNullString And leftPath <> vbNullString And rightPath <> vbNullString Then
+            If StrComp(leftPath, rightPath, vbTextCompare) = 0 Then
+                onePath = leftPath
+                leftPath = vbNullString
+                rightPath = vbNullString
+            End If
+        End If
+
+        If onePath <> vbNullString Then
+            WritePhotoLinkToMapRow mapWs, rowIndex, "K", "F", onePath
+            mapWs.Cells(rowIndex, "L").ClearContents
+            ClearPhotoLinkCell mapWs, rowIndex, "G"
+            savedCount = savedCount + 1
+        Else
+            If leftPath <> vbNullString Then
+                WritePhotoLinkToMapRow mapWs, rowIndex, "K", "F", leftPath
+                savedCount = savedCount + 1
+            End If
+
+            If rightPath <> vbNullString Then
+                WritePhotoLinkToMapRow mapWs, rowIndex, "L", "G", rightPath
+                savedCount = savedCount + 1
+            End If
+        End If
+
+        hasUnresolvedPicture = False
+
+        If onePath = vbNullString And leftPath = vbNullString And rightPath = vbNullString Then
+            hasUnresolvedPicture = _
+                HasPictureInArea(reportWs, effectiveLeftArea) Or _
+                HasPictureInArea(reportWs, effectiveRightArea)
+        End If
+
+        If hasUnresolvedPicture Then
+            unresolvedCount = unresolvedCount + 1
+
+            ' ArchivePhotoShapeByName records the concrete export failure. Only
+            ' add the generic hint when no more specific message was produced.
+            If Len(details) = detailLengthBefore Then
+                AppendLog details, reportName & _
+                    U("FF1A,5DF2,627E,5230,5D4C,5165,7167,7247,FF0C,4F46,81EA,52A8,5BFC,51FA,5F52,6863,5931,8D25,3002") & _
+                    U("8BF7,786E,8BA4,5DE5,4F5C,7C3F,5DF2,4FDD,5B58,3001,76EE,6807,5DE5,4F5C,8868,672A,4FDD,62A4,FF0C,5E76,91CD,8BD5,201C,4FDD,5B58,002F,5F52,6863,94FE,63A5,201D,3002")
+            End If
+        End If
+
+        UpdatePhotoRowStatus mapWs, rowIndex
+
+NextPhotoLinkRow:
+        Set reportWs = Nothing
+        onePath = vbNullString
+        leftPath = vbNullString
+        rightPath = vbNullString
+        leftShapeName = vbNullString
+        rightShapeName = vbNullString
+        targetReportName = vbNullString
+        effectiveLeftArea = vbNullString
+        effectiveRightArea = vbNullString
+    Next rowIndex
+End Sub
+
+Private Sub WritePhotoLinkToMapRow( _
+    ByVal mapWs As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal pathColumn As String, _
+    ByVal nameColumn As String, _
+    ByVal sourcePath As String)
+
+    sourcePath = Trim$(sourcePath)
+    If sourcePath = vbNullString Then Exit Sub
+
+    mapWs.Cells(rowIndex, pathColumn).Value = sourcePath
+    SetPhotoLinkCell mapWs, rowIndex, nameColumn, sourcePath
+End Sub
+
+Private Sub SetPhotoLinkCell( _
+    ByVal mapWs As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal nameColumn As String, _
+    ByVal sourcePath As String)
+
+    Dim targetCell As Range
+    Dim displayPath As String
+    Dim displayName As String
+
+    Set targetCell = mapWs.Cells(rowIndex, nameColumn)
+    sourcePath = Trim$(sourcePath)
+
+    On Error Resume Next
+    targetCell.Hyperlinks.Delete
+    On Error GoTo 0
+
+    If sourcePath = vbNullString Then
+        targetCell.ClearContents
+        Exit Sub
+    End If
+
+    displayPath = Replace(sourcePath, "/", "\")
+    displayName = GetFileName(displayPath)
+    If displayName = vbNullString Then displayName = sourcePath
+
+    mapWs.Hyperlinks.Add _
+        Anchor:=targetCell, _
+        Address:=sourcePath, _
+        TextToDisplay:=displayName
+End Sub
+
+Private Sub ClearPhotoLinkCell( _
+    ByVal mapWs As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal nameColumn As String)
+
+    Dim targetCell As Range
+
+    Set targetCell = mapWs.Cells(rowIndex, nameColumn)
+
+    On Error Resume Next
+    targetCell.Hyperlinks.Delete
+    On Error GoTo 0
+    targetCell.ClearContents
+End Sub
+
+Private Function FindPhotoSourceByName( _
+    ByVal ws As Worksheet, _
+    ByVal shapeName As String, _
+    ByVal fallbackPath As String) As String
+
+    Dim oneShape As Object
+    Dim sourcePath As String
+
+    On Error Resume Next
+    Set oneShape = ws.Shapes(shapeName)
+    On Error GoTo 0
+
+    If oneShape Is Nothing Then Exit Function
+
+    sourcePath = GetPhotoSourceFromShape(oneShape)
+
+    ' Upgrade pictures inserted by an earlier version. If the mapping sheet
+    ' still contains a valid path, stamp it into the embedded picture.
+    If Not PhotoSourcePathIsUsable(sourcePath) Then
+        sourcePath = Trim$(fallbackPath)
+    End If
+
+    If PhotoSourcePathIsUsable(sourcePath) Then
+        StampPhotoSourceMetadata oneShape, sourcePath
+        FindPhotoSourceByName = sourcePath
+    End If
+End Function
+
+Private Function FindPhotoSourceInArea( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddress As String, _
+    ByRef foundShapeName As String) As String
+
+    Dim targetRange As Range
+    Dim oneShape As Object
+    Dim sourcePath As String
+    Dim bestSourcePath As String
+    Dim overlapArea As Double
+    Dim bestOverlapArea As Double
+
+    foundShapeName = vbNullString
+    If Trim$(targetAddress) = vbNullString Then Exit Function
+
+    On Error Resume Next
+    Set targetRange = ws.Range(targetAddress)
+    On Error GoTo 0
+    If targetRange Is Nothing Then Exit Function
+
+    For Each oneShape In ws.Shapes
+        If IsPhotoPictureShape(oneShape) Then
+            overlapArea = ShapeOverlapArea(oneShape, targetRange)
+
+            If overlapArea > bestOverlapArea Then
+                bestOverlapArea = overlapArea
+                foundShapeName = CStr(oneShape.Name)
+                sourcePath = GetPhotoSourceFromShape(oneShape)
+
+                If PhotoSourcePathIsUsable(sourcePath) Then
+                    bestSourcePath = sourcePath
+                    StampPhotoSourceMetadata oneShape, sourcePath
+                Else
+                    bestSourcePath = vbNullString
+                End If
+            End If
+        End If
+    Next oneShape
+
+    FindPhotoSourceInArea = bestSourcePath
+End Function
+
+Private Function ArchivePhotoShapeByName( _
+    ByVal wb As Workbook, _
+    ByVal ws As Worksheet, _
+    ByVal shapeName As String, _
+    ByVal reportName As String, _
+    ByVal slotName As String, _
+    ByRef details As String) As String
+
+    Dim oneShape As Object
+    Dim sourcePath As String
+    Dim archiveFolder As String
+    Dim archivePath As String
+    Dim failureText As String
+
+    On Error Resume Next
+    Set oneShape = ws.Shapes(shapeName)
+    On Error GoTo 0
+
+    If oneShape Is Nothing Then Exit Function
+    If Not IsPhotoPictureShape(oneShape) Then Exit Function
+
+    ' Reuse a still-valid source if one becomes available between scans.
+    sourcePath = GetPhotoSourceFromShape(oneShape)
+    If PhotoSourcePathIsUsable(sourcePath) Then
+        StampPhotoSourceMetadata oneShape, sourcePath
+        ArchivePhotoShapeByName = sourcePath
+        Exit Function
+    End If
+
+    If Not EnsureLegacyPhotoArchiveFolder(wb, archiveFolder, failureText) Then
+        AppendLog details, reportName & U("FF1A,7167,7247,5F52,6863,5931,8D25,FF1A") & failureText
+        Exit Function
+    End If
+
+    archivePath = BuildUniquePhotoArchivePath( _
+        archiveFolder, reportName, slotName, CStr(oneShape.Name))
+
+    If ExportShapeAsPng(ws, oneShape, archivePath, failureText) Then
+        StampPhotoSourceMetadata oneShape, archivePath
+        ArchivePhotoShapeByName = archivePath
+    Else
+        AppendLog details, reportName & U("FF1A,7167,7247,5F52,6863,5931,8D25,FF1A") & _
+            IIf(failureText = vbNullString, U("672A,77E5,9519,8BEF,539F,56E0,3002"), failureText)
+    End If
+End Function
+
+Private Function EnsureLegacyPhotoArchiveFolder( _
+    ByVal wb As Workbook, _
+    ByRef archiveFolder As String, _
+    ByRef failureText As String) As Boolean
+
+    On Error GoTo FolderFailed
+
+    failureText = vbNullString
+    archiveFolder = vbNullString
+
+    If wb.Path = vbNullString Then
+        failureText = U("5DE5,4F5C,7C3F,5C1A,672A,4FDD,5B58,FF0C,65E0,6CD5,5EFA,7ACB,7167,7247,5F52,6863,76EE,5F55,3002")
+        Exit Function
+    End If
+
+    archiveFolder = CombinePath(wb.Path, U("7167,7247,94FE,63A5,5F52,6863"))
+
+    If Dir(archiveFolder, vbDirectory) = vbNullString Then
+        MkDir archiveFolder
+    End If
+
+    If (GetAttr(archiveFolder) And vbDirectory) <> vbDirectory Then
+        failureText = U("5F52,6863,8DEF,5F84,5DF2,5B58,5728,FF0C,4F46,4E0D,662F,6587,4EF6,5939,3002")
+        Exit Function
+    End If
+
+    EnsureLegacyPhotoArchiveFolder = True
+    Exit Function
+
+FolderFailed:
+    failureText = Err.Description
+End Function
+
+Private Function BuildUniquePhotoArchivePath( _
+    ByVal archiveFolder As String, _
+    ByVal reportName As String, _
+    ByVal slotName As String, _
+    ByVal shapeName As String) As String
+
+    Dim baseName As String
+    Dim timeStamp As String
+    Dim candidatePath As String
+    Dim sequenceNumber As Long
+
+    baseName = CleanFileName(reportName & "_" & slotName & "_" & shapeName)
+    If baseName = vbNullString Then baseName = "EmbeddedPhoto"
+    If Len(baseName) > 120 Then baseName = Left$(baseName, 120)
+
+    timeStamp = Format$(Now, "yyyymmdd_hhnnss")
+    candidatePath = CombinePath(archiveFolder, baseName & "_" & timeStamp & ".png")
+
+    sequenceNumber = 1
+    Do While Dir(candidatePath) <> vbNullString
+        sequenceNumber = sequenceNumber + 1
+        candidatePath = CombinePath(archiveFolder, _
+            baseName & "_" & timeStamp & "_" & CStr(sequenceNumber) & ".png")
+    Loop
+
+    BuildUniquePhotoArchivePath = candidatePath
+End Function
+
+Private Function ExportShapeAsPng( _
+    ByVal ws As Worksheet, _
+    ByVal oneShape As Object, _
+    ByVal exportPath As String, _
+    ByRef failureText As String) As Boolean
+
+    Dim tempChart As Object
+    Dim pastedShape As Object
+    Dim chartWidth As Double
+    Dim chartHeight As Double
+    Dim exportSucceeded As Boolean
+    Dim copyFailed As Boolean
+
+    On Error GoTo ExportFailed
+
+    failureText = vbNullString
+    DeleteFileIfExists exportPath
+
+    chartWidth = CDbl(oneShape.Width)
+    chartHeight = CDbl(oneShape.Height)
+    If chartWidth < 10# Then chartWidth = 10#
+    If chartHeight < 10# Then chartHeight = 10#
+
+    ' CopyPicture gives the visible, cropped appearance. Some Excel builds
+    ' reject it for older picture objects, so normal Copy is the fallback.
+    On Error Resume Next
+    Err.Clear
+    CallByName oneShape, "CopyPicture", VbMethod, xlScreen, xlPicture
+    copyFailed = (Err.Number <> 0)
+
+    If copyFailed Then
+        Err.Clear
+        CallByName oneShape, "Copy", VbMethod
+        copyFailed = (Err.Number <> 0)
+    End If
+    On Error GoTo ExportFailed
+
+    If copyFailed Then
+        failureText = U("65E0,6CD5,590D,5236,56FE,7247,5BF9,8C61,3002")
+        GoTo CleanExit
+    End If
+
+    Set tempChart = ws.ChartObjects.Add( _
+        Left:=CDbl(oneShape.Left), _
+        Top:=CDbl(oneShape.Top), _
+        Width:=chartWidth, _
+        Height:=chartHeight)
+
+    tempChart.Activate
+    tempChart.Chart.Paste
+    DoEvents
+
+    ' Fit the pasted picture to the temporary chart without changing aspect.
+    On Error Resume Next
+    If tempChart.Chart.Shapes.Count > 0 Then
+        Set pastedShape = tempChart.Chart.Shapes(tempChart.Chart.Shapes.Count)
+
+        If Not pastedShape Is Nothing Then
+            pastedShape.LockAspectRatio = msoFalse
+            pastedShape.Left = 0
+            pastedShape.Top = 0
+            pastedShape.Width = chartWidth
+            pastedShape.Height = chartHeight
+        End If
+    End If
+    On Error GoTo ExportFailed
+
+    exportSucceeded = CBool(tempChart.Chart.Export(exportPath, "PNG"))
+
+    If exportSucceeded Then
+        On Error Resume Next
+        exportSucceeded = (Dir(exportPath) <> vbNullString)
+        If exportSucceeded Then exportSucceeded = (FileLen(exportPath) > 0)
+        On Error GoTo ExportFailed
+    End If
+
+    If Not exportSucceeded Then
+        failureText = U("0045,0078,0063,0065,006C,672A,80FD,5C06,5D4C,5165,56FE,7247,5BFC,51FA,4E3A,0050,004E,0047,6587,4EF6,3002")
+    End If
+
+CleanExit:
+    On Error Resume Next
+    If Not tempChart Is Nothing Then tempChart.Delete
+    Application.CutCopyMode = False
+    If Not exportSucceeded Then DeleteFileIfExists exportPath
+    On Error GoTo 0
+
+    ExportShapeAsPng = exportSucceeded
+    Exit Function
+
+ExportFailed:
+    failureText = Err.Description
+    Resume CleanExit
+End Function
+
+Private Function PhotoSourcePathIsUsable(ByVal sourcePath As String) As Boolean
+
+    sourcePath = Trim$(sourcePath)
+    If sourcePath = vbNullString Then Exit Function
+
+    ' Web-backed links cannot be checked with Dir, but they are still valid
+    ' external sources and should not be replaced with a local archive.
+    If InStr(1, sourcePath, "://", vbTextCompare) > 0 Then
+        PhotoSourcePathIsUsable = True
+        Exit Function
+    End If
+
+    On Error Resume Next
+    PhotoSourcePathIsUsable = (Dir(sourcePath) <> vbNullString)
+    On Error GoTo 0
+End Function
+
+Private Function HasPictureInArea( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddress As String) As Boolean
+
+    Dim targetRange As Range
+    Dim oneShape As Object
+
+    If Trim$(targetAddress) = vbNullString Then Exit Function
+
+    On Error Resume Next
+    Set targetRange = ws.Range(targetAddress)
+    On Error GoTo 0
+    If targetRange Is Nothing Then Exit Function
+
+    For Each oneShape In ws.Shapes
+        If IsPhotoPictureShape(oneShape) Then
+            If ShapeOverlapArea(oneShape, targetRange) > 0 Then
+                HasPictureInArea = True
+                Exit Function
+            End If
+        End If
+    Next oneShape
+End Function
+
+Private Function IsPhotoPictureShape(ByVal oneShape As Object) As Boolean
+
+    Select Case oneShape.Type
+        Case msoPicture, msoLinkedPicture
+            IsPhotoPictureShape = True
+    End Select
+End Function
+
+Private Function GetPhotoSourceFromShape(ByVal oneShape As Object) As String
+
+    Dim metadataText As String
+    Dim sourcePath As String
+
+    On Error Resume Next
+    metadataText = Trim$(CStr(oneShape.AlternativeText))
+    On Error GoTo 0
+
+    If Left$(metadataText, Len(PHOTO_SOURCE_META_PREFIX)) = PHOTO_SOURCE_META_PREFIX Then
+        sourcePath = Trim$(Mid$(metadataText, Len(PHOTO_SOURCE_META_PREFIX) + 1))
+    End If
+
+    ' Pictures inserted with "Link to File" expose their current source via
+    ' LinkFormat. Embedded pictures do not, which is why metadata is stamped.
+    If sourcePath = vbNullString Then
+        On Error Resume Next
+        sourcePath = Trim$(CStr(oneShape.LinkFormat.SourceFullName))
+        On Error GoTo 0
+    End If
+
+    GetPhotoSourceFromShape = sourcePath
+End Function
+
+Private Sub StampPhotoSourceMetadata( _
+    ByVal oneShape As Object, _
+    ByVal sourcePath As String)
+
+    If Trim$(sourcePath) = vbNullString Then Exit Sub
+
+    On Error Resume Next
+    oneShape.AlternativeText = PHOTO_SOURCE_META_PREFIX & Trim$(sourcePath)
+    On Error GoTo 0
+End Sub
+
+Private Function ShapeOverlapArea( _
+    ByVal oneShape As Object, _
+    ByVal targetRange As Range) As Double
+
+    Dim leftEdge As Double
+    Dim topEdge As Double
+    Dim rightEdge As Double
+    Dim bottomEdge As Double
+    Dim rangeRight As Double
+    Dim rangeBottom As Double
+    Dim shapeRight As Double
+    Dim shapeBottom As Double
+
+    rangeRight = targetRange.Left + targetRange.Width
+    rangeBottom = targetRange.Top + targetRange.Height
+    shapeRight = oneShape.Left + oneShape.Width
+    shapeBottom = oneShape.Top + oneShape.Height
+
+    If oneShape.Left > targetRange.Left Then
+        leftEdge = oneShape.Left
+    Else
+        leftEdge = targetRange.Left
+    End If
+
+    If oneShape.Top > targetRange.Top Then
+        topEdge = oneShape.Top
+    Else
+        topEdge = targetRange.Top
+    End If
+
+    If shapeRight < rangeRight Then
+        rightEdge = shapeRight
+    Else
+        rightEdge = rangeRight
+    End If
+
+    If shapeBottom < rangeBottom Then
+        bottomEdge = shapeBottom
+    Else
+        bottomEdge = rangeBottom
+    End If
+
+    If rightEdge > leftEdge And bottomEdge > topEdge Then
+        ShapeOverlapArea = (rightEdge - leftEdge) * (bottomEdge - topEdge)
+    End If
+End Function
+
+Private Function FindAutomationConfigRow(ByVal wb As Workbook, ByVal reportName As String) As Long
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    Set ws = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        If StrComp(Trim$(CStr(ws.Cells(rowIndex, "A").Value)), reportName, vbTextCompare) = 0 Then
+            FindAutomationConfigRow = rowIndex
+            Exit Function
+        End If
+    Next rowIndex
+End Function
+
+Private Function ResolvePhotoTargetConfiguration( _
+    ByVal wb As Workbook, _
+    ByVal logicalReportName As String, _
+    ByVal configuredLeftArea As String, _
+    ByVal configuredRightArea As String, _
+    ByRef targetReportName As String, _
+    ByRef headerCell As String, _
+    ByRef effectiveLeftArea As String, _
+    ByRef effectiveRightArea As String) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim logicalConfigRow As Long
+    Dim targetConfigRow As Long
+    Dim sharedReportName As String
+    Dim normalizedName As String
+
+    targetReportName = Trim$(logicalReportName)
+    headerCell = vbNullString
+    effectiveLeftArea = Trim$(configuredLeftArea)
+    effectiveRightArea = Trim$(configuredRightArea)
+
+    If WorksheetExists(wb, SETTINGS_SHEET) Then
+        Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+        logicalConfigRow = FindAutomationConfigRow(wb, targetReportName)
+
+        If logicalConfigRow > 0 Then
+            headerCell = Trim$(CStr(settingsWs.Cells(logicalConfigRow, "E").Value))
+        End If
+    End If
+
+    If Not WorksheetExists(wb, targetReportName) Then
+        normalizedName = LCase$(targetReportName)
+
+        ' WLTC and NEDC fuel-consumption reports may be removed from a compact
+        ' workbook because both use the normal exhaust report/photo page.
+        If InStr(1, normalizedName, "wltc", vbTextCompare) > 0 Or _
+           InStr(1, normalizedName, "nedc", vbTextCompare) > 0 Then
+
+            sharedReportName = U("6392,6C14")
+
+            If WorksheetExists(wb, sharedReportName) Then
+                targetReportName = sharedReportName
+
+                If Not settingsWs Is Nothing Then
+                    targetConfigRow = FindAutomationConfigRow(wb, sharedReportName)
+
+                    If targetConfigRow > 0 Then
+                        headerCell = Trim$(CStr(settingsWs.Cells(targetConfigRow, "E").Value))
+                        effectiveLeftArea = Trim$(CStr(settingsWs.Cells(targetConfigRow, "F").Value))
+                        effectiveRightArea = Trim$(CStr(settingsWs.Cells(targetConfigRow, "G").Value))
+                    End If
+                End If
+            End If
+        End If
+    End If
+
+    If Not WorksheetExists(wb, targetReportName) Then Exit Function
+
+    ' V73: the title position is authoritative for every report. The stored
+    ' coordinates are retained only for compatibility/display and are no
+    ' longer used as the insertion target.
+    ResolvePhotoTargetConfiguration = FindPhotoLayoutByTitle( _
+        wb.Worksheets(targetReportName), headerCell, _
+        effectiveLeftArea, effectiveRightArea)
+End Function
+
+Private Function FindPhotoLayoutByTitle( _
+    ByVal ws As Worksheet, _
+    ByRef headerCell As String, _
+    ByRef leftArea As String, _
+    ByRef rightArea As String) As Boolean
+
+    Dim usedArea As Range
+    Dim searchCell As Range
+    Dim titleCell As Range
+    Dim titleArea As Range
+    Dim printAreaRange As Range
+    Dim rowRange As Range
+    Dim startRow As Long
+    Dim endRow As Long
+    Dim bottomRow As Long
+    Dim leftColumn As Long
+    Dim rightColumn As Long
+    Dim splitColumn As Long
+    Dim totalColumns As Long
+    Dim rowIndex As Long
+    Dim cellText As String
+    Dim isExactTitle As Boolean
+    Dim exactTitleCell As Range
+    Dim compatibleTitleCell As Range
+
+    headerCell = vbNullString
+    leftArea = vbNullString
+    rightArea = vbNullString
+
+    Set usedArea = GetEffectiveReportOutputRange(ws)
+    If usedArea Is Nothing Then Exit Function
+
+    ' Prefer the exact heading "Appendix 2: Test Photos". To make the same
+    ' rule work for every report template, also accept a heading whose section
+    ' number differs, such as Appendix 4 or Chapter IV. Plain body text that
+    ' merely contains "Test Photos" is deliberately rejected.
+    For Each searchCell In usedArea.Cells
+        If IsRangeEligibleForReportOutput(ws, searchCell) Then
+            If Not IsError(searchCell.Value2) Then
+                cellText = CStr(searchCell.Value2)
+                isExactTitle = False
+
+                If IsDetectedPhotoSectionTitle(cellText, isExactTitle) Then
+                    If isExactTitle Then
+                        Set exactTitleCell = searchCell
+                    Else
+                        Set compatibleTitleCell = searchCell
+                    End If
+                End If
+            End If
+        End If
+    Next searchCell
+
+    If Not exactTitleCell Is Nothing Then
+        Set titleCell = exactTitleCell
+    ElseIf Not compatibleTitleCell Is Nothing Then
+        Set titleCell = compatibleTitleCell
+    Else
+        Exit Function
+    End If
+
+    If titleCell.MergeCells Then
+        Set titleArea = titleCell.MergeArea
+    Else
+        Set titleArea = titleCell
+    End If
+
+    leftColumn = titleArea.Column
+    rightColumn = titleArea.Column + titleArea.Columns.Count - 1
+    totalColumns = rightColumn - leftColumn + 1
+    If totalColumns < 2 Then Exit Function
+
+    startRow = titleArea.Row + titleArea.Rows.Count
+
+    Set printAreaRange = usedArea
+    bottomRow = printAreaRange.Row + printAreaRange.Rows.Count - 1
+
+    If bottomRow < startRow Then Exit Function
+    endRow = bottomRow
+
+    ' The first non-empty row below the title is the next section or footer.
+    ' The photo area therefore ends on the preceding row.
+    For rowIndex = startRow To bottomRow
+        Set rowRange = ws.Range( _
+            ws.Cells(rowIndex, leftColumn), ws.Cells(rowIndex, rightColumn))
+
+        If OutputRowHasVisibleContent(ws, rowRange) Then
+            endRow = rowIndex - 1
+            Exit For
+        End If
+    Next rowIndex
+
+    If endRow < startRow Then Exit Function
+
+    splitColumn = leftColumn + ((totalColumns + 1) \ 2) - 1
+    If splitColumn >= rightColumn Then Exit Function
+
+    headerCell = titleCell.Address(False, False)
+    leftArea = ws.Range( _
+        ws.Cells(startRow, leftColumn), _
+        ws.Cells(endRow, splitColumn)).Address(False, False)
+    rightArea = ws.Range( _
+        ws.Cells(startRow, splitColumn + 1), _
+        ws.Cells(endRow, rightColumn)).Address(False, False)
+
+    FindPhotoLayoutByTitle = True
+End Function
+
+Private Function NormalizePhotoSectionTitleText(ByVal rawText As String) As String
+
+    Dim normalizedText As String
+
+    normalizedText = CStr(rawText)
+    normalizedText = Replace(normalizedText, vbCr, vbNullString)
+    normalizedText = Replace(normalizedText, vbLf, vbNullString)
+    normalizedText = Replace(normalizedText, vbTab, vbNullString)
+    normalizedText = Replace(normalizedText, " ", vbNullString)
+    normalizedText = Replace(normalizedText, U("3000"), vbNullString)
+    normalizedText = Replace(normalizedText, Chr$(160), vbNullString)
+    normalizedText = Replace(normalizedText, ":", U("FF1A"))
+    normalizedText = Replace(normalizedText, U("FE55"), U("FF1A"))
+
+    NormalizePhotoSectionTitleText = Trim$(normalizedText)
+End Function
+
+Private Function IsPhotoSectionNumberToken(ByVal tokenText As String) As Boolean
+
+    Dim characterIndex As Long
+    Dim oneCharacter As String
+    Dim allowedChineseNumbers As String
+
+    tokenText = Trim$(tokenText)
+    If tokenText = vbNullString Then Exit Function
+    If Len(tokenText) > 4 Then Exit Function
+
+    allowedChineseNumbers = U("96F6,4E00,4E8C,4E09,56DB,4E94,516D,4E03,516B,4E5D,5341")
+
+    For characterIndex = 1 To Len(tokenText)
+        oneCharacter = Mid$(tokenText, characterIndex, 1)
+
+        If oneCharacter < "0" Or oneCharacter > "9" Then
+            If InStr(1, allowedChineseNumbers, oneCharacter, vbBinaryCompare) = 0 Then
+                Exit Function
+            End If
+        End If
+    Next characterIndex
+
+    IsPhotoSectionNumberToken = True
+End Function
+
+Private Function OutputRowHasVisibleContent( _
+    ByVal ws As Worksheet, _
+    ByVal rowRange As Range) As Boolean
+
+    Dim outputRange As Range
+    Dim visiblePart As Range
+    Dim currentCell As Range
+
+    On Error GoTo InvalidRow
+
+    If rowRange Is Nothing Then Exit Function
+    If rowRange.EntireRow.Hidden Then Exit Function
+
+    Set outputRange = GetEffectiveReportOutputRange(ws)
+    If outputRange Is Nothing Then Exit Function
+    Set visiblePart = Intersect(rowRange, outputRange)
+    If visiblePart Is Nothing Then Exit Function
+
+    For Each currentCell In visiblePart.Cells
+        If Not currentCell.EntireColumn.Hidden Then
+            If currentCell.HasFormula Then
+                OutputRowHasVisibleContent = True
+                Exit Function
+            End If
+
+            If IsError(currentCell.Value) Then
+                OutputRowHasVisibleContent = True
+                Exit Function
+            End If
+
+            If Len(Trim$(CStr(currentCell.Value2))) > 0 Then
+                OutputRowHasVisibleContent = True
+                Exit Function
+            End If
+        End If
+    Next currentCell
+    Exit Function
+
+InvalidRow:
+    OutputRowHasVisibleContent = False
+End Function
+
+Private Function IsDetectedPhotoSectionTitle( _
+    ByVal rawText As String, _
+    ByRef isExactTitle As Boolean) As Boolean
+
+    Dim normalizedText As String
+    Dim exactTitle As String
+    Dim photoText As String
+    Dim appendixText As String
+    Dim prefixText As String
+    Dim numberToken As String
+    Dim separatorText As String
+
+    isExactTitle = False
+    normalizedText = NormalizePhotoSectionTitleText(rawText)
+    exactTitle = U("9644,5F55,0032,FF1A,68C0,6D4B,7167,7247")
+    photoText = U("68C0,6D4B,7167,7247")
+    appendixText = U("9644,5F55")
+
+    If StrComp(normalizedText, exactTitle, vbTextCompare) = 0 Then
+        isExactTitle = True
+        IsDetectedPhotoSectionTitle = True
+        Exit Function
+    End If
+
+    If Len(normalizedText) <= Len(photoText) Then Exit Function
+    If StrComp(Right$(normalizedText, Len(photoText)), photoText, vbTextCompare) <> 0 Then Exit Function
+
+    prefixText = Left$(normalizedText, Len(normalizedText) - Len(photoText))
+
+    ' Compatible appendix headings, for example Appendix 4: Test Photos.
+    If Left$(prefixText, Len(appendixText)) = appendixText Then
+        If Right$(prefixText, 1) = U("FF1A") Then
+            numberToken = Mid$( _
+                prefixText, Len(appendixText) + 1, _
+                Len(prefixText) - Len(appendixText) - 1)
+
+            If IsPhotoSectionNumberToken(numberToken) Then
+                IsDetectedPhotoSectionTitle = True
+                Exit Function
+            End If
+        End If
+    End If
+
+    ' Compatible chapter headings, for example IV. Test Photos or 4. Test Photos.
+    separatorText = Right$(prefixText, 1)
+    If separatorText = "." Or _
+       separatorText = U("FF0E") Or _
+       separatorText = U("3002") Or _
+       separatorText = U("3001") Then
+
+        numberToken = Left$(prefixText, Len(prefixText) - 1)
+        If IsPhotoSectionNumberToken(numberToken) Then
+            IsDetectedPhotoSectionTitle = True
+        End If
+    End If
+End Function
+
+Private Function BuildPhotoTargetWarning( _
+    ByVal wb As Workbook, _
+    ByVal logicalReportName As String, _
+    ByVal targetReportName As String) As String
+
+    Dim displayName As String
+
+    displayName = Trim$(logicalReportName)
+    If displayName = vbNullString Then displayName = Trim$(targetReportName)
+
+    If Trim$(targetReportName) = vbNullString Or _
+       Not WorksheetExists(wb, targetReportName) Then
+
+        BuildPhotoTargetWarning = displayName & _
+            U("FF1A,62A5,544A,5DE5,4F5C,8868,4E0D,5B58,5728,FF0C,5DF2,8DF3,8FC7,56FE,7247,63D2,5165,3002")
+    Else
+        BuildPhotoTargetWarning = displayName & _
+            U("FF08,5DE5,4F5C,8868,FF1A") & targetReportName & U("FF09") & _
+            U("FF1A,672A,627E,5230,6709,6548,7684,201C,9644,5F55,0032,FF1A,68C0,6D4B,7167,7247,201D,6807,9898,6216,6807,9898,4E0B,65B9,53EF,7528,56FE,7247,533A,FF0C,5DF2,8DF3,8FC7,56FE,7247,63D2,5165,3002")
+    End If
+End Function
+
+Private Function PhotoTargetRangesAreValid( _
+    ByVal ws As Worksheet, _
+    ByVal leftArea As String, _
+    ByVal rightArea As String, _
+    ByRef leftRange As Range, _
+    ByRef rightRange As Range) As Boolean
+
+    Set leftRange = Nothing
+    Set rightRange = Nothing
+
+    If Trim$(leftArea) = vbNullString Or Trim$(rightArea) = vbNullString Then Exit Function
+
+    On Error Resume Next
+    Set leftRange = ws.Range(leftArea)
+    Set rightRange = ws.Range(rightArea)
+    On Error GoTo 0
+
+    If leftRange Is Nothing Or rightRange Is Nothing Then Exit Function
+    If Not RangeIsFullyInsideEffectiveOutput(ws, leftRange) Then Exit Function
+    If Not RangeIsFullyInsideEffectiveOutput(ws, rightRange) Then Exit Function
+    If RangeHasNoVisibleCells(leftRange) Then Exit Function
+    If RangeHasNoVisibleCells(rightRange) Then Exit Function
+
+    PhotoTargetRangesAreValid = True
+End Function
+
+Private Function RangeIsFullyInsideEffectiveOutput( _
+    ByVal ws As Worksheet, _
+    ByVal targetRange As Range) As Boolean
+
+    Dim outputRange As Range
+    Dim overlapRange As Range
+
+    On Error GoTo InvalidRange
+    Set outputRange = GetEffectiveReportOutputRange(ws)
+    If outputRange Is Nothing Then Exit Function
+    Set overlapRange = Intersect(targetRange, outputRange)
+    If overlapRange Is Nothing Then Exit Function
+
+    RangeIsFullyInsideEffectiveOutput = _
+        (overlapRange.Cells.Count = targetRange.Cells.Count)
+    Exit Function
+
+InvalidRange:
+    RangeIsFullyInsideEffectiveOutput = False
+End Function
+
+Private Function RangeHasNoVisibleCells(ByVal targetRange As Range) As Boolean
+
+    Dim currentCell As Range
+
+    On Error GoTo InvalidRange
+    For Each currentCell In targetRange.Cells
+        If Not currentCell.EntireRow.Hidden And _
+           Not currentCell.EntireColumn.Hidden Then
+            Exit Function
+        End If
+    Next currentCell
+
+    RangeHasNoVisibleCells = True
+    Exit Function
+
+InvalidRange:
+    RangeHasNoVisibleCells = True
+End Function
+
+Private Function ValidateAllPhotoMappings(ByVal wb As Workbook, ByRef details As String) As Boolean
+
+    Dim ws As Worksheet
+    Dim reportWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configRow As Long
+    Dim reportName As String
+    Dim targetReportName As String
+    Dim headerCell As String
+    Dim photoMode As String
+    Dim leftArea As String
+    Dim rightArea As String
+    Dim effectiveLeftArea As String
+    Dim effectiveRightArea As String
+    Dim leftPath As String
+    Dim rightPath As String
+    Dim rowValid As Boolean
+    Dim leftTestRange As Range
+    Dim rightTestRange As Range
+
+    details = vbNullString
+
+    ' Photos are optional. If the mapping sheet does not exist, generation can continue.
+    If Not WorksheetExists(wb, PhotoMapSheetName()) Then
+        ValidateAllPhotoMappings = True
+        Exit Function
+    End If
+
+    Set ws = wb.Worksheets(PhotoMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+
+    For rowIndex = FirstPhotoMapRow() To lastRow
+        reportName = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+        photoMode = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+        leftArea = Trim$(CStr(ws.Cells(rowIndex, "D").Value))
+        rightArea = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+        leftPath = Trim$(CStr(ws.Cells(rowIndex, "K").Value))
+        rightPath = Trim$(CStr(ws.Cells(rowIndex, "L").Value))
+        rowValid = True
+
+        ' No photo selected: valid and silently skipped.
+        If leftPath = vbNullString And rightPath = vbNullString Then
+            UpdatePhotoRowStatus ws, rowIndex
+            GoTo NextPhotoValidationRow
+        End If
+
+        configRow = FindAutomationConfigRow(wb, reportName)
+
+        ' Validate only selected photos for reports that are configured for photo insertion.
+        If configRow > 0 And ShouldInsertSelectedPhoto(photoMode, leftPath, rightPath) Then
+            If Not ResolvePhotoTargetConfiguration( _
+                wb, reportName, leftArea, rightArea, targetReportName, _
+                headerCell, effectiveLeftArea, effectiveRightArea) Then
+
+                AppendLog details, _
+                    BuildPhotoTargetWarning(wb, reportName, targetReportName)
+                rowValid = False
+            Else
+                Set reportWs = wb.Worksheets(targetReportName)
+
+                If Not PhotoTargetRangesAreValid( _
+                    reportWs, effectiveLeftArea, effectiveRightArea, _
+                    leftTestRange, rightTestRange) Then
+
+                    If leftTestRange Is Nothing Then
+                        AppendLog details, reportName & U("FF1A,5DE6,56FE,533A,57DF,65E0,6548,FF1A") & effectiveLeftArea
+                    End If
+
+                    If rightTestRange Is Nothing Then
+                        AppendLog details, reportName & U("FF1A,53F3,56FE,533A,57DF,65E0,6548,FF1A") & effectiveRightArea
+                    End If
+
+                    rowValid = False
+                End If
+            End If
+
+            If leftPath <> vbNullString And Dir(leftPath) = vbNullString Then
+                AppendLog details, reportName & U("FF1A,5DE6,56FE,6587,4EF6,4E0D,5B58,5728,FF1A") & leftPath
+                rowValid = False
+            End If
+            If rightPath <> vbNullString And Dir(rightPath) = vbNullString Then
+                AppendLog details, reportName & U("FF1A,53F3,56FE,6587,4EF6,4E0D,5B58,5728,FF1A") & rightPath
+                rowValid = False
+            End If
+        End If
+
+        If rowValid Then
+            UpdatePhotoRowStatus ws, rowIndex
+        Else
+            ws.Cells(rowIndex, "H").Value = U("9700,5904,7406")
+        End If
+
+NextPhotoValidationRow:
+        Set reportWs = Nothing
+        Set leftTestRange = Nothing
+        Set rightTestRange = Nothing
+        targetReportName = vbNullString
+        effectiveLeftArea = vbNullString
+        effectiveRightArea = vbNullString
+    Next rowIndex
+
+    ValidateAllPhotoMappings = (details = vbNullString)
+End Function
+
+Private Sub InsertConfiguredVehiclePhotos(ByVal wb As Workbook, ByRef photoLog As String)
+
+    Dim mapWs As Worksheet
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configRow As Long
+    Dim reportName As String
+    Dim targetReportName As String
+    Dim headerCell As String
+    Dim photoMode As String
+    Dim leftArea As String
+    Dim rightArea As String
+    Dim effectiveLeftArea As String
+    Dim effectiveRightArea As String
+    Dim leftPath As String
+    Dim rightPath As String
+    Dim singlePhoto As String
+    Dim leftTargetRange As Range
+    Dim rightTargetRange As Range
+
+    If Not WorksheetExists(wb, PhotoMapSheetName()) Then
+        Exit Sub
+    End If
+
+    Set mapWs = wb.Worksheets(PhotoMapSheetName())
+    lastRow = mapWs.Cells(mapWs.Rows.Count, "B").End(xlUp).Row
+
+    For rowIndex = FirstPhotoMapRow() To lastRow
+        reportName = Trim$(CStr(mapWs.Cells(rowIndex, "B").Value))
+        photoMode = Trim$(CStr(mapWs.Cells(rowIndex, "C").Value))
+        leftArea = Trim$(CStr(mapWs.Cells(rowIndex, "D").Value))
+        rightArea = Trim$(CStr(mapWs.Cells(rowIndex, "E").Value))
+        leftPath = Trim$(CStr(mapWs.Cells(rowIndex, "K").Value))
+        rightPath = Trim$(CStr(mapWs.Cells(rowIndex, "L").Value))
+
+        configRow = FindAutomationConfigRow(wb, reportName)
+
+        If configRow > 0 And ShouldInsertSelectedPhoto(photoMode, leftPath, rightPath) Then
+            If ResolvePhotoTargetConfiguration( _
+                wb, reportName, leftArea, rightArea, targetReportName, _
+                headerCell, effectiveLeftArea, effectiveRightArea) Then
+
+                Set ws = wb.Worksheets(targetReportName)
+
+                ' V73: ranges were dynamically derived from the detected-photo title.
+                If Not PhotoTargetRangesAreValid( _
+                    ws, effectiveLeftArea, effectiveRightArea, _
+                    leftTargetRange, rightTargetRange) Then
+
+                    If leftTargetRange Is Nothing Then
+                        AppendLog photoLog, reportName & U("FF1A,5DE6,56FE,533A,57DF,65E0,6548,FF1A") & effectiveLeftArea
+                    End If
+
+                    If rightTargetRange Is Nothing Then
+                        AppendLog photoLog, reportName & U("FF1A,53F3,56FE,533A,57DF,65E0,6548,FF1A") & effectiveRightArea
+                    End If
+
+                    GoTo NextConfiguredPhoto
+                End If
+
+                If leftPath = vbNullString And rightPath = vbNullString Then
+                    GoTo NextConfiguredPhoto
+                Else
+                    ReplaceAutoPhotosSafely ws, leftPath, rightPath, _
+                        effectiveLeftArea, effectiveRightArea
+                End If
+            Else
+                AppendLog photoLog, _
+                    BuildPhotoTargetWarning(wb, reportName, targetReportName)
+            End If
+        End If
+
+NextConfiguredPhoto:
+        Set ws = Nothing
+        Set leftTargetRange = Nothing
+        Set rightTargetRange = Nothing
+        targetReportName = vbNullString
+        effectiveLeftArea = vbNullString
+        effectiveRightArea = vbNullString
+        singlePhoto = vbNullString
+    Next rowIndex
+End Sub
+
+Private Sub RefreshConfiguredLinksAndRecalculate( _
+    ByVal wb As Workbook, _
+    ByRef refreshLog As String)
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim actionText As String
+    Dim linkType As String
+    Dim newSource As String
+    Dim currentSource As String
+    Dim excelLinkType As XlLinkType
+    Dim failureText As String
+    Dim linkFailureCount As Long
+    Dim failureNumber As Long
+    Dim failureDescription As String
+    Dim refreshAllDetail As String
+
+    refreshLog = vbNullString
+
+    If WorksheetExists(wb, LinkMapSheetName()) Then
+        Set ws = wb.Worksheets(LinkMapSheetName())
+        lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+        For rowIndex = FirstLinkMapRow() To lastRow
+            actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+
+            If actionText = U("66FF,6362") Then
+                linkType = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+                newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+
+                If linkType = U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F") Then
+                    excelLinkType = xlLinkTypeExcelLinks
+                ElseIf linkType = U("004F,004C,0045,94FE,63A5") Then
+                    excelLinkType = xlLinkTypeOLELinks
+                Else
+                    AppendLog refreshLog, _
+                        U("8DF3,8FC7,65E0,6CD5,8BC6,522B,7684,94FE,63A5,7C7B,578B,FF08,7B2C") & CStr(rowIndex) & _
+                        U("884C,FF09,FF1A") & linkType
+                    GoTo NextRefreshMapping
+                End If
+
+                currentSource = ResolveCurrentLinkSource( _
+                    wb, newSource, excelLinkType)
+
+                If currentSource = vbNullString Then
+                    linkFailureCount = linkFailureCount + 1
+                    AppendLog refreshLog, _
+                        U("94FE,63A5,66F4,65B0,5931,8D25,FF08,7B2C") & CStr(rowIndex) & _
+                        U("884C,FF09,FF1A,5DE5,4F5C,7C3F,4E2D,672A,627E,5230,65B0,94FE,63A5,6E90,0020") & newSource
+                Else
+                    failureText = vbNullString
+                    If TryUpdateWorkbookLink( _
+                        wb, currentSource, excelLinkType, failureText) Then
+                        If failureText = vbNullString Then
+                            AppendLog refreshLog, _
+                                U("94FE,63A5,66F4,65B0,6210,529F,FF1A") & currentSource
+                        Else
+                            AppendLog refreshLog, _
+                                U("94FE,63A5,66F4,65B0,5B8C,6210,FF08,56DE,9000,6A21,5F0F,FF09,FF1A") & _
+                                currentSource & " - " & failureText
+                        End If
+                    Else
+                        linkFailureCount = linkFailureCount + 1
+                        AppendLog refreshLog, _
+                            U("94FE,63A5,66F4,65B0,5931,8D25,FF1A") & currentSource & _
+                            " - " & failureText
+                    End If
+                End If
+            End If
+NextRefreshMapping:
+        Next rowIndex
+    End If
+
+    If linkFailureCount > 0 Then
+        Err.Raise vbObjectError + 1710, , _
+            U("5171,6709") & CStr(linkFailureCount) & _
+            U("4E2A,5916,90E8,94FE,63A5,66F4,65B0,5931,8D25,FF0C,5DF2,505C,6B62,751F,6210,FF0C,8BE6,60C5,8BF7,67E5,770B,5904,7406,65E5,5FD7,3002")
+    End If
+
+    On Error GoTo RefreshFailed
+
+    If RunWorkbookRefreshAll(wb, refreshAllDetail) Then
+        AppendLog refreshLog, U("0052,0065,0066,0072,0065,0073,0068,0041,006C,006C,5DF2,5B8C,6210,3002")
+    Else
+        AppendLog refreshLog, _
+            U("0052,0065,0066,0072,0065,0073,0068,0041,006C,006C,4E0D,53EF,7528,FF0C,5DF2,8DF3,8FC7,FF1A") & refreshAllDetail
+    End If
+
+    WaitForAsyncQueries
+    AppendLog refreshLog, U("5F02,6B65,67E5,8BE2,7B49,5F85,5DF2,5B8C,6210,3002")
+
+    Application.Calculation = xlCalculationManual
+    RunFullRecalculation
+    WaitForCalculationComplete
+    AppendLog refreshLog, U("0043,0061,006C,0063,0075,006C,0061,0074,0065,0046,0075,006C,006C,0052,0065,0062,0075,0069,006C,0064,5DF2,5B8C,6210,3002")
+
+    Application.Calculation = xlCalculationManual
+    Exit Sub
+
+RefreshFailed:
+    failureNumber = Err.Number
+    failureDescription = Err.Description
+    AppendLog refreshLog, _
+        U("5237,65B0,6216,5B8C,6574,8BA1,7B97,5931,8D25,FF1A") & CStr(failureNumber) & _
+        " - " & failureDescription
+    Err.Raise failureNumber, , failureDescription
+End Sub
+
+Private Function TryUpdateWorkbookLink( _
+    ByVal wb As Workbook, _
+    ByVal linkSource As String, _
+    ByVal linkType As XlLinkType, _
+    ByRef failureText As String) As Boolean
+
+    Dim firstFailureNumber As Long
+    Dim firstFailureDescription As String
+    Dim fallbackFailureNumber As Long
+    Dim fallbackFailureDescription As String
+    Dim sourceWb As Workbook
+    Dim candidateWb As Workbook
+    Dim openedByCode As Boolean
+    Dim normalizedSource As String
+
+    failureText = vbNullString
+
+    On Error GoTo UpdateFailed
+
+    ' Normal path: update the exact source returned by LinkSources.
+    wb.UpdateLink Name:=linkSource, Type:=linkType
+    TryUpdateWorkbookLink = True
+    Exit Function
+
+UpdateFailed:
+    firstFailureNumber = Err.Number
+    firstFailureDescription = Err.Description
+    Err.Clear
+
+    ' Excel occasionally returns 1004 after ChangeLink even though the new
+    ' source is valid. Opening the source read-only and rebuilding formulas is
+    ' a safer fallback than aborting the whole report generation process.
+    If linkType <> xlLinkTypeExcelLinks Then GoTo FallbackUnavailable
+    If Trim$(linkSource) = vbNullString Then GoTo FallbackUnavailable
+    If Not FilePathExists(linkSource) Then GoTo FallbackUnavailable
+
+    On Error GoTo FallbackFailed
+
+    normalizedSource = NormalizeLinkText(linkSource)
+
+    For Each candidateWb In Application.Workbooks
+        If StrComp( _
+            NormalizeLinkText(candidateWb.FullName), _
+            normalizedSource, _
+            vbTextCompare) = 0 Then
+
+            Set sourceWb = candidateWb
+            Exit For
+        End If
+    Next candidateWb
+
+    If sourceWb Is Nothing Then
+        Set sourceWb = modOfficeSafety.OpenWorkbookSafely( _
+            linkSource, 0, True, True, False, False)
+        openedByCode = True
+    End If
+
+    wb.Calculate
+    RunFullRecalculation
+    WaitForCalculationComplete
+
+    If openedByCode Then sourceWb.Close SaveChanges:=False
+
+    failureText = _
+        CStr(firstFailureNumber) & " - " & firstFailureDescription & _
+        U("FF1B,5DF2,91C7,7528,6253,5F00,6E90,6587,4EF6,5E76,5B8C,5168,91CD,7B97,7684,56DE,9000,65B9,5F0F,3002")
+    TryUpdateWorkbookLink = True
+    Exit Function
+
+FallbackUnavailable:
+    failureText = CStr(firstFailureNumber) & " - " & firstFailureDescription
+    TryUpdateWorkbookLink = False
+    Exit Function
+
+FallbackFailed:
+    fallbackFailureNumber = Err.Number
+    fallbackFailureDescription = Err.Description
+
+    On Error Resume Next
+    If openedByCode And Not sourceWb Is Nothing Then
+        sourceWb.Close SaveChanges:=False
+    End If
+    On Error GoTo 0
+
+    failureText = _
+        CStr(firstFailureNumber) & " - " & firstFailureDescription & _
+        U("FF1B,56DE,9000,5237,65B0,5931,8D25,FF1A") & CStr(fallbackFailureNumber) & _
+        " - " & fallbackFailureDescription
+    TryUpdateWorkbookLink = False
+End Function
+
+Private Function BuildLogPreview( _
+    ByVal logText As String, _
+    Optional ByVal maxCharacters As Long = 1400) As String
+
+    If maxCharacters < 200 Then maxCharacters = 200
+
+    logText = Trim$(logText)
+    If logText = vbNullString Then
+        BuildLogPreview = U("FF08,65E0,65E5,5FD7,8BB0,5F55,FF09")
+    ElseIf Len(logText) <= maxCharacters Then
+        BuildLogPreview = logText
+    Else
+        BuildLogPreview = Left$(logText, maxCharacters) & vbCrLf & _
+            U("2026,2026,65E5,5FD7,8F83,957F,FF0C,4EE5,4E0A,4E3A,524D") & CStr(maxCharacters) & U("4E2A,5B57,7B26,3002")
+    End If
+End Function
+'--------------------------------------------------------------------
+' Final report generation from the current, manually adjusted workbook.
+' It does not replace links or reinsert pictures.
+'--------------------------------------------------------------------
+Public Sub GenerateFinalReportsFromCurrentWorkbook()
+
+    Dim packageResult As Object
+
+    Set packageResult = modReportPackage.ExecuteReportPackage( _
+        ThisWorkbook, "BATCH")
+End Sub
+
+Public Sub ExecuteBatchReportPackageCore(ByVal packageResult As Object)
+
+    Dim proofLog As String
+    Dim exportLog As String
+    Dim validationLog As String
+    Dim linkResidualLog As String
+    Dim proofIssueCount As Long
+    Dim proofErrorCount As Long
+    Dim proofMileageIssueCount As Long
+    Dim formulaIssueCount As Long
+    Dim pdfCount As Long
+    Dim pdfOutputFolder As String
+    Dim oldCalculation As XlCalculation
+    Dim oldScreenUpdating As Boolean
+    Dim oldDisplayAlerts As Boolean
+    Dim officeState As Object
+    Dim stateCaptured As Boolean
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo ErrorHandler
+
+    EnsureChineseHelperSheetNames
+
+    If ThisWorkbook.Path = vbNullString Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "WORKBOOK_NOT_SAVED", "The workbook must be saved before report package output."
+        MsgBox U("8BF7,5148,4FDD,5B58,5F53,524D,0058,004C,0053,004D,6587,4EF6,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    pdfOutputFolder = PickFolder(U("8BF7,9009,62E9,0050,0044,0046,62A5,544A,8F93,51FA,6587,4EF6,5939"))
+    If pdfOutputFolder = vbNullString Then
+        modReportPackage.MarkReportPackageCancelled packageResult, _
+            "The user cancelled PDF output folder selection."
+        Exit Sub
+    End If
+
+    oldCalculation = Application.Calculation
+    oldScreenUpdating = Application.ScreenUpdating
+    oldDisplayAlerts = Application.DisplayAlerts
+    Set officeState = modOfficeSafety.CaptureExcelState()
+    stateCaptured = True
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationAutomatic
+    Application.StatusBar = U("6B63,5728,6821,5BF9,62A5,544A,5E76,51C6,5907,751F,6210,0050,0044,0046,2026,2026")
+
+    RunFullRecalculation
+    WaitForCalculationComplete
+
+    If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        If Not ValidateNoResidualReplacedLinks( _
+            ThisWorkbook, linkResidualLog) Then
+
+            modReportPackage.MarkReportPackageBlocked packageResult, _
+                "RESIDUAL_EXTERNAL_LINK", BuildLogPreview(linkResidualLog)
+            Err.Raise vbObjectError + 1821, , _
+                U("62A5,544A,751F,6210,524D,68C0,53D1,73B0,65E7,94FE,63A5,6B8B,7559,FF0C,5DF2,505C,6B62,751F,6210,3002") & vbCrLf & _
+                BuildLogPreview(linkResidualLog)
+        End If
+    End If
+
+    PrepareRecordFormForOutput ThisWorkbook, validationLog
+    CheckCoreParameters ThisWorkbook, validationLog
+    formulaIssueCount = CheckFormulaErrors(ThisWorkbook, validationLog)
+
+    If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "PRE_EXPORT_VALIDATION", BuildLogPreview(validationLog)
+        Err.Raise vbObjectError + 1804, , _
+            U("62A5,544A,5B58,5728,5FC5,586B,9879,6216,516C,5F0F,9519,8BEF,FF0C,5DF2,505C,6B62,751F,6210,FF1A") & _
+            vbCrLf & BuildLogPreview(validationLog)
+    End If
+
+    Application.Calculation = xlCalculationManual
+    RunReportProofreadingIfRequired ThisWorkbook, proofLog, proofIssueCount
+    Application.Calculation = xlCalculationAutomatic
+    proofErrorCount = CountProofreadingErrors(ThisWorkbook)
+    proofMileageIssueCount = CountMileageProofreadingIssues(ThisWorkbook)
+
+    If proofErrorCount > 0 Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "REPORT_PROOFREADING", CStr(proofErrorCount) & " blocking proofreading issue(s)."
+        Err.Raise vbObjectError + 1805, , _
+            U("7B2C,4E8C,6B21,81EA,68C0,53D1,73B0") & " " & CStr(proofErrorCount) & _
+            U("0020,9879,963B,65AD,9519,8BEF,3002,65E5,671F,51B2,7A81,3001,65E5,671F,91CC,7A0B,7269,7406,903B,8F91,9519,8BEF,53CA,5176,4ED6,975E,91CC,7A0B,9519,8BEF,5FC5,987B,5B8C,5168,89E3,51B3,540E,624D,53EF,751F,6210,62A5,544A,3002")
+    End If
+
+    If proofIssueCount > 0 Then
+        Application.ScreenUpdating = True
+        If Not ConfirmNonBlockingProofIssues( _
+            proofIssueCount, proofMileageIssueCount, _
+            U("751F,6210,0050,0044,0046")) Then
+
+            modReportPackage.MarkReportPackageCancelled packageResult, _
+                "The user declined to continue after non-blocking proofreading warnings."
+
+            Application.StatusBar = False
+            Application.ScreenUpdating = oldScreenUpdating
+            Application.DisplayAlerts = oldDisplayAlerts
+            Application.Calculation = oldCalculation
+            modOfficeSafety.RestoreExcelState officeState
+
+            If WorksheetExists(ThisWorkbook, PROOF_SHEET) Then
+                ThisWorkbook.Worksheets(PROOF_SHEET).Activate
+            End If
+            Exit Sub
+        End If
+        Application.ScreenUpdating = False
+    End If
+
+    SaveWorkbookOrRaise ThisWorkbook
+
+    Application.StatusBar = U("6B63,5728,6309,73B0,6709,683C,5F0F,5BFC,51FA,0050,0044,0046,2026,2026")
+    pdfCount = ExportReportsByReportNumber( _
+        ThisWorkbook, pdfOutputFolder, exportLog)
+
+    If IsZeroPdfOutputUnexpected(ThisWorkbook, pdfCount) Then
+        modReportPackage.MarkReportPackageFailed packageResult, _
+            "PDF_OUTPUT_EMPTY", BuildLogPreview(exportLog)
+        Err.Raise vbObjectError + 1801, , _
+            U("6CA1,6709,751F,6210,4EFB,4F55,0050,0044,0046,3002") & vbCrLf & BuildLogPreview(exportLog)
+    End If
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.DisplayAlerts = oldDisplayAlerts
+    Application.Calculation = oldCalculation
+    modOfficeSafety.RestoreExcelState officeState
+
+    modReportPackage.RecordReportPackageArtifact packageResult, _
+        "PDF_FOLDER", pdfOutputFolder, "GENERATED"
+    modReportPackage.MarkReportPackageCompleted packageResult, _
+        "PDFCount=" & CStr(pdfCount) & "; OutputFolder=" & pdfOutputFolder
+
+    MsgBox U("62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
+           U("5F53,524D,5DE5,4F5C,7C3F,6309,73B0,6709,683C,5F0F,76F4,63A5,751F,6210,0050,0044,0046,FF0C,672A,518D,6B21,66FF,6362,94FE,63A5,6216,63D2,5165,56FE,7247,3002") & _
+           vbCrLf & vbCrLf & _
+           U("0050,0044,0046,6587,4EF6,5939,FF1A") & vbCrLf & pdfOutputFolder & vbCrLf & _
+           U("5DF2,751F,6210,0050,0044,0046,6570,91CF,FF1A") & CStr(pdfCount) & vbCrLf & vbCrLf & _
+           U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & BuildLogPreview(exportLog), _
+           vbInformation, U("62A5,544A,751F,6210")
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    modReportPackage.MarkReportPackageFailed packageResult, _
+        "BATCH_EXECUTION_FAILURE", CStr(failureNumber) & " - " & failureText
+
+    On Error Resume Next
+    Application.StatusBar = False
+    If stateCaptured Then
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.DisplayAlerts = oldDisplayAlerts
+        Application.Calculation = oldCalculation
+        modOfficeSafety.RestoreExcelState officeState
+    End If
+    On Error GoTo 0
+
+    MsgBox U("62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & _
+           CStr(failureNumber) & " - " & failureText & _
+           IIf(exportLog = vbNullString, vbNullString, _
+               vbCrLf & vbCrLf & U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & _
+               BuildLogPreview(exportLog)), _
+           vbCritical, U("62A5,544A,751F,6210")
+End Sub
+'--------------------------------------------------------------------
+' V36: generate one selected report only.
+' The user picks a report from a numbered list of the reports that currently
+' carry a report number. Everything else follows the existing full generation
+' flow, and the PDF file name rule is unchanged: <report number>.pdf
+'--------------------------------------------------------------------
+Public Sub GenerateSingleReportFromCurrentWorkbook()
+
+    Dim packageResult As Object
+
+    Set packageResult = modReportPackage.ExecuteReportPackage( _
+        ThisWorkbook, "SINGLE")
+End Sub
+
+Public Sub ExecuteSingleReportPackageCore(ByVal packageResult As Object)
+
+    Dim reportItems As Collection
+    Dim reportItem As Variant
+    Dim promptText As String
+    Dim answer As Variant
+    Dim selectedIndex As Long
+    Dim reportSheetName As String
+    Dim reportNumber As String
+    Dim cleanReportNumber As String
+    Dim reportNumberReference As String
+    Dim pdfOutputFolder As String
+    Dim pdfPath As String
+    Dim proofLog As String
+    Dim proofIssueCount As Long
+    Dim proofErrorCount As Long
+    Dim proofMileageIssueCount As Long
+    Dim formulaIssueCount As Long
+    Dim validationLog As String
+    Dim linkResidualLog As String
+    Dim i As Long
+    Dim failureNumber As Long
+    Dim failureText As String
+    Dim oldCalculation As XlCalculation
+    Dim oldScreenUpdating As Boolean
+    Dim oldDisplayAlerts As Boolean
+    Dim officeState As Object
+
+    On Error GoTo ErrorHandler
+
+    EnsureChineseHelperSheetNames
+
+    ' Captured up front so the error path can always restore the application,
+    ' including failures that happen before the long running work starts.
+    oldCalculation = Application.Calculation
+    oldScreenUpdating = Application.ScreenUpdating
+    oldDisplayAlerts = Application.DisplayAlerts
+    Set officeState = modOfficeSafety.CaptureExcelState()
+
+    If ThisWorkbook.Path = vbNullString Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "WORKBOOK_NOT_SAVED", "The workbook must be saved before report package output."
+        MsgBox U("8BF7,5148,4FDD,5B58,5F53,524D,0058,004C,0053,004D,6587,4EF6,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    Application.Calculation = xlCalculationAutomatic
+    RunFullRecalculation
+    WaitForCalculationComplete
+    Application.Calculation = oldCalculation
+
+    Set reportItems = GetConfiguredReportSheets(ThisWorkbook)
+
+    If reportItems.Count = 0 Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "NO_NUMBERED_REPORTS", "No configured visible report has a usable report number."
+        MsgBox U("5F53,524D,5DE5,4F5C,7C3F,4E2D,6CA1,6709,627E,5230,5E26,62A5,544A,7F16,53F7,7684,62A5,544A,5DE5,4F5C,8868,3002,8BF7,5148,786E,8BA4,201C,81EA,52A8,5316,8BBE,7F6E,201D,4E2D,5DF2,914D,7F6E,62A5,544A,7F16,53F7,5F15,7528,3002"), _
+               vbExclamation, U("751F,6210,5355,4EFD,62A5,544A")
+        Exit Sub
+    End If
+
+    For i = 1 To reportItems.Count
+        reportItem = reportItems(i)
+        promptText = promptText & CStr(i) & ". " & CStr(reportItem(0)) & _
+                     "  [" & CStr(reportItem(1)) & "]" & vbCrLf
+    Next i
+
+    ' Application.InputBox accepts only a 255-character Prompt. Once the
+    ' report list became long enough, it returned Error 2015 and the old code
+    ' exited silently. VBA.InputBox supports the complete numbered list.
+    Do
+        answer = VBA.InputBox( _
+            Prompt:=U("8BF7,8F93,5165,8981,751F,6210,7684,62A5,544A,5E8F,53F7,FF1A") & vbCrLf & vbCrLf & promptText, _
+            Title:=U("751F,6210,5355,4EFD,62A5,544A"))
+
+        If Trim$(CStr(answer)) = vbNullString Then
+            modReportPackage.MarkReportPackageCancelled packageResult, _
+                "The user cancelled report selection."
+            Exit Sub
+        End If
+
+        selectedIndex = 0
+        If IsNumeric(answer) Then
+            If CDbl(answer) = Fix(CDbl(answer)) Then
+                If CDbl(answer) >= 1 And CDbl(answer) <= reportItems.Count Then
+                    selectedIndex = CLng(answer)
+                End If
+            End If
+        End If
+
+        If selectedIndex = 0 Then
+            MsgBox U("5E8F,53F7,65E0,6548,FF0C,8BF7,8F93,5165,4E0A,9762,5217,8868,4E2D,5DF2,5217,51FA,7684,5E8F,53F7,3002"), _
+                   vbExclamation, U("751F,6210,5355,4EFD,62A5,544A")
+        End If
+    Loop While selectedIndex = 0
+
+    reportItem = reportItems(selectedIndex)
+    reportSheetName = CStr(reportItem(0))
+    reportNumber = CStr(reportItem(1))
+    reportNumberReference = CStr(reportItem(2))
+
+    pdfOutputFolder = PickFolder(U("8BF7,9009,62E9,8BE5,62A5,544A,7684,0020,0050,0044,0046,0020,8F93,51FA,6587,4EF6,5939"))
+    If pdfOutputFolder = vbNullString Then
+        modReportPackage.MarkReportPackageCancelled packageResult, _
+            "The user cancelled PDF output folder selection."
+        Exit Sub
+    End If
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationAutomatic
+    Application.StatusBar = U("6B63,5728,6821,5BF9,62A5,544A,5E76,51C6,5907,751F,6210,0050,0044,0046,2026,2026")
+
+    RunFullRecalculation
+    WaitForCalculationComplete
+
+    If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
+        If Not ValidateNoResidualReplacedLinks( _
+            ThisWorkbook, linkResidualLog) Then
+
+            modReportPackage.MarkReportPackageBlocked packageResult, _
+                "RESIDUAL_EXTERNAL_LINK", BuildLogPreview(linkResidualLog)
+            Err.Raise vbObjectError + 1822, , _
+                U("5355,4EFD,62A5,544A,751F,6210,524D,68C0,53D1,73B0,65E7,94FE,63A5,6B8B,7559,FF0C,5DF2,505C,6B62,751F,6210,3002") & vbCrLf & _
+                BuildLogPreview(linkResidualLog)
+        End If
+    End If
+
+    PrepareRecordFormForOutput ThisWorkbook, validationLog
+    CheckCoreParameters ThisWorkbook, validationLog
+    formulaIssueCount = CheckFormulaErrors(ThisWorkbook, validationLog)
+
+    If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "PRE_EXPORT_VALIDATION", BuildLogPreview(validationLog)
+        Err.Raise vbObjectError + 1806, , _
+            U("62A5,544A,5B58,5728,5FC5,586B,9879,6216,516C,5F0F,9519,8BEF,FF0C,5DF2,505C,6B62,751F,6210,FF1A") & _
+            vbCrLf & BuildLogPreview(validationLog)
+    End If
+
+    reportNumber = ResolveReportNumber( _
+        ThisWorkbook, reportSheetName, reportNumberReference)
+
+    If reportNumber = vbNullString Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "REPORT_NUMBER_MISSING", "The selected report number could not be resolved."
+        Err.Raise vbObjectError + 1807, , _
+            U("91CD,65B0,8BA1,7B97,540E,672A,6CD5,89E3,6790,62A5,544A,7F16,53F7,FF1A") & reportSheetName
+    End If
+
+    Application.Calculation = xlCalculationManual
+    RunReportProofreadingIfRequired ThisWorkbook, proofLog, proofIssueCount, reportSheetName
+    Application.Calculation = xlCalculationAutomatic
+    proofErrorCount = CountProofreadingErrors(ThisWorkbook)
+    proofMileageIssueCount = CountMileageProofreadingIssues(ThisWorkbook)
+
+    If proofErrorCount > 0 Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "REPORT_PROOFREADING", CStr(proofErrorCount) & " blocking proofreading issue(s)."
+        Err.Raise vbObjectError + 1808, , _
+            U("7B2C,4E8C,6B21,81EA,68C0,53D1,73B0") & " " & CStr(proofErrorCount) & _
+            U("0020,9879,963B,65AD,9519,8BEF,3002,65E5,671F,51B2,7A81,3001,65E5,671F,91CC,7A0B,7269,7406,903B,8F91,9519,8BEF,53CA,5176,4ED6,975E,91CC,7A0B,9519,8BEF,5FC5,987B,5B8C,5168,89E3,51B3,540E,624D,53EF,751F,6210,62A5,544A,3002")
+    End If
+
+    If proofIssueCount > 0 Then
+        Application.ScreenUpdating = True
+        If Not ConfirmNonBlockingProofIssues( _
+            proofIssueCount, proofMileageIssueCount, _
+            U("751F,6210,5355,4EFD,62A5,544A")) Then
+
+            modReportPackage.MarkReportPackageCancelled packageResult, _
+                "The user declined to continue after non-blocking proofreading warnings."
+            Application.StatusBar = False
+            Application.ScreenUpdating = oldScreenUpdating
+            Application.DisplayAlerts = oldDisplayAlerts
+            Application.Calculation = oldCalculation
+            modOfficeSafety.RestoreExcelState officeState
+
+            If WorksheetExists(ThisWorkbook, PROOF_SHEET) Then
+                ThisWorkbook.Worksheets(PROOF_SHEET).Activate
+            End If
+            Exit Sub
+        End If
+        Application.ScreenUpdating = False
+    End If
+
+    cleanReportNumber = CleanFileName(reportNumber)
+    If cleanReportNumber = vbNullString Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "INVALID_REPORT_NUMBER", "The report number cannot form a valid PDF file name."
+        Err.Raise vbObjectError + 1812, , _
+            U("62A5,544A,7F16,53F7,65E0,6CD5,8F6C,6362,4E3A,6709,6548,0050,0044,0046,6587,4EF6,540D,FF1A") & reportNumber
+    End If
+
+    pdfPath = CombinePath(pdfOutputFolder, cleanReportNumber & ".pdf")
+
+    SaveWorkbookOrRaise ThisWorkbook
+
+    Application.StatusBar = U("6B63,5728,5BFC,51FA,6240,9009,62A5,544A,0020,0050,0044,0046,2026,2026")
+
+    ' locale-safe
+    ExportOneNumberedReportPdf ThisWorkbook, reportSheetName, pdfPath
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.DisplayAlerts = oldDisplayAlerts
+    Application.Calculation = oldCalculation
+    modOfficeSafety.RestoreExcelState officeState
+
+    modReportPackage.RecordReportPackageArtifact packageResult, _
+        "PDF", pdfPath, "GENERATED"
+    modReportPackage.MarkReportPackageCompleted packageResult, _
+        "PDFCount=1; PDFPath=" & pdfPath
+
+    MsgBox U("5355,4EFD,62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
+           U("62A5,544A,5DE5,4F5C,8868,FF1A") & reportSheetName & vbCrLf & _
+           U("62A5,544A,7F16,53F7,FF1A") & reportNumber & vbCrLf & _
+           U("0050,0044,0046,0020,6587,4EF6,FF1A") & vbCrLf & pdfPath, _
+           vbInformation, U("751F,6210,5355,4EFD,62A5,544A")
+    Exit Sub
+
+ErrorHandler:
+    failureNumber = Err.Number
+    failureText = Err.Description
+
+    modReportPackage.MarkReportPackageFailed packageResult, _
+        "SINGLE_EXECUTION_FAILURE", CStr(failureNumber) & " - " & failureText
+
+    On Error Resume Next
+    Application.StatusBar = False
+    Application.ScreenUpdating = oldScreenUpdating
+    Application.DisplayAlerts = oldDisplayAlerts
+    Application.Calculation = oldCalculation
+    If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
+    On Error GoTo 0
+
+    MsgBox U("5355,4EFD,62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & _
+           failureNumber & " - " & failureText, _
+           vbCritical, U("751F,6210,5355,4EFD,62A5,544A")
+End Sub
+
+'--------------------------------------------------------------------
+' Legacy full workflow: creates copies, reapplies links/photos, and exports.
+'--------------------------------------------------------------------
+Public Sub GenerateEmissionReportCustomLinks()
+
+    Dim packageResult As Object
+
+    Set packageResult = modReportPackage.ExecuteReportPackage( _
+        ThisWorkbook, "CUSTOM_LINKS")
+End Sub
+
+Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
+
+    Dim wbTemplate As Workbook
+    Dim wbReport As Workbook
+    Dim outputFolder As String
+    Dim tempWorkingPath As String
+    Dim finalWorkingPath As String
+    Dim archivePath As String
+    Dim reportBaseName As String
+    Dim importLog As String
+    Dim issueLog As String
+    Dim photoLog As String
+    Dim validationLog As String
+    Dim photoValidationLog As String
+    Dim formulaIssueCount As Long
+    Dim proofIssueCount As Long
+    Dim proofErrorCount As Long
+    Dim coreValidationLog As String
+    Dim proofLog As String
+    Dim refreshLog As String
+    Dim residualLinkLog As String
+    Dim pdfCount As Long
+    Dim pdfExportLog As String
+
+    Dim oldCalculation As XlCalculation
+    Dim oldScreenUpdating As Boolean
+    Dim oldEnableEvents As Boolean
+    Dim oldDisplayAlerts As Boolean
+    Dim appStateChanged As Boolean
+    Dim finalWorkingCreated As Boolean
+    Dim archiveCreated As Boolean
+    Dim officeState As Object
+
+    On Error GoTo ErrorHandler
+
+    Set wbTemplate = ThisWorkbook
+
+    If wbTemplate.Path = vbNullString Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "WORKBOOK_NOT_SAVED", "The workbook must be saved before report package output."
+        MsgBox U("8BF7,5148,5C06,6A21,677F,4FDD,5B58,4E3A,002E,0078,006C,0073,006D,6587,4EF6,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    If LCase$(Right$(wbTemplate.Name, 5)) <> ".xlsm" And _
+       LCase$(Right$(wbTemplate.Name, 5)) <> ".xlsb" Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "UNSUPPORTED_WORKBOOK_FORMAT", "Custom-link package requires XLSM or XLSB."
+        MsgBox U("8BF7,5148,53E6,5B58,4E3A,0045,0078,0063,0065,006C,542F,7528,5B8F,7684,5DE5,4F5C,7C3F,FF08,002A,002E,0078,006C,0073,006D,FF09,3002"), vbExclamation
+        Exit Sub
+    End If
+
+    If Not WorksheetExists(wbTemplate, SETTINGS_SHEET) Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "WORKFLOW_NOT_INITIALIZED", "Automation settings are required before custom-link output."
+        InitializeAndScanExternalLinks
+        Exit Sub
+    End If
+
+    If Not WorksheetExists(wbTemplate, LinkMapSheetName()) Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "LINK_MAPPING_NOT_INITIALIZED", "External link mappings must be initialized."
+        RefreshAllExternalLinks
+        MsgBox U("5DF2,8BFB,53D6,5168,90E8,5916,90E8,94FE,63A5,3002,8BF7,5148,5728,201C,94FE,63A5,66FF,6362,8BBE,7F6E,201D,4E2D,914D,7F6E,65B0,6E90,FF0C,518D,91CD,65B0,8FD0,884C,672C,5B8F,3002"), _
+               vbInformation
+        Exit Sub
+    End If
+
+    SynchronizeCompletedLinkMappingsWithWorkbook wbTemplate
+
+    If Not LinkInventoryMatchesWorkbook(wbTemplate, validationLog) Then
+        If MsgBox( _
+            U("5F53,524D,5DE5,4F5C,7C3F,4E2D,7684,5916,90E8,94FE,63A5,4E0E,8BBE,7F6E,8868,4E0D,4E00,81F4,FF1A") & vbCrLf & _
+            validationLog & vbCrLf & vbCrLf & _
+            U("662F,5426,73B0,5728,91CD,65B0,626B,63CF,94FE,63A5,FF1F"), _
+            vbQuestion + vbYesNo) = vbYes Then
+
+            RefreshAllExternalLinks
+        End If
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "LINK_INVENTORY_MISMATCH", validationLog
+        Exit Sub
+    End If
+
+    If Not ValidateAllLinkMappings(wbTemplate, validationLog) Then
+        modReportPackage.MarkReportPackageBlocked packageResult, _
+            "LINK_MAPPING_INVALID", validationLog
+        MsgBox U("94FE,63A5,66FF,6362,8BBE,7F6E,5C1A,672A,5B8C,6210,FF1A") & vbCrLf & vbCrLf & validationLog, _
+               vbCritical, U("94FE,63A5,8BBE,7F6E")
+        wbTemplate.Worksheets(LinkMapSheetName()).Activate
+        Exit Sub
+    End If
+
+    ' Photos are optional. Only validate rows where a photo file was selected.
+    If WorksheetExists(wbTemplate, PhotoMapSheetName()) Then
+        If Not ValidateAllPhotoMappings(wbTemplate, photoValidationLog) Then
+            If MsgBox(U("7167,7247,8BBE,7F6E,5B58,5728,672A,5B8C,6210,9879,76EE,FF1A" ) & vbCrLf & vbCrLf & photoValidationLog & vbCrLf & vbCrLf & _
+                U("662F,5426,4ECD,7EE7,7EED,751F,6210,62A5,544A,FF1F"), vbQuestion + vbYesNo) = vbNo Then
+                modReportPackage.MarkReportPackageCancelled packageResult, _
+                    "The user declined to continue after photo validation warnings."
+                wbTemplate.Worksheets(PhotoMapSheetName()).Activate
+                Exit Sub
+            End If
+            AppendLog issueLog, photoValidationLog
+        End If
+    End If
+
+    outputFolder = PickFolder(U("8BF7,9009,62E9,62A5,544A,8F93,51FA,6587,4EF6,5939"))
+    If outputFolder = vbNullString Then
+        modReportPackage.MarkReportPackageCancelled packageResult, _
+            "The user cancelled output folder selection."
+        Exit Sub
+    End If
+
+    oldCalculation = Application.Calculation
+    oldScreenUpdating = Application.ScreenUpdating
+    oldEnableEvents = Application.EnableEvents
+    oldDisplayAlerts = Application.DisplayAlerts
+    Set officeState = modOfficeSafety.CaptureExcelState()
+
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Application.DisplayAlerts = False
+    Application.Calculation = xlCalculationManual
+    Application.StatusBar = U("6B63,5728,521B,5EFA,62A5,544A,5DE5,4F5C,526F,672C,2026,2026")
+    appStateChanged = True
+
+    tempWorkingPath = BuildUniqueTemporaryPath( _
+        outputFolder, U("007E,81EA,5B9A,4E49,94FE,63A5,62A5,544A,005F"), ".xlsm")
+    SaveWorkbookCopyOrRaise wbTemplate, tempWorkingPath
+
+    Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
+        tempWorkingPath, 0, False, True, False, False)
+
+    Application.StatusBar = U("6B63,5728,6309,7528,6237,8BBE,7F6E,66FF,6362,5168,90E8,5916,90E8,94FE,63A5,2026,2026")
+    ApplyConfiguredLinkMappings wbReport, importLog, issueLog
+
+    Application.StatusBar = U("6B63,5728,5237,65B0,5916,90E8,94FE,63A5,5E76,5B8C,6574,8BA1,7B97,62A5,544A,2026,2026")
+    RefreshConfiguredLinksAndRecalculate wbReport, refreshLog
+    AppendLog issueLog, refreshLog
+
+    Application.StatusBar = U("6B63,5728,68C0,67E5,65E7,94FE,63A5,6B8B,7559,2026,2026")
+    If Not ValidateNoResidualReplacedLinks(wbReport, residualLinkLog) Then
+        AppendLog issueLog, residualLinkLog
+        Err.Raise vbObjectError + 1820, , _
+            U("4E34,65F6,62A5,544A,5DE5,4F5C,7C3F,4ECD,5B58,5728,65E7,94FE,63A5,6B8B,7559,FF0C,5DF2,505C,6B62,540E,7EED,751F,6210,3002") & vbCrLf & _
+            BuildLogPreview(residualLinkLog)
+    End If
+    AppendLog importLog, residualLinkLog
+    RebaseValidatedLinkMappings wbReport
+    MarkReportContentChanged wbReport, Nothing
+
+    Application.StatusBar = U("6B63,5728,68C0,67E5,516C,5F0F,548C,6838,5FC3,6570,636E,2026,2026")
+    PrepareRecordFormForOutput wbReport, coreValidationLog
+    CheckCoreParameters wbReport, coreValidationLog
+    AppendLog issueLog, coreValidationLog
+    formulaIssueCount = CheckFormulaErrors(wbReport, issueLog)
+
+    If Trim$(coreValidationLog) <> vbNullString Or formulaIssueCount > 0 Then
+        Err.Raise vbObjectError + 1809, , _
+            U("62A5,544A,5B58,5728,5FC5,586B,9879,6216,516C,5F0F,9519,8BEF,FF0C,5DF2,505C,6B62,751F,6210,FF1A") & _
+            vbCrLf & BuildLogPreview(issueLog)
+    End If
+
+    Application.StatusBar = U("6B63,5728,6309,5404,62A5,544A,8BBE,7F6E,63D2,5165,8F66,8F86,7167,7247,2026,2026")
+    InsertConfiguredVehiclePhotos wbReport, photoLog
+    AppendLog issueLog, photoLog
+
+    Application.StatusBar = U("6B63,5728,6821,5BF9,6709,62A5,544A,7F16,53F7,9879,76EE,2026,2026")
+    RunReportProofreadingIfRequired wbReport, proofLog, proofIssueCount
+    AppendLog issueLog, proofLog
+    proofErrorCount = CountProofreadingErrors(wbReport)
+
+    If proofErrorCount > 0 Then
+        Err.Raise vbObjectError + 1810, , _
+            U("62A5,544A,6821,5BF9,53D1,73B0") & " " & CStr(proofErrorCount) & _
+            U("0020,9879,9519,8BEF,FF0C,5FC5,987B,4FEE,540E,518D,751F,6210,3002")
+    End If
+
+    WriteCustomLinkCheckSheet wbReport, importLog, issueLog
+
+    reportBaseName = BuildDefaultReportName(wbReport)
+
+    Application.ScreenUpdating = True
+    reportBaseName = InputBox( _
+        Prompt:=U("8BF7,8F93,5165,62A5,544A,6587,4EF6,540D,FF08,65E0,9700,6269,5C55,540D,FF09,FF1A"), _
+        Title:=U("62A5,544A,6587,4EF6,540D"), _
+        Default:=reportBaseName)
+    Application.ScreenUpdating = False
+
+    reportBaseName = CleanFileName(Trim$(reportBaseName))
+    If reportBaseName = vbNullString Then GoTo UserCancelled
+
+    finalWorkingPath = CombinePath(outputFolder, reportBaseName & U("005F,5DE5,4F5C,7248,002E,0078,006C,0073,006D"))
+    archivePath = CombinePath(outputFolder, reportBaseName & U("005F,5F52,6863,7248,002E,0078,006C,0073,0078"))
+    If Not ConfirmOverwrite(finalWorkingPath, archivePath) Then
+        GoTo UserCancelled
+    End If
+
+    If Trim$(issueLog) <> vbNullString Then
+        Application.ScreenUpdating = True
+
+        If MsgBox( _
+            U("81EA,52A8,68C0,67E5,53D1,73B0,5F02,5E38,6216,5F85,786E,8BA4,9879,76EE,FF0C,8BE6,60C5,5DF2,5199,5165,201C,81EA,52A8,5316,68C0,67E5,201D,3002") & vbCrLf & _
+            U("662F,5426,4ECD,7136,7EE7,7EED,751F,6210,62A5,544A,FF1F"), _
+            vbQuestion + vbYesNo, _
+            U("68C0,67E5,7ED3,679C")) = vbNo Then
+
+            Application.ScreenUpdating = False
+            GoTo UserCancelled
+        End If
+
+        Application.ScreenUpdating = False
+    End If
+
+    Application.StatusBar = U("6B63,5728,4FDD,5B58,5DE5,4F5C,7248,62A5,544A,2026,2026")
+    SaveWorkbookAsOrRaise wbReport, finalWorkingPath, _
+        xlOpenXMLWorkbookMacroEnabled
+    VerifyNonEmptyFile finalWorkingPath, U("5DE5,4F5C,7248")
+    finalWorkingCreated = (Dir(finalWorkingPath) <> vbNullString)
+    modReportPackage.RecordReportPackageArtifact packageResult, _
+        "WORKING_WORKBOOK", finalWorkingPath, "VERIFIED"
+    DeleteFileIfExists tempWorkingPath
+
+    Application.StatusBar = U("6B63,5728,751F,6210,65E0,94FE,63A5,5F52,6863,7248,2026,2026")
+    CreateArchiveWithoutLinks wbReport, archivePath
+    archiveCreated = (Dir(archivePath) <> vbNullString)
+    modReportPackage.RecordReportPackageArtifact packageResult, _
+        "ARCHIVE", archivePath, "VERIFIED"
+
+    Application.StatusBar = U("6B63,5728,6309,62A5,544A,7F16,53F7,5BFC,51FA,0050,0044,0046,2026,2026")
+    pdfCount = ExportReportsByReportNumber(wbReport, outputFolder, pdfExportLog)
+    AppendLog issueLog, pdfExportLog
+    If IsZeroPdfOutputUnexpected(wbReport, pdfCount) Then
+        Err.Raise vbObjectError + 1803, , _
+            U("672A,751F,6210,4EFB,4F55,0050,0044,0046,3002") & vbCrLf & _
+            BuildLogPreview(pdfExportLog)
+    End If
+    modReportPackage.RecordReportPackageArtifact packageResult, _
+        "PDF_FOLDER", outputFolder, "GENERATED"
+
+    RestoreApplicationState oldCalculation, oldScreenUpdating, _
+        oldEnableEvents, oldDisplayAlerts
+    modOfficeSafety.RestoreExcelState officeState
+    appStateChanged = False
+
+    wbReport.Activate
+
+    modReportPackage.MarkReportPackageCompleted packageResult, _
+        "PDFCount=" & CStr(pdfCount) & "; Working=" & finalWorkingPath & _
+        "; Archive=" & archivePath
+
+    MsgBox U("62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
+           U("5DE5,4F5C,7248,FF1A") & vbCrLf & finalWorkingPath & vbCrLf & vbCrLf & _
+           U("65E0,94FE,63A5,5F52,6863,7248,FF1A") & vbCrLf & archivePath & vbCrLf & vbCrLf & _
+           U("0050,0044,0046,6587,4EF6,5939,FF1A") & vbCrLf & wbTemplate.Path & vbCrLf & _
+           U("5DF2,751F,6210,0050,0044,0046,6570,91CF,FF1A") & CStr(pdfCount) & vbCrLf & vbCrLf & _
+           U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & BuildLogPreview(pdfExportLog), _
+           vbInformation, U("5B8C,6210")
+    Exit Sub
+
+UserCancelled:
+    On Error Resume Next
+    If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
+    DeleteFileIfExists tempWorkingPath
+
+    If appStateChanged Then
+        RestoreApplicationState oldCalculation, oldScreenUpdating, _
+            oldEnableEvents, oldDisplayAlerts
+    End If
+    If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
+    On Error GoTo 0
+
+    modReportPackage.MarkReportPackageCancelled packageResult, _
+        "The user cancelled custom-link report package generation."
+
+    MsgBox U("64CD,4F5C,5DF2,53D6,6D88,FF0C,539F,59CB,6A21,677F,672A,88AB,4FEE,6539,3002"), vbInformation
+    Exit Sub
+
+ErrorHandler:
+    Dim errorText As String
+
+    errorText = U("62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & Err.Number & " - " & Err.Description
+
+    On Error Resume Next
+    If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
+    DeleteFileIfExists tempWorkingPath
+
+    If appStateChanged Then
+        RestoreApplicationState oldCalculation, oldScreenUpdating, _
+            oldEnableEvents, oldDisplayAlerts
+    End If
+    If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
+    On Error GoTo 0
+
+    modReportPackage.MarkReportPackageFailed packageResult, _
+        "CUSTOM_LINK_EXECUTION_FAILURE", errorText
+
+    MsgBox errorText, vbCritical, U("81EA,5B9A,4E49,94FE,63A5,62A5,544A")
+End Sub
+
+'--------------------------------------------------------------------
+' locale-safe
+' locale-safe
+'--------------------------------------------------------------------
+Private Function ValidateAllLinkMappings( _
+    ByVal wb As Workbook, _
+    ByRef validationLog As String) As Boolean
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim actionText As String
+    Dim oldSource As String
+    Dim newSource As String
+
+    validationLog = vbNullString
+
+    If Not WorksheetExists(wb, LinkMapSheetName()) Then
+        validationLog = U("7F3A,5C11,201C,94FE,63A5,66FF,6362,8BBE,7F6E,201D,5DE5,4F5C,8868,3002")
+        Exit Function
+    End If
+
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    If lastRow < FirstLinkMapRow() Then
+        validationLog = U("8BBE,7F6E,8868,4E2D,6CA1,6709,94FE,63A5,8BB0,5F55,3002")
+        Exit Function
+    End If
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+
+        If oldSource <> vbNullString Then
+            actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+            newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+
+            If actionText <> U("66FF,6362") And actionText <> U("4FDD,7559") Then
+                AppendLog validationLog, _
+                    U("7B2C") & rowIndex & U("884C,5904,7406,65B9,5F0F,65E0,6548,FF0C,5E94,4E3A,201C,66FF,6362,201D,6216,201C,4FDD,7559,201D,3002")
+            ElseIf actionText = U("66FF,6362") Then
+                If newSource = vbNullString Then
+                    AppendLog validationLog, _
+                        U("7B2C") & rowIndex & U("884C,5C1A,672A,9009,62E9,65B0,6E90,FF1A") & _
+                        LinkSourceFileName(oldSource)
+                ElseIf Not FilePathExists(newSource) Then
+                    AppendLog validationLog, _
+                        U("7B2C") & rowIndex & U("884C,65B0,6E90,6587,4EF6,4E0D,5B58,5728,FF1A") & newSource
+                End If
+            End If
+
+            If newSource <> vbNullString Then
+                SetLinkMapHyperlinkCell ws, rowIndex, newSource
+            Else
+                ClearLinkMapHyperlinkCell ws, rowIndex
+            End If
+            ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
+        End If
+    Next rowIndex
+
+    ValidateAllLinkMappings = (validationLog = vbNullString)
+End Function
+
+Private Function ValidateMappingRowText( _
+    ByVal actionText As String, _
+    ByVal newSource As String) As String
+
+    If actionText = U("4FDD,7559") Then
+        ValidateMappingRowText = U("4FDD,7559,65E7,6E90")
+    ElseIf actionText <> U("66FF,6362") Then
+        ValidateMappingRowText = U("5904,7406,65B9,5F0F,65E0,6548")
+    ElseIf Trim$(newSource) = vbNullString Then
+        ValidateMappingRowText = U("5F85,9009,62E9,65B0,6E90")
+    ElseIf FilePathExists(newSource) Then
+        ValidateMappingRowText = U("6587,4EF6,5B58,5728")
+    Else
+        ValidateMappingRowText = U("65B0,6E90,4E0D,5B58,5728")
+    End If
+End Function
+
+'--------------------------------------------------------------------
+' locale-safe
+' locale-safe
+'--------------------------------------------------------------------
+Private Sub ApplyConfiguredLinkMappings( _
+    ByVal wb As Workbook, _
+    ByRef importLog As String, _
+    ByRef issueLog As String)
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim mappingRows As Collection
+    Dim mapItem As Variant
+    Dim linkType As String
+    Dim oldSource As String
+    Dim newSource As String
+    Dim actionText As String
+    Dim currentSource As String
+    Dim excelLinkType As XlLinkType
+    Dim changeDetail As String
+
+    Set mappingRows = New Collection
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        linkType = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+        oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+        actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+        newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+
+        If oldSource <> vbNullString Then
+            mappingRows.Add Array(rowIndex, linkType, oldSource, actionText, newSource)
+        End If
+    Next rowIndex
+
+    For Each mapItem In mappingRows
+        rowIndex = CLng(mapItem(0))
+        linkType = CStr(mapItem(1))
+        oldSource = CStr(mapItem(2))
+        actionText = CStr(mapItem(3))
+        newSource = CStr(mapItem(4))
+
+        If linkType = U("004F,004C,0045,94FE,63A5") Then
+            excelLinkType = xlLinkTypeOLELinks
+        Else
+            excelLinkType = xlLinkTypeExcelLinks
+        End If
+
+        If actionText = U("4FDD,7559") Then
+            ws.Cells(rowIndex, "J").Value = U("5DF2,4FDD,7559,65E7,6E90")
+            AppendLog importLog, U("4FDD,7559,FF1A") & oldSource
+        ElseIf actionText = U("66FF,6362") Then
+            currentSource = ResolveCurrentLinkSource(wb, oldSource, excelLinkType)
+
+            If currentSource = vbNullString And _
+               excelLinkType = xlLinkTypeExcelLinks Then
+
+                currentSource = oldSource
+            End If
+
+            If currentSource = vbNullString Then
+                ws.Cells(rowIndex, "J").Value = U("672A,627E,5230,65E7,6E90")
+                AppendLog issueLog, U("672A,627E,5230,5F85,66FF,6362,7684,65E7,94FE,63A5,FF1A") & oldSource
+            Else
+                On Error GoTo ReplaceError
+                changeDetail = vbNullString
+
+                If Not TryChangeWorkbookLink( _
+                    wb, currentSource, newSource, excelLinkType, changeDetail) Then
+
+                    Err.Raise vbObjectError + 1714, , changeDetail
+                End If
+
+                ws.Cells(rowIndex, "J").Value = U("66FF,6362,6210,529F")
+                AppendLog importLog, _
+                    U("66FF,6362,6210,529F,FF1A") & vbCrLf & _
+                    U("0020,0020,65E7,6E90,003D") & currentSource & vbCrLf & _
+                    U("0020,0020,65B0,6E90,003D") & newSource
+
+                If changeDetail <> vbNullString Then
+                    AppendLog importLog, _
+                        U("0020,0020,56DE,9000,65E5,5FD7,003D") & changeDetail
+                End If
+            End If
+        End If
+
+NextMapping:
+        Err.Clear
+        On Error GoTo 0
+    Next mapItem
+
+    Exit Sub
+
+ReplaceError:
+    ws.Cells(rowIndex, "J").Value = U("66FF,6362,5931,8D25")
+    AppendLog issueLog, _
+        U("94FE,63A5,66FF,6362,5931,8D25,FF1A") & oldSource & U("0020,2192,0020") & newSource & _
+        U("FF1B,539F,56E0,FF1A") & Err.Description
+    Resume NextMapping
+End Sub
+
+
+Private Function ValidateNoResidualReplacedLinks( _
+    ByVal wb As Workbook, _
+    ByRef validationLog As String) As Boolean
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim actionText As String
+    Dim linkTypeText As String
+    Dim oldSource As String
+    Dim newSource As String
+    Dim excelLinkType As XlLinkType
+    Dim residualCount As Long
+    Dim residualLocations As String
+    Dim replacementCount As Long
+    Dim totalResidualCount As Long
+    Dim missingNewSourceCount As Long
+    Dim currentNewSource As String
+
+    validationLog = vbNullString
+
+    If Not WorksheetExists(wb, LinkMapSheetName()) Then
+        AppendLog validationLog, U("65E7,94FE,63A5,6B8B,7559,68C0,67E5,5931,8D25,FF1A,7F3A,5C11,201C,94FE,63A5,66FF,6362,8BBE,7F6E,201D,5DE5,4F5C,8868,3002")
+        Exit Function
+    End If
+
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
+
+        If actionText = U("66FF,6362") Then
+            replacementCount = replacementCount + 1
+            linkTypeText = Trim$(CStr(ws.Cells(rowIndex, "B").Value))
+            oldSource = Trim$(CStr(ws.Cells(rowIndex, "C").Value))
+            newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            excelLinkType = LinkTypeFromMappingText(linkTypeText)
+
+            residualLocations = vbNullString
+            residualCount = CountResidualOldLinkReferences( _
+                wb, oldSource, newSource, excelLinkType, residualLocations)
+            currentNewSource = ExactCurrentLinkSource(wb, newSource, excelLinkType)
+
+            If residualCount > 0 Then
+                totalResidualCount = totalResidualCount + residualCount
+                ws.Cells(rowIndex, "J").Value = _
+                    U("65E7,94FE,63A5,6B8B,7559,FF1A") & CStr(residualCount) & U("5904")
+                AppendLog validationLog, _
+                    U("65E7,6E90,4ECD,6709,6B8B,7559,FF1A") & oldSource & vbCrLf & _
+                    U("6B8B,7559,6570,91CF,FF1A") & CStr(residualCount) & vbCrLf & _
+                    U("4E3B,8981,4F4D,7F6E,FF1A") & residualLocations
+            ElseIf currentNewSource = vbNullString And _
+                   Not (excelLinkType = xlLinkTypeExcelLinks And _
+                        WorkbookContainsExcelFormulaSource(wb, newSource)) Then
+                missingNewSourceCount = missingNewSourceCount + 1
+                ws.Cells(rowIndex, "J").Value = U("66FF,6362,672A,786E,8BA4,FF1A,65B0,6E90,672A,751F,6548")
+                AppendLog validationLog, _
+                    U("914D,7F6E,7684,65B0,6E90,672A,5728,5DE5,4F5C,7C3F,5F53,524D,94FE,63A5,4E2D,51FA,73B0,FF1A") & newSource
+            Else
+                ws.Cells(rowIndex, "J").Value = U("66FF,6362,6210,529F,FF0C,65E7,94FE,63A5,6B8B,7559,003D,0030,FF0C,65B0,6E90,5DF2,786E,8BA4")
+            End If
+        End If
+    Next rowIndex
+
+    If replacementCount = 0 Then
+        AppendLog validationLog, U("65E7,94FE,63A5,6B8B,7559,68C0,67E5,FF1A,672C,6B21,6CA1,6709,8BBE,7F6E,4E3A,201C,66FF,6362,201D,7684,94FE,63A5,3002")
+        ValidateNoResidualReplacedLinks = True
+    ElseIf totalResidualCount = 0 And missingNewSourceCount = 0 Then
+        AppendLog validationLog, _
+            U("65E7,94FE,63A5,6B8B,7559,68C0,67E5,901A,8FC7,FF1A") & CStr(replacementCount) & _
+            U("6761,66FF,6362,6620,5C04,7684,65E7,6E90,6B8B,7559,5747,4E3A,0030,FF0C,4E14,65B0,6E90,5DF2,786E,8BA4,3002")
+        ValidateNoResidualReplacedLinks = True
+    Else
+        AppendLog validationLog, _
+            U("65E7,94FE,63A5,6B8B,7559,68C0,67E5,672A,901A,8FC7,FF0C,6B8B,7559,603B,6570,FF1A") & CStr(totalResidualCount) & _
+            U("FF0C,65B0,6E90,672A,751F,6548,6570,FF1A") & CStr(missingNewSourceCount)
+    End If
+End Function
+
+Private Function CountResidualOldLinkReferences( _
+    ByVal wb As Workbook, _
+    ByVal oldSource As String, _
+    ByVal newSource As String, _
+    ByVal linkType As XlLinkType, _
+    ByRef locationText As String) As Long
+
+    Dim links As Variant
+    Dim i As Long
+    Dim ws As Worksheet
+    Dim formulaCells As Range
+    Dim oneCell As Range
+    Dim workbookName As Name
+    Dim chartObject As Object
+    Dim oneSeries As Object
+    Dim oleObject As Object
+    Dim sourceText As String
+    Dim residualCount As Long
+    Dim locationCount As Long
+
+    locationText = vbNullString
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=linkType)
+    On Error GoTo 0
+
+    If Not IsEmpty(links) Then
+        For i = LBound(links) To UBound(links)
+            If ResidualSourceMatches( _
+                CStr(links(i)), oldSource, newSource) Then
+
+                residualCount = residualCount + 1
+                AddResidualLocation locationText, locationCount, _
+                    U("94FE,63A5,5E93,5B58,FF1A") & CStr(links(i))
+            End If
+        Next i
+    End If
+
+    If linkType = xlLinkTypeExcelLinks Then
+        For Each ws In wb.Worksheets
+            If StrComp(ws.Name, LinkMapSheetName(), vbTextCompare) <> 0 Then
+                Set formulaCells = Nothing
+                On Error Resume Next
+                Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+                On Error GoTo 0
+
+                If Not formulaCells Is Nothing Then
+                    For Each oneCell In formulaCells.Cells
+                        sourceText = vbNullString
+                        On Error Resume Next
+                        sourceText = CStr(oneCell.Formula)
+                        On Error GoTo 0
+
+                        If TextContainsResidualOldLink( _
+                            sourceText, oldSource, newSource) Then
+
+                            residualCount = residualCount + 1
+                            AddResidualLocation locationText, locationCount, _
+                                ws.Name & "!" & oneCell.Address(False, False)
+                        End If
+                    Next oneCell
+                End If
+
+                On Error Resume Next
+                For Each chartObject In ws.ChartObjects
+                    For Each oneSeries In chartObject.Chart.SeriesCollection
+                        sourceText = CStr(oneSeries.Formula)
+                        If TextContainsResidualOldLink( _
+                            sourceText, oldSource, newSource) Then
+
+                            residualCount = residualCount + 1
+                            AddResidualLocation locationText, locationCount, _
+                                ws.Name & U("0021,56FE,8868,FF1A") & chartObject.Name
+                        End If
+                    Next oneSeries
+                Next chartObject
+                On Error GoTo 0
+            End If
+        Next ws
+
+        For Each workbookName In wb.Names
+            sourceText = vbNullString
+            On Error Resume Next
+            sourceText = CStr(workbookName.RefersTo)
+            On Error GoTo 0
+
+            If TextContainsResidualOldLink( _
+                sourceText, oldSource, newSource) Then
+
+                residualCount = residualCount + 1
+                AddResidualLocation locationText, locationCount, _
+                    U("5B9A,4E49,540D,79F0,FF1A") & workbookName.Name
+            End If
+        Next workbookName
+    ElseIf linkType = xlLinkTypeOLELinks Then
+        For Each ws In wb.Worksheets
+            On Error Resume Next
+            For Each oleObject In ws.OLEObjects
+                Err.Clear
+                sourceText = CStr(CallByName( _
+                    oleObject, "SourceName", VbGet))
+
+                If Err.Number = 0 Then
+                    If ResidualSourceMatches( _
+                        sourceText, oldSource, newSource) Then
+
+                        residualCount = residualCount + 1
+                        AddResidualLocation locationText, locationCount, _
+                            ws.Name & U("0021,004F,004C,0045,5BF9,8C61,FF1A") & oleObject.Name
+                    End If
+                End If
+                Err.Clear
+            Next oleObject
+            On Error GoTo 0
+        Next ws
+    End If
+
+    If residualCount > locationCount Then
+        locationText = locationText & U("FF1B,53E6,6709") & _
+            CStr(residualCount - locationCount) & U("5904")
+    End If
+
+    If locationText = vbNullString Then locationText = U("65E0")
+    CountResidualOldLinkReferences = residualCount
+End Function
+
+Private Sub AddResidualLocation( _
+    ByRef locationText As String, _
+    ByRef locationCount As Long, _
+    ByVal oneLocation As String)
+
+    If locationCount >= 25 Then Exit Sub
+
+    If locationText <> vbNullString Then locationText = locationText & U("FF1B")
+    locationText = locationText & oneLocation
+    locationCount = locationCount + 1
+End Sub
+
+Private Function ResidualSourceMatches( _
+    ByVal candidateSource As String, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As Boolean
+
+    Dim candidateNormalized As String
+    Dim oldNormalized As String
+    Dim newNormalized As String
+    Dim oldFileName As String
+    Dim newFileName As String
+
+    candidateNormalized = NormalizeLinkText(Trim$(candidateSource))
+    oldNormalized = NormalizeLinkText(Trim$(oldSource))
+    newNormalized = NormalizeLinkText(Trim$(newSource))
+
+    If oldNormalized = vbNullString Then Exit Function
+    If StrComp(oldNormalized, newNormalized, vbTextCompare) = 0 Then Exit Function
+
+    If StrComp(candidateNormalized, oldNormalized, vbTextCompare) = 0 Then
+        ResidualSourceMatches = True
+        Exit Function
+    End If
+
+    oldFileName = LCase$(LinkSourceFileName(oldSource))
+    newFileName = LCase$(LinkSourceFileName(newSource))
+
+    If oldFileName <> vbNullString And oldFileName <> newFileName Then
+        ResidualSourceMatches = _
+            (StrComp(LCase$(LinkSourceFileName(candidateSource)), _
+                     oldFileName, vbTextCompare) = 0)
+    End If
+End Function
+
+Private Function TextContainsResidualOldLink( _
+    ByVal sourceText As String, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As Boolean
+
+    Dim normalizedText As String
+    Dim oldNormalized As String
+    Dim newNormalized As String
+    Dim oldFileName As String
+    Dim newFileName As String
+    Dim oldFolder As String
+    Dim newFolder As String
+    Dim oldBookToken As String
+    Dim newBookToken As String
+    Dim textWithoutNewSource As String
+
+    If sourceText = vbNullString Then Exit Function
+
+    normalizedText = NormalizeLinkText(Replace(sourceText, "'", vbNullString))
+    oldNormalized = NormalizeLinkText(Trim$(oldSource))
+    newNormalized = NormalizeLinkText(Trim$(newSource))
+
+    If oldNormalized = vbNullString Then Exit Function
+    If StrComp(oldNormalized, newNormalized, vbTextCompare) = 0 Then Exit Function
+
+    textWithoutNewSource = normalizedText
+    If newNormalized <> vbNullString Then
+        textWithoutNewSource = Replace( _
+            textWithoutNewSource, newNormalized, vbNullString, _
+            1, -1, vbTextCompare)
+    End If
+
+    If InStr(1, textWithoutNewSource, oldNormalized, vbTextCompare) > 0 Then
+        TextContainsResidualOldLink = True
+        Exit Function
+    End If
+
+    oldFileName = LinkSourceFileName(oldSource)
+    newFileName = LinkSourceFileName(newSource)
+    oldFolder = GetLinkFolderPathSafe(oldSource)
+    newFolder = GetLinkFolderPathSafe(newSource)
+
+    If oldFolder <> vbNullString And oldFileName <> vbNullString Then
+        oldBookToken = NormalizeLinkText( _
+            RemoveTrailingSlash(oldFolder) & "\[" & oldFileName & "]")
+        newBookToken = NormalizeLinkText( _
+            RemoveTrailingSlash(newFolder) & "\[" & newFileName & "]")
+
+        If StrComp(oldBookToken, newBookToken, vbTextCompare) <> 0 Then
+            If InStr(1, normalizedText, oldBookToken, vbTextCompare) > 0 Then
+                TextContainsResidualOldLink = True
+                Exit Function
+            End If
+        End If
+    End If
+
+    If oldFileName <> vbNullString And _
+       StrComp(oldFileName, newFileName, vbTextCompare) <> 0 Then
+
+        If InStr(1, normalizedText, _
+            LCase$("[" & oldFileName & "]"), vbTextCompare) > 0 Then
+
+            TextContainsResidualOldLink = True
+        End If
+    End If
+End Function
+
+Private Function GetLinkFolderPathSafe(ByVal fullPath As String) As String
+
+    Dim normalizedPath As String
+    Dim separatorPosition As Long
+
+    normalizedPath = Replace(fullPath, "/", "\")
+    separatorPosition = InStrRev(normalizedPath, "\")
+
+    If separatorPosition > 1 Then
+        GetLinkFolderPathSafe = Left$(normalizedPath, separatorPosition - 1)
+    End If
+End Function
+
+Private Function TryChangeWorkbookLink( _
+    ByVal wb As Workbook, _
+    ByVal currentSource As String, _
+    ByVal newSource As String, _
+    ByVal linkType As XlLinkType, _
+    ByRef detailText As String) As Boolean
+
+    Dim firstFailureNumber As Long
+    Dim firstFailureDescription As String
+    Dim replacedCount As Long
+
+    detailText = vbNullString
+
+    On Error Resume Next
+    Err.Clear
+    wb.ChangeLink _
+        Name:=currentSource, _
+        NewName:=newSource, _
+        Type:=linkType
+    firstFailureNumber = Err.Number
+    firstFailureDescription = Err.Description
+    Err.Clear
+    On Error GoTo 0
+
+    If firstFailureNumber = 0 Then
+        TryChangeWorkbookLink = True
+        Exit Function
+    End If
+
+    If linkType = xlLinkTypeExcelLinks Then
+        replacedCount = ReplaceExcelLinkReferences( _
+            wb, currentSource, newSource)
+    ElseIf linkType = xlLinkTypeOLELinks Then
+        replacedCount = ReplaceOleLinkSources( _
+            wb, currentSource, newSource)
+    End If
+
+    If replacedCount > 0 Then
+        detailText = CStr(firstFailureNumber) & " - " & _
+            firstFailureDescription & U("FF1B,5DF2,542F,7528,56DE,9000,65B9,5F0F,FF0C,66FF,6362,5F15,7528,0020") & _
+            CStr(replacedCount) & U("0020,5904,5F15,7528,3002")
+        TryChangeWorkbookLink = True
+    Else
+        detailText = CStr(firstFailureNumber) & " - " & _
+            firstFailureDescription & U("FF1B,672A,80FD,901A,8FC7,56DE,9000,65B9,5F0F,4FEE,6539,4EFB,4F55,94FE,63A5,5F15,7528,3002")
+    End If
+End Function
+
+Private Function ReplaceExcelLinkReferences( _
+    ByVal wb As Workbook, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As Long
+
+    Dim ws As Worksheet
+    Dim formulaCells As Range
+    Dim oneCell As Range
+    Dim arrayRange As Range
+    Dim processedArrays As Object
+    Dim arrayKey As String
+    Dim oldText As String
+    Dim newText As String
+    Dim workbookName As Name
+    Dim chartObject As Object
+    Dim oneSeries As Object
+    Dim replacedCount As Long
+
+    Set processedArrays = CreateObject("Scripting.Dictionary")
+
+    For Each ws In wb.Worksheets
+        If StrComp(ws.Name, LinkMapSheetName(), vbTextCompare) <> 0 Then
+            Set formulaCells = Nothing
+            On Error Resume Next
+            Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+            On Error GoTo 0
+
+            If Not formulaCells Is Nothing Then
+                For Each oneCell In formulaCells.Cells
+                    If oneCell.HasArray Then
+                        Set arrayRange = oneCell.CurrentArray
+                        arrayKey = ws.CodeName & "|" & arrayRange.Address
+
+                        If Not processedArrays.Exists(arrayKey) Then
+                            oldText = CStr(arrayRange.FormulaArray)
+                            newText = ReplaceExcelLinkText( _
+                                oldText, oldSource, newSource)
+
+                            If StrComp(oldText, newText, vbBinaryCompare) <> 0 Then
+                                arrayRange.FormulaArray = newText
+                                replacedCount = replacedCount + 1
+                            End If
+
+                            processedArrays(arrayKey) = True
+                        End If
+                    Else
+                        oldText = CStr(oneCell.Formula)
+                        newText = ReplaceExcelLinkText( _
+                            oldText, oldSource, newSource)
+
+                        If StrComp(oldText, newText, vbBinaryCompare) <> 0 Then
+                            oneCell.Formula = newText
+                            replacedCount = replacedCount + 1
+                        End If
+                    End If
+                Next oneCell
+            End If
+
+            On Error Resume Next
+            For Each chartObject In ws.ChartObjects
+                For Each oneSeries In chartObject.Chart.SeriesCollection
+                    oldText = CStr(oneSeries.Formula)
+                    newText = ReplaceExcelLinkText( _
+                        oldText, oldSource, newSource)
+
+                    If StrComp(oldText, newText, vbBinaryCompare) <> 0 Then
+                        oneSeries.Formula = newText
+                        If Err.Number = 0 Then replacedCount = replacedCount + 1
+                        Err.Clear
+                    End If
+                Next oneSeries
+            Next chartObject
+            On Error GoTo 0
+        End If
+    Next ws
+
+    For Each workbookName In wb.Names
+        oldText = vbNullString
+        On Error Resume Next
+        oldText = CStr(workbookName.RefersTo)
+        On Error GoTo 0
+
+        If oldText <> vbNullString Then
+            newText = ReplaceExcelLinkText(oldText, oldSource, newSource)
+
+            If StrComp(oldText, newText, vbBinaryCompare) <> 0 Then
+                On Error Resume Next
+                workbookName.RefersTo = newText
+                If Err.Number = 0 Then replacedCount = replacedCount + 1
+                Err.Clear
+                On Error GoTo 0
+            End If
+        End If
+    Next workbookName
+
+    ReplaceExcelLinkReferences = replacedCount
+End Function
+
+Private Function ReplaceExcelLinkText( _
+    ByVal sourceText As String, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As String
+
+    Dim resultText As String
+    Dim oldFileName As String
+    Dim newFileName As String
+    Dim oldFolder As String
+    Dim newFolder As String
+    Dim oldBookToken As String
+    Dim newBookToken As String
+    Dim oldUriToken As String
+    Dim newUriToken As String
+
+    resultText = sourceText
+    oldFileName = LinkSourceFileName(oldSource)
+    newFileName = LinkSourceFileName(newSource)
+    oldFolder = GetFolderPath(oldSource)
+    newFolder = GetFolderPath(newSource)
+
+    If oldFolder <> vbNullString And oldFileName <> vbNullString Then
+        oldBookToken = RemoveTrailingSlash(oldFolder) & "\[" & oldFileName & "]"
+        newBookToken = RemoveTrailingSlash(newFolder) & "\[" & newFileName & "]"
+        resultText = Replace(resultText, oldBookToken, newBookToken, _
+            1, -1, vbTextCompare)
+
+        oldUriToken = Replace(oldBookToken, "\", "/")
+        newUriToken = Replace(newBookToken, "\", "/")
+        resultText = Replace(resultText, oldUriToken, newUriToken, _
+            1, -1, vbTextCompare)
+    End If
+
+    resultText = Replace(resultText, oldSource, newSource, _
+        1, -1, vbTextCompare)
+    resultText = Replace(resultText, Replace(oldSource, "\", "/"), _
+        Replace(newSource, "\", "/"), 1, -1, vbTextCompare)
+
+    If oldFileName <> vbNullString And newFileName <> vbNullString Then
+        resultText = Replace(resultText, "[" & oldFileName & "]", _
+            "[" & newFileName & "]", 1, -1, vbTextCompare)
+    End If
+
+    ReplaceExcelLinkText = resultText
+End Function
+
+Private Function ReplaceOleLinkSources( _
+    ByVal wb As Workbook, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As Long
+
+    Dim ws As Worksheet
+    Dim oleObject As Object
+    Dim currentSource As String
+    Dim replacedCount As Long
+
+    For Each ws In wb.Worksheets
+        On Error Resume Next
+        For Each oleObject In ws.OLEObjects
+            Err.Clear
+            currentSource = CStr(CallByName( _
+                oleObject, "SourceName", VbGet))
+
+            If Err.Number = 0 Then
+                If StrComp(NormalizeLinkText(currentSource), _
+                    NormalizeLinkText(oldSource), vbTextCompare) = 0 Or _
+                   StrComp(LinkSourceFileName(currentSource), _
+                    LinkSourceFileName(oldSource), vbTextCompare) = 0 Then
+
+                    Err.Clear
+                    CallByName oleObject, "SourceName", VbLet, newSource
+                    If Err.Number = 0 Then replacedCount = replacedCount + 1
+                End If
+            End If
+            Err.Clear
+        Next oleObject
+        On Error GoTo 0
+    Next ws
+
+    ReplaceOleLinkSources = replacedCount
+End Function
+
+Private Function ResolveCurrentLinkSource( _
+    ByVal wb As Workbook, _
+    ByVal savedOldSource As String, _
+    ByVal linkType As XlLinkType) As String
+
+    Dim links As Variant
+    Dim i As Long
+    Dim exactNormalized As String
+    Dim candidateNormalized As String
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=linkType)
+    On Error GoTo 0
+
+    If IsEmpty(links) Then Exit Function
+
+    exactNormalized = NormalizeLinkText(savedOldSource)
+    For i = LBound(links) To UBound(links)
+        candidateNormalized = NormalizeLinkText(CStr(links(i)))
+
+        If StrComp(candidateNormalized, exactNormalized, vbTextCompare) = 0 Then
+            ResolveCurrentLinkSource = CStr(links(i))
+            Exit Function
+        End If
+
+    Next i
+End Function
+
+'--------------------------------------------------------------------
+' locale-safe
+'--------------------------------------------------------------------
+Private Function LinkInventoryMatchesWorkbook( _
+    ByVal wb As Workbook, _
+    ByRef details As String) As Boolean
+
+    Dim expected As Object
+    Dim actual As Object
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim keyItem As Variant
+    Dim links As Variant
+    Dim i As Long
+
+    details = vbNullString
+    Set expected = CreateObject("Scripting.Dictionary")
+    Set actual = CreateObject("Scripting.Dictionary")
+
+    Set ws = wb.Worksheets(LinkMapSheetName())
+    lastRow = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastRow
+        If Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
+            expected(LinkMappingKey( _
+                CStr(ws.Cells(rowIndex, "B").Value), _
+                CStr(ws.Cells(rowIndex, "C").Value))) = True
+        End If
+    Next rowIndex
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=xlLinkTypeExcelLinks)
+    On Error GoTo 0
+
+    If Not IsEmpty(links) Then
+        For i = LBound(links) To UBound(links)
+            actual(LinkMappingKey(U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), CStr(links(i)))) = True
+        Next i
+    End If
+
+    links = Empty
+    On Error Resume Next
+    links = wb.LinkSources(Type:=xlLinkTypeOLELinks)
+    On Error GoTo 0
+
+    If Not IsEmpty(links) Then
+        For i = LBound(links) To UBound(links)
+            actual(LinkMappingKey(U("004F,004C,0045,94FE,63A5"), CStr(links(i)))) = True
+        Next i
+    End If
+
+    For Each keyItem In actual.Keys
+        If Not expected.Exists(CStr(keyItem)) Then
+            AppendLog details, U("8BBE,7F6E,8868,7F3A,5C11,5F53,524D,94FE,63A5,FF1A") & CStr(keyItem)
+        End If
+    Next keyItem
+
+    For Each keyItem In expected.Keys
+        If Not actual.Exists(CStr(keyItem)) Then
+            AppendLog details, U("8BBE,7F6E,8868,4E2D,5B58,5728,5DF2,5931,6548,7684,65E7,94FE,63A5,FF1A") & CStr(keyItem)
+        End If
+    Next keyItem
+
+    LinkInventoryMatchesWorkbook = (details = vbNullString)
+End Function
+
+'--------------------------------------------------------------------
+' locale-safe
+'--------------------------------------------------------------------
+Private Sub ScanExcelLinkUsage( _
+    ByVal wb As Workbook, _
+    ByVal links As Variant, _
+    ByVal usageCounts As Object, _
+    ByVal usageLocations As Object, _
+    ByVal discoveredSources As Object, _
+    ByVal discoveredCounts As Object, _
+    ByVal discoveredLocations As Object)
+
+    Dim i As Long
+    Dim ws As Worksheet
+    Dim formulaCells As Range
+    Dim oneArea As Range
+    Dim arr As Variant
+    Dim r As Long
+    Dim c As Long
+    Dim workbookName As Name
+    Dim formulaText As String
+    Dim normalizedFormula As String
+    Dim cellAddress As String
+    Dim lowIndex As Long
+    Dim highIndex As Long
+    Dim patterns() As String
+    Dim indexTokens() As String
+    Dim refCounts() As Long
+    Dim locCounts() As Long
+    Dim locText() As String
+    Dim separatorText As String
+    Dim sheetNameText As String
+    Dim matchFound As Boolean
+
+    ' PERF: decoded once instead of once per matched reference.
+    separatorText = U("FF1B")
+
+    lowIndex = LBound(links)
+    highIndex = UBound(links)
+
+    ReDim patterns(lowIndex To highIndex)
+    ReDim indexTokens(lowIndex To highIndex)
+    ReDim refCounts(lowIndex To highIndex)
+    ReDim locCounts(lowIndex To highIndex)
+    ReDim locText(lowIndex To highIndex)
+
+    For i = lowIndex To highIndex
+        If LinkSourceFileName(CStr(links(i))) = vbNullString Then
+            patterns(i) = ChrW$(1)   ' unmatchable sentinel for empty file names
+        Else
+            patterns(i) = LCase$("[" & LinkSourceFileName(CStr(links(i))) & "]")
+        End If
+        indexTokens(i) = "[" & CStr(i) & "]"
+    Next i
+
+    ' Single pass over all worksheet formulas, testing every link per cell.
+    For Each ws In wb.Worksheets
+        If ws.Name <> LinkMapSheetName() Then
+            ' PERF: the sheet name cannot change while the sheet is scanned.
+            sheetNameText = ws.Name
+            Set formulaCells = Nothing
+
+            On Error Resume Next
+            Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+            On Error GoTo 0
+
+            If Not formulaCells Is Nothing Then
+                For Each oneArea In formulaCells.Areas
+                    arr = oneArea.Formula
+
+                    If IsArray(arr) Then
+                        For r = 1 To UBound(arr, 1)
+                            For c = 1 To UBound(arr, 2)
+                                formulaText = CStr(arr(r, c))
+                                If InStr(formulaText, "[") > 0 Then
+                                    RecordFormulaWorkbookSources formulaText, _
+                                        sheetNameText & "!" & _
+                                        oneArea.Cells(r, c).Address(False, False), _
+                                        discoveredSources, discoveredCounts, _
+                                        discoveredLocations
+                                    normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
+                                    For i = lowIndex To highIndex
+                                        ' PERF: VBA evaluates both operands of Or, so the two
+                                        ' tests are nested. The match rule is unchanged.
+                                        matchFound = (InStr(1, normalizedFormula, patterns(i), vbTextCompare) > 0)
+                                        If Not matchFound Then
+                                            matchFound = (InStr(1, normalizedFormula, indexTokens(i), vbTextCompare) > 0)
+                                        End If
+
+                                        If matchFound Then
+                                            refCounts(i) = refCounts(i) + 1
+                                            If locCounts(i) < 20 Then
+                                                cellAddress = sheetNameText & "!" & _
+                                                    oneArea.Cells(r, c).Address(False, False)
+                                                If locText(i) <> vbNullString Then _
+                                                    locText(i) = locText(i) & separatorText
+                                                locText(i) = locText(i) & cellAddress
+                                                locCounts(i) = locCounts(i) + 1
+                                            End If
+                                        End If
+                                    Next i
+                                End If
+                            Next c
+                        Next r
+                    Else
+                        formulaText = CStr(arr)
+                        If InStr(formulaText, "[") > 0 Then
+                            RecordFormulaWorkbookSources formulaText, _
+                                sheetNameText & "!" & _
+                                oneArea.Address(False, False), _
+                                discoveredSources, discoveredCounts, _
+                                discoveredLocations
+                            normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
+                            For i = lowIndex To highIndex
+                                matchFound = (InStr(1, normalizedFormula, patterns(i), vbTextCompare) > 0)
+                                If Not matchFound Then
+                                    matchFound = (InStr(1, normalizedFormula, indexTokens(i), vbTextCompare) > 0)
+                                End If
+
+                                If matchFound Then
+                                    refCounts(i) = refCounts(i) + 1
+                                    If locCounts(i) < 20 Then
+                                        cellAddress = sheetNameText & "!" & _
+                                            oneArea.Address(False, False)
+                                        If locText(i) <> vbNullString Then _
+                                            locText(i) = locText(i) & separatorText
+                                        locText(i) = locText(i) & cellAddress
+                                        locCounts(i) = locCounts(i) + 1
+                                    End If
+                                End If
+                            Next i
+                        End If
+                    End If
+                Next oneArea
+            End If
+        End If
+    Next ws
+
+    ' Defined names.
+    For Each workbookName In wb.Names
+        formulaText = vbNullString
+        On Error Resume Next
+        formulaText = workbookName.RefersTo
+        On Error GoTo 0
+
+        If InStr(formulaText, "[") > 0 Then
+            RecordFormulaWorkbookSources formulaText, _
+                U("540D,79F0,003A") & workbookName.Name, _
+                discoveredSources, discoveredCounts, discoveredLocations
+            normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
+            For i = lowIndex To highIndex
+                matchFound = (InStr(1, normalizedFormula, patterns(i), vbTextCompare) > 0)
+                If Not matchFound Then
+                    matchFound = (InStr(1, normalizedFormula, indexTokens(i), vbTextCompare) > 0)
+                End If
+
+                If matchFound Then
+                    refCounts(i) = refCounts(i) + 1
+                    If locCounts(i) < 20 Then
+                        If locText(i) <> vbNullString Then _
+                            locText(i) = locText(i) & separatorText
+                        locText(i) = locText(i) & U("540D,79F0,003A") & workbookName.Name
+                        locCounts(i) = locCounts(i) + 1
+                    End If
+                End If
+            Next i
+        End If
+    Next workbookName
+
+    ' Finalize per-link outputs to match the original formatting.
+    For i = lowIndex To highIndex
+        If refCounts(i) > locCounts(i) And locCounts(i) >= 20 Then
+            locText(i) = locText(i) & U("FF1B,2026,2026,53E6,6709") & _
+                CStr(refCounts(i) - locCounts(i)) & U("5904")
+        End If
+        If locText(i) = vbNullString Then _
+            locText(i) = U("672A,5728,666E,901A,516C,5F0F,4E2D,5B9A,4F4D")
+        usageCounts(i) = refCounts(i)
+        usageLocations(i) = locText(i)
+    Next i
+End Sub
+
+Private Sub RecordFormulaWorkbookSources( _
+    ByVal formulaText As String, _
+    ByVal locationText As String, _
+    ByVal discoveredSources As Object, _
+    ByVal discoveredCounts As Object, _
+    ByVal discoveredLocations As Object)
+
+    Dim sourceItems As Collection
+    Dim sourceItem As Variant
+    Dim sourceText As String
+    Dim sourceKey As String
+    Dim locationCount As Long
+    Dim separatorText As String
+
+    Set sourceItems = ExtractExternalWorkbookSources(formulaText)
+    separatorText = U("FF1B")
+
+    For Each sourceItem In sourceItems
+        sourceText = CStr(sourceItem)
+        sourceKey = NormalizeLinkText(sourceText)
+
+        If Not discoveredSources.Exists(sourceKey) Then
+            discoveredSources.Add sourceKey, sourceText
+            discoveredCounts.Add sourceKey, 0
+            discoveredLocations.Add sourceKey, vbNullString
+        End If
+
+        discoveredCounts(sourceKey) = CLng(discoveredCounts(sourceKey)) + 1
+        locationCount = CountRecordedLocations( _
+            CStr(discoveredLocations(sourceKey)), separatorText)
+        If locationCount < 20 Then
+            If CStr(discoveredLocations(sourceKey)) <> vbNullString Then
+                discoveredLocations(sourceKey) = _
+                    CStr(discoveredLocations(sourceKey)) & separatorText
+            End If
+            discoveredLocations(sourceKey) = _
+                CStr(discoveredLocations(sourceKey)) & locationText
+        End If
+    Next sourceItem
+End Sub
+
+Private Function ExtractExternalWorkbookSources( _
+    ByVal formulaText As String) As Collection
+
+    Dim sourceItems As Collection
+    Dim openBracket As Long
+    Dim closeBracket As Long
+    Dim searchPosition As Long
+    Dim workbookFileName As String
+    Dim sourceStart As Long
+    Dim sourceText As String
+    Dim sourceKey As String
+
+    Set sourceItems = New Collection
+    searchPosition = 1
+
+    Do
+        openBracket = InStr(searchPosition, formulaText, "[")
+        If openBracket = 0 Then Exit Do
+
+        closeBracket = InStr(openBracket + 1, formulaText, "]")
+        If closeBracket = 0 Then Exit Do
+
+        workbookFileName = Mid$( _
+            formulaText, openBracket + 1, closeBracket - openBracket - 1)
+        If IsExcelWorkbookFileName(workbookFileName) And _
+           InStr(closeBracket + 1, formulaText, "!") > 0 Then
+
+            sourceStart = InStrRev( _
+                Left$(formulaText, openBracket - 1), "'")
+            If sourceStart > 0 Then
+                sourceText = Mid$( _
+                    formulaText, sourceStart + 1, _
+                    openBracket - sourceStart - 1) & workbookFileName
+            Else
+                sourceText = workbookFileName
+            End If
+
+            sourceText = Replace(sourceText, "/", "\")
+            sourceKey = NormalizeLinkText(sourceText)
+            On Error Resume Next
+            sourceItems.Add sourceText, sourceKey
+            On Error GoTo 0
+        End If
+
+        searchPosition = closeBracket + 1
+    Loop
+
+    Set ExtractExternalWorkbookSources = sourceItems
+End Function
+
+Private Function IsExcelWorkbookFileName( _
+    ByVal fileName As String) As Boolean
+
+    Dim extensionText As String
+    Dim dotPosition As Long
+
+    dotPosition = InStrRev(Trim$(fileName), ".")
+    If dotPosition = 0 Then Exit Function
+
+    extensionText = LCase$(Mid$(fileName, dotPosition + 1))
+    Select Case extensionText
+        Case "xls", "xlsx", "xlsm", "xlsb", "xltx", "xltm", "xla", "xlam"
+            IsExcelWorkbookFileName = True
+    End Select
+End Function
+
+Private Function CountRecordedLocations( _
+    ByVal valueText As String, _
+    ByVal separatorText As String) As Long
+
+    If valueText <> vbNullString Then _
+        CountRecordedLocations = UBound(Split(valueText, separatorText)) + 1
+End Function
+
+Private Function ExternalWorkbookSourceAlreadyKnown( _
+    ByVal sourceText As String, _
+    ByVal knownSources As Object) As Boolean
+
+    Dim sourceKey As String
+    Dim knownKey As Variant
+
+    sourceKey = NormalizeLinkText(sourceText)
+    If knownSources.Exists(sourceKey) Then
+        ExternalWorkbookSourceAlreadyKnown = True
+        Exit Function
+    End If
+
+    If GetFolderPath(sourceText) <> vbNullString Then Exit Function
+
+    For Each knownKey In knownSources.Keys
+        If StrComp(LinkSourceFileName(CStr(knownSources(knownKey))), _
+            LinkSourceFileName(sourceText), vbTextCompare) = 0 Then
+
+            ExternalWorkbookSourceAlreadyKnown = True
+            Exit Function
+        End If
+    Next knownKey
+End Function
+
+Public Function ExtractFirstExcelWorkbookSourceForTest( _
+    ByVal formulaText As String) As String
+
+    Dim sourceItems As Collection
+
+    Set sourceItems = ExtractExternalWorkbookSources(formulaText)
+    If sourceItems.Count > 0 Then _
+        ExtractFirstExcelWorkbookSourceForTest = CStr(sourceItems(1))
+End Function
+
+Public Function CountFormulaWorkbookSourcesForTest( _
+    ByVal formulaText As String) As Long
+
+    Dim discoveredSources As Object
+    Dim discoveredCounts As Object
+    Dim discoveredLocations As Object
+
+    Set discoveredSources = CreateObject("Scripting.Dictionary")
+    Set discoveredCounts = CreateObject("Scripting.Dictionary")
+    Set discoveredLocations = CreateObject("Scripting.Dictionary")
+    RecordFormulaWorkbookSources formulaText, "Test!A1", _
+        discoveredSources, discoveredCounts, discoveredLocations
+    CountFormulaWorkbookSourcesForTest = discoveredSources.Count
+End Function
+
+Private Function WorkbookContainsExcelFormulaSource( _
+    ByVal wb As Workbook, _
+    ByVal sourceText As String) As Boolean
+
+    Dim ws As Worksheet
+    Dim formulaCells As Range
+    Dim oneCell As Range
+    Dim workbookName As Name
+    Dim chartObject As Object
+    Dim oneSeries As Object
+    Dim formulaText As String
+
+    For Each ws In wb.Worksheets
+        If StrComp(ws.Name, LinkMapSheetName(), vbTextCompare) <> 0 Then
+            Set formulaCells = Nothing
+            On Error Resume Next
+            Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+            On Error GoTo 0
+
+            If Not formulaCells Is Nothing Then
+                For Each oneCell In formulaCells.Cells
+                    If FormulaReferencesLink( _
+                        CStr(oneCell.Formula), sourceText, 0) Then
+
+                        WorkbookContainsExcelFormulaSource = True
+                        Exit Function
+                    End If
+                Next oneCell
+            End If
+
+            On Error Resume Next
+            For Each chartObject In ws.ChartObjects
+                For Each oneSeries In chartObject.Chart.SeriesCollection
+                    formulaText = CStr(oneSeries.Formula)
+                    If FormulaReferencesLink(formulaText, sourceText, 0) Then
+                        WorkbookContainsExcelFormulaSource = True
+                        Exit Function
+                    End If
+                Next oneSeries
+            Next chartObject
+            On Error GoTo 0
+        End If
+    Next ws
+
+    For Each workbookName In wb.Names
+        formulaText = vbNullString
+        On Error Resume Next
+        formulaText = CStr(workbookName.RefersTo)
+        On Error GoTo 0
+        If FormulaReferencesLink(formulaText, sourceText, 0) Then
+            WorkbookContainsExcelFormulaSource = True
+            Exit Function
+        End If
+    Next workbookName
+End Function
+
+Private Function FormulaReferencesLink( _
+    ByVal formulaText As String, _
+    ByVal linkSource As String, _
+    ByVal linkIndex As Long) As Boolean
+
+    Dim sourceFileName As String
+    Dim normalizedFormula As String
+
+    If formulaText = vbNullString Then Exit Function
+
+    sourceFileName = LinkSourceFileName(linkSource)
+    normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
+
+    If sourceFileName <> vbNullString Then
+        If InStr(1, normalizedFormula, _
+            LCase$("[" & sourceFileName & "]"), vbTextCompare) > 0 Then
+
+            FormulaReferencesLink = True
+            Exit Function
+        End If
+    End If
+
+    If InStr(1, normalizedFormula, _
+        "[" & CStr(linkIndex) & "]", vbTextCompare) > 0 Then
+
+        FormulaReferencesLink = True
+    End If
+End Function
+
+Private Function LinkMappingKey( _
+    ByVal linkType As String, _
+    ByVal oldSource As String) As String
+
+    LinkMappingKey = LCase$(Trim$(linkType)) & "|" & _
+                     NormalizeLinkText(oldSource)
+End Function
+
+Private Function LinkSourceFileName(ByVal sourcePath As String) As String
+
+    Dim cleanedPath As String
+    Dim slashPosition As Long
+
+    cleanedPath = Replace(sourcePath, "/", "\")
+
+    If InStr(1, cleanedPath, "file:\\\", vbTextCompare) = 1 Then
+        cleanedPath = Mid$(cleanedPath, 9)
+    ElseIf InStr(1, cleanedPath, "file:\", vbTextCompare) = 1 Then
+        cleanedPath = Mid$(cleanedPath, 7)
+    End If
+
+    slashPosition = InStrRev(cleanedPath, "\")
+
+    If slashPosition > 0 Then
+        LinkSourceFileName = Mid$(cleanedPath, slashPosition + 1)
+    Else
+        LinkSourceFileName = cleanedPath
+    End If
+End Function
+
+Private Function FilePathExists(ByVal filePath As String) As Boolean
+
+    Dim fso As Object
+
+    If Trim$(filePath) = vbNullString Then Exit Function
+
+    If LCase$(Left$(filePath, 7)) = "http://" Or _
+       LCase$(Left$(filePath, 8)) = "https://" Then
+        FilePathExists = True
+        Exit Function
+    End If
+
+    ' V79: do not use Dir here. Dir has one process-wide enumeration state;
+    ' nested existence checks can corrupt a caller that is enumerating folders.
+    On Error Resume Next
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    If Not fso Is Nothing Then FilePathExists = fso.FileExists(filePath)
+    On Error GoTo 0
+End Function
+
+'--------------------------------------------------------------------
+' locale-safe
+'--------------------------------------------------------------------
+Private Sub WriteCustomLinkCheckSheet( _
+    ByVal wb As Workbook, _
+    ByVal importLog As String, _
+    ByVal issueLog As String)
+
+    Dim ws As Worksheet
+    Dim mapWs As Worksheet
+    Dim lastMapRow As Long
+    Dim rowIndex As Long
+    Dim outputRow As Long
+    Dim lines As Variant
+    Dim i As Long
+
+    If WorksheetExists(wb, CHECK_SHEET) Then
+        Set ws = wb.Worksheets(CHECK_SHEET)
+        ws.Cells.Clear
+    Else
+        Set ws = wb.Worksheets.Add( _
+            After:=wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = CHECK_SHEET
+    End If
+
+    Set mapWs = wb.Worksheets(LinkMapSheetName())
+
+    ws.Range("A1:F1").Merge
+    ws.Range("A1").Value = U("6392,653E,62A5,544A,81EA,52A8,751F,6210,68C0,67E5,8BB0,5F55,FF08,81EA,5B9A,4E49,94FE,63A5,6A21,5F0F,FF09")
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 15
+    ws.Range("A1").HorizontalAlignment = xlCenter
+
+    ws.Range("A3").Value = U("751F,6210,65F6,95F4")
+    ws.Range("B3").Value = Now
+    ws.Range("B3").NumberFormat = "yyyy-mm-dd hh:mm:ss"
+
+    ws.Range("A5:F5").Value = Array( _
+        U("5E8F,53F7"), U("5904,7406,65B9,5F0F"), U("65E7,6E90,6587,4EF6"), U("65B0,6E90,6587,4EF6"), U("72B6,6001"), U("5B8C,6574,8DEF,5F84"))
+    ws.Range("A5:F5").Font.Bold = True
+
+    outputRow = 6
+    lastMapRow = mapWs.Cells(mapWs.Rows.Count, "C").End(xlUp).Row
+
+    For rowIndex = FirstLinkMapRow() To lastMapRow
+        If Trim$(CStr(mapWs.Cells(rowIndex, "C").Value)) <> vbNullString Then
+            ws.Cells(outputRow, "A").Value = mapWs.Cells(rowIndex, "A").Value
+            ws.Cells(outputRow, "B").Value = mapWs.Cells(rowIndex, "E").Value
+            ws.Cells(outputRow, "C").Value = mapWs.Cells(rowIndex, "D").Value
+            ws.Cells(outputRow, "D").Value = mapWs.Cells(rowIndex, "G").Value
+            ws.Cells(outputRow, "E").Value = mapWs.Cells(rowIndex, "J").Value
+            ws.Cells(outputRow, "F").Value = mapWs.Cells(rowIndex, "F").Value
+            outputRow = outputRow + 1
+        End If
+    Next rowIndex
+
+    outputRow = outputRow + 1
+    ws.Cells(outputRow, "A").Value = U("94FE,63A5,5904,7406,8BB0,5F55")
+    ws.Cells(outputRow, "A").Font.Bold = True
+    outputRow = outputRow + 1
+
+    If importLog <> vbNullString Then
+        lines = Split(importLog, vbCrLf)
+        For i = LBound(lines) To UBound(lines)
+            If Trim$(CStr(lines(i))) <> vbNullString Then
+                ws.Cells(outputRow, "B").Value = CStr(lines(i))
+                outputRow = outputRow + 1
+            End If
+        Next i
+    End If
+
+    outputRow = outputRow + 1
+    ws.Cells(outputRow, "A").Value = U("5F02,5E38,53CA,5F85,786E,8BA4,9879,76EE")
+    ws.Cells(outputRow, "A").Font.Bold = True
+    outputRow = outputRow + 1
+
+    If issueLog = vbNullString Then
+        ws.Cells(outputRow, "B").Value = U("672A,53D1,73B0,5F02,5E38,3002")
+    Else
+        lines = Split(issueLog, vbCrLf)
+        For i = LBound(lines) To UBound(lines)
+            If Trim$(CStr(lines(i))) <> vbNullString Then
+                ws.Cells(outputRow, "B").Value = CStr(lines(i))
+                outputRow = outputRow + 1
+            End If
+        Next i
+    End If
+
+    ws.Columns("A").ColumnWidth = 10
+    ws.Columns("B:E").ColumnWidth = 28
+    ws.Columns("F").ColumnWidth = 75
+    ws.Columns("B:F").WrapText = True
+    ws.UsedRange.Rows.AutoFit
+End Sub

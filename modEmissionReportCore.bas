@@ -748,6 +748,7 @@ Private Sub BuildAutomationSettingsSheet()
         Array(U("84B8,53D1"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0037"), "B181", "B182:M193", "N182:Y193"), _
         Array(U("8010,4E45"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0033"), "B274", "B275:N278", "O275:Z278"), _
         Array(U("52A0,6CB9"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0031"), "B186", "B187:M200", "N187:Y200"), _
+        Array("E7", U("5426"), U("5426"), U("53C2,6570,0021,0056,0031,0032"), "", "", ""), _
         Array("OBD", U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0030"), "B214", "B215:M230", "N215:Y230"))
 
     For i = LBound(data) To UBound(data)
@@ -763,14 +764,14 @@ Private Sub BuildAutomationSettingsSheet()
         .Borders.LineStyle = xlContinuous
     End With
 
-    With ws.Range("A13:G23")
+    With ws.Range("A13:G24")
         .Borders.LineStyle = xlContinuous
         .VerticalAlignment = xlCenter
     End With
 
     listSeparator = Application.International(xlListSeparator)
-    ws.Range("B13:C23").Validation.Delete
-    ws.Range("B13:C23").Validation.Add _
+    ws.Range("B13:C24").Validation.Delete
+    ws.Range("B13:C24").Validation.Add _
         Type:=xlValidateList, _
         AlertStyle:=xlValidAlertStop, _
         Operator:=xlBetween, _
@@ -825,6 +826,7 @@ Public Sub PrepareWorkflowInteractionSheets()
     If Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
         BuildAutomationSettingsSheet
     Else
+        EnsureE7ReportConfiguration ThisWorkbook
         RemoveReportActionButtonsFromAutomationSheet ThisWorkbook.Worksheets(SETTINGS_SHEET)
         RemovePdfOutputFolderUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
         EnsurePrintButtonsOnEligibleSheets ThisWorkbook
@@ -4331,6 +4333,7 @@ Private Sub RunReportProofreading( _
         GoTo CleanExit
     End If
 
+    EnsureE7ReportConfiguration wb
     Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
     lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
 
@@ -4440,6 +4443,60 @@ ProofreadingFailed:
     mWritingProofreadingResults = False
     Err.Raise failureNumber, "RunReportProofreading", failureDescription
 End Sub
+
+' Existing workbooks preserve their automation settings when the workflow opens.
+' Add the missing E7 row without rebuilding the settings sheet or replacing
+' operator-maintained mappings.
+Private Sub EnsureE7ReportConfiguration(ByVal wb As Workbook)
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim targetRow As Long
+    Dim listSeparator As String
+
+    If wb Is Nothing Then Exit Sub
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Sub
+    If Not WorksheetExists(wb, "E7") Then Exit Sub
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+    If lastRow < FIRST_CONFIG_ROW Then lastRow = FIRST_CONFIG_ROW - 1
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        If StrComp(Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value2)), _
+                   "E7", vbTextCompare) = 0 Then Exit Sub
+    Next rowIndex
+
+    targetRow = lastRow + 1
+    settingsWs.Cells(targetRow, "A").Value2 = "E7"
+    settingsWs.Cells(targetRow, "B").Value2 = U("5426")
+    settingsWs.Cells(targetRow, "C").Value2 = U("5426")
+    settingsWs.Cells(targetRow, "D").Value2 = U("53C2,6570,0021,0056,0031,0032")
+    settingsWs.Range("A" & CStr(targetRow) & ":G" & CStr(targetRow)).Borders.LineStyle = xlContinuous
+    settingsWs.Range("A" & CStr(targetRow) & ":G" & CStr(targetRow)).VerticalAlignment = xlCenter
+
+    listSeparator = Application.International(xlListSeparator)
+    With settingsWs.Range("B" & CStr(targetRow) & ":C" & CStr(targetRow)).Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, _
+             Operator:=xlBetween, Formula1:=U("662F") & listSeparator & _
+             U("5426") & listSeparator & U("81EA,52A8")
+    End With
+End Sub
+
+Public Function EnsureE7ReportConfigurationForTest( _
+    ByVal wb As Workbook) As Boolean
+
+    Dim configuredReportName As String
+    Dim resolvedReportNumber As String
+
+    EnsureE7ReportConfiguration wb
+    EnsureE7ReportConfigurationForTest = _
+        TryGetConfiguredReportNameForWorksheet( _
+            wb, "E7", configuredReportName, resolvedReportNumber)
+End Function
+
 Private Function CountProofreadingErrors(ByVal wb As Workbook) As Long
 
     Dim ws As Worksheet

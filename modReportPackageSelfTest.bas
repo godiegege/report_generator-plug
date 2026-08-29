@@ -28,7 +28,11 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim validationIssues As Collection
     Dim validationResult As Object
     Dim otherReportSheet As Worksheet
+    Dim e7ReportSheet As Worksheet
+    Dim parameterSheet As Worksheet
     Dim settingsSheet As Worksheet
+    Dim configuredReportName As String
+    Dim resolvedReportNumber As String
     Dim reportTestEnd As Date
     Dim calibrationExpiryDate As Date
     Dim pressureErrorNumber As Long
@@ -315,6 +319,28 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertTrue modEmissionReportCore.IsZeroPdfOutputUnexpected( _
         validationWorkbook, 0), _
         "Zero PDFs must remain an error when a formal report is configured."
+
+    Set e7ReportSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    e7ReportSheet.Name = "E7"
+    e7ReportSheet.Range("A1").Value2 = ChrW$(&H62A5) & ChrW$(&H544A) & _
+        ChrW$(&H7F16) & ChrW$(&H53F7)
+    e7ReportSheet.Range("C1").Value2 = "QC25E71JEA951"
+    Set parameterSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    parameterSheet.Name = ChrW$(&H53C2) & ChrW$(&H6570)
+    parameterSheet.Range("V12").Value2 = "QC25E71JEA951"
+    parameterSheet.PageSetup.PrintArea = "$V$12"
+    AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
+        validationWorkbook), _
+        "An existing settings sheet must receive the missing E7 configuration without rebuilding it."
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7", configuredReportName, resolvedReportNumber), _
+        "An E7 report configured with its controlled report-number reference must be scanned."
+    AssertEqual "E7", configuredReportName, _
+        "E7 must retain its configured report project name."
+    AssertEqual "QC25E71JEA951", resolvedReportNumber, _
+        "E7 must resolve its formal report number without requiring hyphens."
 
     validationWorkbook.Close SaveChanges:=False
     Set validationWorkbook = Nothing

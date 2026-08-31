@@ -44,6 +44,9 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim pressureErrorNumber As Long
     Dim formulaLinkSource As String
     Dim recordTitleStartPages As Collection
+    Dim paginationOriginalSheet As Worksheet
+    Dim paginationOriginalView As Long
+    Dim paginationTargetView As Long
 
     On Error GoTo TestFailed
 
@@ -117,6 +120,28 @@ Public Function RunReportPackageSeamSelfTests() As String
         fixtureWorkbook.Worksheets(1).PageSetup.LeftMargin - _
         Application.CentimetersToPoints(1.25)) < 0.01, _
         "Printing preparation must preserve the worksheet's original margins."
+    With fixtureWorkbook.Worksheets(1)
+        .Range("A1:A120").Value2 = "Page fixture"
+        .PageSetup.PrintArea = "$A$1:$A$120"
+        .ResetAllPageBreaks
+        .HPageBreaks.Add Before:=.Range("A41")
+        .HPageBreaks.Add Before:=.Range("A81")
+        .Activate
+    End With
+    paginationTargetView = ActiveWindow.View
+    ThisWorkbook.Activate
+    Set paginationOriginalSheet = ActiveSheet
+    paginationOriginalView = ActiveWindow.View
+    AssertTrue modEmissionReportCore.BatchPrintedPageNumbersMatchScalarForTest( _
+        fixtureWorkbook.Worksheets(1), Array("A1", "A50", "A100")), _
+        "Batched page lookup must match the existing scalar page calculation."
+    AssertEqual paginationOriginalSheet.Name, ActiveSheet.Name, _
+        "Batched page lookup must restore the active worksheet."
+    AssertEqual CStr(paginationOriginalView), CStr(ActiveWindow.View), _
+        "Batched page lookup must restore the workbook view."
+    fixtureWorkbook.Activate
+    AssertEqual CStr(paginationTargetView), CStr(ActiveWindow.View), _
+        "Batched page lookup must restore the target workbook view."
     Set recordTitleStartPages = New Collection
     recordTitleStartPages.Add 1
     recordTitleStartPages.Add 3

@@ -8897,6 +8897,7 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
     Dim panelWs As Worksheet
     Dim sourceWs As Worksheet
     Dim eligibleSheets As Collection
+    Dim pageCountsBySheet As Object
     Dim savedSettings As Object
     Dim savedItem As Variant
     Dim outputRow As Long
@@ -8935,6 +8936,8 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
 
     Set savedSettings = GetSavedManualPrintSettings(wb)
     recordPageLimit = GetSavedRecordFormPageLimit(wb)
+    Set pageCountsBySheet = CreateObject("Scripting.Dictionary")
+    pageCountsBySheet.CompareMode = vbTextCompare
 
     Application.ScreenUpdating = False
 
@@ -9003,6 +9006,7 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
         End If
 
         pageCount = GetManualPrintPageCount(sourceWs)
+        pageCountsBySheet(sourceWs.Name) = pageCount
 
         panelWs.Cells(outputRow, "A").Value = eligibleCount
         panelWs.Cells(outputRow, "B").Value = ManualPrintDisplayName(sourceWs.Name)
@@ -9051,7 +9055,8 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
 
     limitRow = outputRow + 1
     AppendRecordFormPageLimitSetting panelWs, limitRow, recordPageLimit
-    AppendManualPrintReportPageIndex panelWs, wb, limitRow + 2, recordPageLimit
+    AppendManualPrintReportPageIndex _
+        panelWs, wb, limitRow + 2, recordPageLimit, pageCountsBySheet
 
     panelWs.Columns("A").ColumnWidth = 7
     panelWs.Columns("B").ColumnWidth = 22
@@ -9689,6 +9694,26 @@ RestoreVisibility:
     On Error GoTo 0
 End Function
 
+Private Function GetCachedManualPrintPageCount( _
+    ByVal ws As Worksheet, _
+    ByVal pageCountsBySheet As Object) As Long
+
+    If ws Is Nothing Then Exit Function
+
+    If Not pageCountsBySheet Is Nothing Then
+        If pageCountsBySheet.Exists(ws.Name) Then
+            GetCachedManualPrintPageCount = _
+                CLng(pageCountsBySheet(ws.Name))
+            Exit Function
+        End If
+    End If
+
+    GetCachedManualPrintPageCount = GetManualPrintPageCount(ws)
+    If Not pageCountsBySheet Is Nothing Then
+        pageCountsBySheet(ws.Name) = GetCachedManualPrintPageCount
+    End If
+End Function
+
 Private Function GetManualPrintSheets(ByVal wb As Workbook) As Collection
 
     Dim result As New Collection
@@ -9765,7 +9790,8 @@ Private Sub AppendManualPrintReportPageIndex( _
     ByVal panelWs As Worksheet, _
     ByVal wb As Workbook, _
     ByVal startRow As Long, _
-    ByVal maxPagesPerProject As Long)
+    ByVal maxPagesPerProject As Long, _
+    ByVal pageCountsBySheet As Object)
 
     Dim reportItems As Collection
     Dim reportItem As Variant
@@ -9775,6 +9801,12 @@ Private Sub AppendManualPrintReportPageIndex( _
     Dim reportNumbers() As String
     Dim coverStarts() As Long
     Dim recordStarts() As Long
+    Dim coverAddresses() As String
+    Dim coverCells As Collection
+    Dim coverCell As Range
+    Dim coverPageLookup As Object
+    Dim recordTitleCells As Collection
+    Dim recordPageLookup As Object
     Dim recordTitleStarts As Collection
     Dim coverTotalPages As Long
     Dim recordTotalPages As Long
@@ -9827,12 +9859,20 @@ Private Sub AppendManualPrintReportPageIndex( _
     ReDim reportNumbers(1 To itemCount)
     ReDim coverStarts(1 To itemCount)
     ReDim recordStarts(1 To itemCount)
+    ReDim coverAddresses(1 To itemCount)
+    Set coverCells = New Collection
 
     Set coverWs = FindWorksheetByNormalizedName(wb, U("5C01,9762"))
     Set recordWs = FindRecordFormWorksheet(wb)
 
-    If Not coverWs Is Nothing Then coverTotalPages = GetManualPrintPageCount(coverWs)
-    If Not recordWs Is Nothing Then recordTotalPages = GetManualPrintPageCount(recordWs)
+    If Not coverWs Is Nothing Then
+        coverTotalPages = GetCachedManualPrintPageCount( _
+            coverWs, pageCountsBySheet)
+    End If
+    If Not recordWs Is Nothing Then
+        recordTotalPages = GetCachedManualPrintPageCount( _
+            recordWs, pageCountsBySheet)
+    End If
 
     itemIndex = 0
     For Each reportItem In reportItems
@@ -9841,15 +9881,36 @@ Private Sub AppendManualPrintReportPageIndex( _
         reportNumbers(itemIndex) = CStr(reportItem(1))
 
         If Not coverWs Is Nothing Then
-            coverStarts(itemIndex) = FindReportFirstPrintedPage( _
+            Set coverCell = FindTextFirstPrintedCell( _
                 coverWs, reportNumbers(itemIndex))
+            If Not coverCell Is Nothing Then
+                coverAddresses(itemIndex) = coverCell.Address(False, False)
+                coverCells.Add coverCell
+            End If
         End If
     Next reportItem
 
+    If coverCells.Count > 0 Then
+        Set coverPageLookup = CollectPrintedPageNumbers(coverWs, coverCells)
+        For itemIndex = 1 To itemCount
+            If coverAddresses(itemIndex) <> vbNullString Then
+                If coverPageLookup.Exists(coverAddresses(itemIndex)) Then
+                    coverStarts(itemIndex) = _
+                        CLng(coverPageLookup(coverAddresses(itemIndex)))
+                End If
+            End If
+        Next itemIndex
+    End If
+
     If Not recordWs Is Nothing Then
+        Set recordTitleCells = CollectRecordFormTitleCells(recordWs)
+        Set recordPageLookup = CollectPrintedPageNumbers( _
+            recordWs, recordTitleCells)
         AssignRecordFormStartPages _
-            recordWs, reportNames, itemCount, recordStarts
-        Set recordTitleStarts = CollectRecordFormPrintedTitlePages(recordWs)
+            reportNames, itemCount, recordStarts, _
+            recordTitleCells, recordPageLookup
+        Set recordTitleStarts = CollectRecordFormPrintedTitlePages( _
+            recordTitleCells, recordPageLookup)
     End If
 
     panelWs.Range("A" & CStr(headerRow) & ":B" & CStr(headerRow)).Merge
@@ -9912,13 +9973,6 @@ Private Function GetReportPageIndexDisplayName( _
     Else
         GetReportPageIndexDisplayName = reportName
     End If
-End Function
-
-Private Function FindReportFirstPrintedPage( _
-    ByVal ws As Worksheet, _
-    ByVal reportNumber As String) As Long
-
-    FindReportFirstPrintedPage = FindTextFirstPrintedPage(ws, reportNumber)
 End Function
 
 ' V38: the new-record-form sheet does not reliably contain the report number.
@@ -10105,6 +10159,9 @@ Private Function CollectRecordFormTitleCells( _
 
     Dim results As New Collection
     Dim searchRange As Range
+    Dim constantCells As Range
+    Dim formulaCells As Range
+    Dim populatedCells As Range
     Dim currentCell As Range
     Dim titleCell As Range
     Dim seenAddresses As Object
@@ -10115,10 +10172,27 @@ Private Function CollectRecordFormTitleCells( _
     Set searchRange = GetPrintableSearchRange(ws)
     If searchRange Is Nothing Then Exit Function
 
+    ' Only populated cells can contain a record-form title. SpecialCells keeps
+    ' constants and formula results while avoiding one COM read per blank cell
+    ' across the often very large record-form print area.
+    On Error Resume Next
+    Set constantCells = searchRange.SpecialCells(xlCellTypeConstants)
+    Set formulaCells = searchRange.SpecialCells(xlCellTypeFormulas)
+    On Error GoTo 0
+
+    If constantCells Is Nothing Then
+        Set populatedCells = formulaCells
+    ElseIf formulaCells Is Nothing Then
+        Set populatedCells = constantCells
+    Else
+        Set populatedCells = Union(constantCells, formulaCells)
+    End If
+    If populatedCells Is Nothing Then Exit Function
+
     Set seenAddresses = CreateObject("Scripting.Dictionary")
     seenAddresses.CompareMode = vbTextCompare
 
-    For Each currentCell In searchRange.Cells
+    For Each currentCell In populatedCells.Cells
         Set titleCell = currentCell
         If currentCell.MergeCells Then
             Set titleCell = currentCell.MergeArea.Cells(1, 1)
@@ -10226,18 +10300,17 @@ Private Function IsSharedExhaustRecordFormReport( _
 End Function
 
 Private Sub AssignRecordFormStartPages( _
-    ByVal ws As Worksheet, _
     ByRef reportNames() As String, _
     ByVal itemCount As Long, _
-    ByRef pageStarts() As Long)
+    ByRef pageStarts() As Long, _
+    ByVal titleCells As Collection, _
+    ByVal pageLookup As Object)
 
-    Dim titleCells As Collection
     Dim usedCells As Object
     Dim matchedCell As Range
     Dim itemIndex As Long
     Dim sharedRecordItemIndex As Long
 
-    Set titleCells = CollectRecordFormTitleCells(ws)
     Set usedCells = CreateObject("Scripting.Dictionary")
     usedCells.CompareMode = vbTextCompare
 
@@ -10270,8 +10343,10 @@ Private Sub AssignRecordFormStartPages( _
                 titleCells, usedCells, reportNames(itemIndex))
 
             If Not matchedCell Is Nothing Then
-                pageStarts(itemIndex) = _
-                    GetPrintedPageNumberForCell(ws, matchedCell)
+                If pageLookup.Exists(matchedCell.Address(False, False)) Then
+                    pageStarts(itemIndex) = CLng( _
+                        pageLookup(matchedCell.Address(False, False)))
+                End If
             End If
         End If
     Next itemIndex
@@ -10288,20 +10363,23 @@ End Sub
 ' Every record-form title is a physical section boundary, including reports
 ' that are intentionally absent from the configured page-index list.
 Private Function CollectRecordFormPrintedTitlePages( _
-    ByVal ws As Worksheet) As Collection
+    ByVal titleCells As Collection, _
+    ByVal pageLookup As Object) As Collection
 
     Dim results As New Collection
-    Dim titleCells As Collection
     Dim titleCell As Range
     Dim seenPages As Object
     Dim printedPage As Long
+    Dim addressKey As String
 
     Set CollectRecordFormPrintedTitlePages = results
-    Set titleCells = CollectRecordFormTitleCells(ws)
     Set seenPages = CreateObject("Scripting.Dictionary")
 
     For Each titleCell In titleCells
-        printedPage = GetPrintedPageNumberForCell(ws, titleCell)
+        addressKey = titleCell.Address(False, False)
+        printedPage = 0
+        If pageLookup.Exists(addressKey) Then _
+            printedPage = CLng(pageLookup(addressKey))
         If printedPage > 0 Then
             If Not seenPages.Exists(CStr(printedPage)) Then
                 seenPages.Add CStr(printedPage), True
@@ -10314,6 +10392,19 @@ End Function
 Private Function FindTextFirstPrintedPage( _
     ByVal ws As Worksheet, _
     ByVal searchText As String) As Long
+
+    Dim foundCell As Range
+
+    Set foundCell = FindTextFirstPrintedCell(ws, searchText)
+    If Not foundCell Is Nothing Then
+        FindTextFirstPrintedPage = _
+            GetPrintedPageNumberForCell(ws, foundCell)
+    End If
+End Function
+
+Private Function FindTextFirstPrintedCell( _
+    ByVal ws As Worksheet, _
+    ByVal searchText As String) As Range
 
     Dim searchRange As Range
     Dim foundCell As Range
@@ -10351,9 +10442,7 @@ Private Function FindTextFirstPrintedPage( _
         On Error GoTo 0
     End If
 
-    If Not foundCell Is Nothing Then
-        FindTextFirstPrintedPage = GetPrintedPageNumberForCell(ws, foundCell)
-    End If
+    Set FindTextFirstPrintedCell = foundCell
 End Function
 
 Private Function FindRecordFormPageByKeywords( _
@@ -10575,6 +10664,166 @@ Private Function EscapeExcelFindText(ByVal valueText As String) As String
     valueText = Replace(valueText, "*", "~*")
     valueText = Replace(valueText, "?", "~?")
     EscapeExcelFindText = valueText
+End Function
+
+' Excel calculates automatic page breaks when a worksheet enters Page Break
+' Preview. Resolve every requested cell while that layout is loaded so one
+' panel refresh does not repeatedly activate the same large worksheet.
+Private Function CollectPrintedPageNumbers( _
+    ByVal ws As Worksheet, _
+    ByVal targetCells As Collection) As Object
+
+    Dim results As Object
+    Dim previousSheet As Object
+    Dim previousWindow As Window
+    Dim targetWindow As Window
+    Dim previousView As Long
+    Dim targetPreviousView As Long
+    Dim oldVisibility As XlSheetVisibility
+    Dim horizontalBreak As HPageBreak
+    Dim verticalBreak As VPageBreak
+    Dim targetCell As Range
+    Dim horizontalBreakRows() As Long
+    Dim verticalBreakColumns() As Long
+    Dim horizontalBreakCount As Long
+    Dim verticalBreakCount As Long
+    Dim breakIndex As Long
+    Dim pageOrder As XlOrder
+    Dim addressKey As String
+    Dim visibilityCaptured As Boolean
+    Dim previousViewCaptured As Boolean
+    Dim targetViewCaptured As Boolean
+
+    Set results = CreateObject("Scripting.Dictionary")
+    results.CompareMode = vbTextCompare
+    Set CollectPrintedPageNumbers = results
+
+    If ws Is Nothing Then Exit Function
+    If targetCells Is Nothing Then Exit Function
+    If targetCells.Count = 0 Then Exit Function
+
+    On Error GoTo SafeExit
+
+    oldVisibility = ws.Visible
+    visibilityCaptured = True
+    If oldVisibility <> xlSheetVisible Then ws.Visible = xlSheetVisible
+
+    Set previousSheet = ActiveSheet
+    Set previousWindow = Application.ActiveWindow
+    If previousWindow Is Nothing Then GoTo SafeExit
+    previousView = previousWindow.View
+    previousViewCaptured = True
+
+    ws.Activate
+    Set targetWindow = Application.ActiveWindow
+    If targetWindow Is Nothing Then GoTo SafeExit
+    targetPreviousView = targetWindow.View
+    targetViewCaptured = True
+    targetWindow.View = xlPageBreakPreview
+    DoEvents
+
+    horizontalBreakCount = ws.HPageBreaks.Count
+    verticalBreakCount = ws.VPageBreaks.Count
+    If horizontalBreakCount > 0 Then ReDim horizontalBreakRows(1 To horizontalBreakCount)
+    If verticalBreakCount > 0 Then ReDim verticalBreakColumns(1 To verticalBreakCount)
+
+    breakIndex = 0
+    For Each horizontalBreak In ws.HPageBreaks
+        breakIndex = breakIndex + 1
+        horizontalBreakRows(breakIndex) = horizontalBreak.Location.Row
+    Next horizontalBreak
+
+    breakIndex = 0
+    For Each verticalBreak In ws.VPageBreaks
+        breakIndex = breakIndex + 1
+        verticalBreakColumns(breakIndex) = verticalBreak.Location.Column
+    Next verticalBreak
+
+    pageOrder = ws.PageSetup.Order
+    For Each targetCell In targetCells
+        addressKey = targetCell.Address(False, False)
+        results(addressKey) = CalculatePrintedPageFromBreaks( _
+            targetCell, horizontalBreakRows, horizontalBreakCount, _
+            verticalBreakColumns, verticalBreakCount, pageOrder)
+    Next targetCell
+
+SafeExit:
+    On Error Resume Next
+    If targetViewCaptured Then targetWindow.View = targetPreviousView
+    If Not previousSheet Is Nothing Then previousSheet.Activate
+    If previousViewCaptured Then previousWindow.View = previousView
+    If visibilityCaptured Then ws.Visible = oldVisibility
+    On Error GoTo 0
+End Function
+
+Private Function CalculatePrintedPageFromBreaks( _
+    ByVal targetCell As Range, _
+    ByRef horizontalBreakRows() As Long, _
+    ByVal horizontalBreakCount As Long, _
+    ByRef verticalBreakColumns() As Long, _
+    ByVal verticalBreakCount As Long, _
+    ByVal pageOrder As XlOrder) As Long
+
+    Dim rowPageIndex As Long
+    Dim columnPageIndex As Long
+    Dim breakIndex As Long
+
+    rowPageIndex = 1
+    columnPageIndex = 1
+
+    For breakIndex = 1 To horizontalBreakCount
+        If horizontalBreakRows(breakIndex) <= targetCell.Row Then
+            rowPageIndex = rowPageIndex + 1
+        End If
+    Next breakIndex
+
+    For breakIndex = 1 To verticalBreakCount
+        If verticalBreakColumns(breakIndex) <= targetCell.Column Then
+            columnPageIndex = columnPageIndex + 1
+        End If
+    Next breakIndex
+
+    If pageOrder = xlOverThenDown Then
+        CalculatePrintedPageFromBreaks = _
+            (rowPageIndex - 1) * (verticalBreakCount + 1) + _
+            columnPageIndex
+    Else
+        CalculatePrintedPageFromBreaks = _
+            (columnPageIndex - 1) * (horizontalBreakCount + 1) + _
+            rowPageIndex
+    End If
+End Function
+
+Public Function BatchPrintedPageNumbersMatchScalarForTest( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddresses As Variant) As Boolean
+
+    Dim targetCells As New Collection
+    Dim targetCell As Range
+    Dim addressValue As Variant
+    Dim pageLookup As Object
+    Dim addressKey As String
+
+    On Error GoTo TestFailed
+
+    For Each addressValue In targetAddresses
+        Set targetCell = ws.Range(CStr(addressValue))
+        targetCells.Add targetCell
+    Next addressValue
+
+    Set pageLookup = CollectPrintedPageNumbers(ws, targetCells)
+    For Each targetCell In targetCells
+        addressKey = targetCell.Address(False, False)
+        If Not pageLookup.Exists(addressKey) Then Exit Function
+        If CLng(pageLookup(addressKey)) <> _
+           GetPrintedPageNumberForCell(ws, targetCell) Then Exit Function
+    Next targetCell
+
+    BatchPrintedPageNumbersMatchScalarForTest = True
+    Exit Function
+
+TestFailed:
+    BatchPrintedPageNumbersMatchScalarForTest = False
 End Function
 
 Private Function GetPrintedPageNumberForCell( _

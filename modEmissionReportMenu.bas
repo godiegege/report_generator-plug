@@ -16,6 +16,36 @@ Private Const PROOF_BUTTON_NAME As String = "ER88_ACTION_PROOFREAD"
 Private Const MARKER_CELL As String = "XFD1"
 Private mBusy As Boolean
 
+' Worksheet UDFs must reside in a module that is not marked Option Private
+' Module; the core module is intentionally private to keep implementation
+' procedures out of Excel's macro dialog. These thin public wrappers preserve
+' that UI boundary while keeping H/I as live formulas.
+Public Function AutomationSettingsReportNumberFormula( _
+    ByVal configuredReportName As Variant, _
+    ByVal reportNumberReference As Variant) As String
+
+    On Error GoTo SafeExit
+    Application.Volatile True
+    AutomationSettingsReportNumberFormula = _
+        modEmissionReportCore.GetAutomationSettingsReportNumber( _
+            configuredReportName, reportNumberReference)
+
+SafeExit:
+End Function
+
+Public Function AutomationSettingsReportStatusFormula( _
+    ByVal configuredReportName As Variant, _
+    ByVal reportNumberReference As Variant) As String
+
+    On Error GoTo SafeExit
+    Application.Volatile True
+    AutomationSettingsReportStatusFormula = _
+        modEmissionReportCore.GetAutomationSettingsReportStatus( _
+            configuredReportName, reportNumberReference)
+
+SafeExit:
+End Function
+
 Private Function U(ByVal hexUnits As String) As String
     Dim parts As Variant
     Dim i As Long

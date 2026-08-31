@@ -2,6 +2,8 @@ Attribute VB_Name = "modReportValidation"
 Option Explicit
 Option Private Module
 
+' V105: hidden physical report worksheets are out of scope even when the
+' Parameters sheet still contains a formal report number for them.
 Private Const SEVERITY_BLOCKING As Long = 2
 Private Const SEVERITY_WARNING As Long = 1
 Private Const VIN_VALUE_SEARCH_COLUMNS As Long = 16
@@ -93,7 +95,9 @@ Public Function ValidateRecordReportConsistency( _
     End If
 
     Set reportSheet = workbook.Worksheets(reportSheetName)
-    If reportSheet.Visible <> xlSheetVisible Then
+    If Not modEmissionReportCore.IsReportWorksheetActiveForCurrentRun( _
+        workbook, reportSheetName) Then
+
         Set ValidateRecordReportConsistency = issues
         Exit Function
     End If
@@ -242,7 +246,8 @@ Private Function IsConfiguredReportWorksheet( _
     Dim rowIndex As Long
     Dim lastRow As Long
 
-    If worksheet.Visible <> xlSheetVisible Then Exit Function
+    If Not modEmissionReportCore.IsReportWorksheetActiveForCurrentRun( _
+        workbook, worksheet.Name) Then Exit Function
     If InStr(1, worksheet.Name, ChrW$(&H8BB0) & ChrW$(&H5F55), vbTextCompare) > 0 Then Exit Function
     If InStr(1, worksheet.Name, ChrW$(&H8BBE) & ChrW$(&H7F6E), vbTextCompare) > 0 Then Exit Function
     If InStr(1, worksheet.Name, "PDF", vbTextCompare) > 0 Then Exit Function
@@ -330,16 +335,36 @@ End Function
 Private Function FieldLabels(ByVal fieldName As String) As Variant
     Select Case fieldName
         Case "VIN"
-            FieldLabels = Array("VIN", "VIN:", "VIN：", "车辆识别代号", _
-                "车辆识别代号:", "车辆识别代号：", "样车VIN号", "样车 VIN 号", "车架号")
+            FieldLabels = Array("VIN", "VIN:", _
+                modEmissionReportCore.DecodeUnicodeText("0056,0049,004E,FF1A"), _
+                modEmissionReportCore.DecodeUnicodeText("8F66,8F86,8BC6,522B,4EE3,53F7"), _
+                modEmissionReportCore.DecodeUnicodeText("8F66,8F86,8BC6,522B,4EE3,53F7,003A"), _
+                modEmissionReportCore.DecodeUnicodeText("8F66,8F86,8BC6,522B,4EE3,53F7,FF1A"), _
+                modEmissionReportCore.DecodeUnicodeText("6837,8F66,0056,0049,004E,53F7"), _
+                modEmissionReportCore.DecodeUnicodeText("6837,8F66,0020,0056,0049,004E,0020,53F7"), _
+                modEmissionReportCore.DecodeUnicodeText("8F66,67B6,53F7"))
         Case "VEHICLE_MODEL"
-            FieldLabels = Array("车辆型号", "样品型号")
+            FieldLabels = Array( _
+                modEmissionReportCore.DecodeUnicodeText("8F66,8F86,578B,53F7"), _
+                modEmissionReportCore.DecodeUnicodeText("6837,54C1,578B,53F7"))
         Case "ROAD_LOAD_A"
-            FieldLabels = Array("道路载荷系数A", "道路行驶阻力A", "道路阻力A", "Road load A")
+            FieldLabels = Array( _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,8F7D,8377,7CFB,6570,0041"), _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,884C,9A76,963B,529B,0041"), _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,963B,529B,0041"), _
+                "Road load A")
         Case "ROAD_LOAD_B"
-            FieldLabels = Array("道路载荷系数B", "道路行驶阻力B", "道路阻力B", "Road load B")
+            FieldLabels = Array( _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,8F7D,8377,7CFB,6570,0042"), _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,884C,9A76,963B,529B,0042"), _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,963B,529B,0042"), _
+                "Road load B")
         Case "ROAD_LOAD_C"
-            FieldLabels = Array("道路载荷系数C", "道路行驶阻力C", "道路阻力C", "Road load C")
+            FieldLabels = Array( _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,8F7D,8377,7CFB,6570,0043"), _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,884C,9A76,963B,529B,0043"), _
+                modEmissionReportCore.DecodeUnicodeText("9053,8DEF,963B,529B,0043"), _
+                "Road load C")
     End Select
 End Function
 

@@ -3276,7 +3276,6 @@ Public Function GetAutomationSettingsReportNumber( _
     Dim callerWorkbook As Workbook
 
     On Error GoTo SafeExit
-    Application.Volatile True
     Set callerWorkbook = GetAutomationSettingsFormulaWorkbook()
     GetAutomationSettingsReportNumber = ResolveAutomationSettingsReportNumber( _
         callerWorkbook, CStr(configuredReportName), CStr(reportNumberReference))
@@ -3291,7 +3290,6 @@ Public Function GetAutomationSettingsReportStatus( _
     Dim callerWorkbook As Workbook
 
     On Error GoTo SafeExit
-    Application.Volatile True
     Set callerWorkbook = GetAutomationSettingsFormulaWorkbook()
     GetAutomationSettingsReportStatus = ResolveAutomationSettingsRunStatus( _
         callerWorkbook, CStr(configuredReportName), CStr(reportNumberReference))
@@ -3394,14 +3392,17 @@ Public Function ResolveAutomationSettingsRunStatusForTest( _
         wb, configuredReportName, reportNumberReference)
 End Function
 
-' Status columns are informational formulas only. A hidden report may show
-' its report number here, but that value never reactivates it for
-' proofreading or output.
+' Status columns are informational snapshots. A hidden report may show its
+' report number here, but that value never reactivates it for proofreading or
+' output. Writing values instead of UDF formulas keeps this presentation layer
+' out of Excel's dependency graph and removes its circular-reference risk.
 Private Sub RefreshAutomationSettingsRunStatus(ByVal wb As Workbook)
 
     Dim settingsWs As Worksheet
     Dim lastRow As Long
     Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportNumberReference As String
     If wb Is Nothing Then Exit Sub
     If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Sub
 
@@ -3417,13 +3418,18 @@ Private Sub RefreshAutomationSettingsRunStatus(ByVal wb As Workbook)
     settingsWs.Cells(11, "I").Value = U("5F53,524D,5904,7406,72B6,6001")
 
     For rowIndex = FIRST_CONFIG_ROW To lastRow
-        settingsWs.Cells(rowIndex, "H").Formula = _
-            "=AutomationSettingsReportNumberFormula(A" & CStr(rowIndex) & ",D" & CStr(rowIndex) & ")"
-        settingsWs.Cells(rowIndex, "I").Formula = _
-            "=AutomationSettingsReportStatusFormula(A" & CStr(rowIndex) & ",D" & CStr(rowIndex) & ")"
-    Next rowIndex
+        configuredReportName = Trim$(CStr( _
+            settingsWs.Cells(rowIndex, "A").Value2))
+        reportNumberReference = Trim$(CStr( _
+            settingsWs.Cells(rowIndex, "D").Value2))
 
-    settingsWs.Range("H" & CStr(FIRST_CONFIG_ROW) & ":I" & CStr(lastRow)).Calculate
+        settingsWs.Cells(rowIndex, "H").Value2 = _
+            ResolveAutomationSettingsReportNumber( _
+                wb, configuredReportName, reportNumberReference)
+        settingsWs.Cells(rowIndex, "I").Value2 = _
+            ResolveAutomationSettingsRunStatus( _
+                wb, configuredReportName, reportNumberReference)
+    Next rowIndex
 
     With settingsWs.Range("H11:I" & CStr(Application.Max(11, lastRow)))
         .Borders.LineStyle = xlContinuous

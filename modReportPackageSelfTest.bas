@@ -671,11 +671,21 @@ Public Function RunReportPackageSeamSelfTests() As String
         "E7 must resolve its formal report number without requiring hyphens."
 
     e7ReportSheet.Visible = xlSheetHidden
+    settingsSheet.Range("H14").Formula = _
+        "=AutomationSettingsReportNumberFormula(A14,D14)"
+    settingsSheet.Range("I14").Formula = _
+        "=AutomationSettingsReportStatusFormula(A14,D14)"
     modEmissionReportCore.RefreshAutomationSettingsRunStatusForTest _
         validationWorkbook
-    AssertTrue settingsSheet.Range("H14").HasFormula And _
-               settingsSheet.Range("I14").HasFormula, _
-        "Automation Settings status cells must be live formulas, not stored values."
+    AssertTrue Not settingsSheet.Range("H14").HasFormula And _
+               Not settingsSheet.Range("I14").HasFormula, _
+        "Automation Settings status cells must be static values outside the formula dependency graph."
+    AssertEqual "QC25E71JEA951", CStr(settingsSheet.Range("H14").Value2), _
+        "A refreshed status row must retain the resolved report number."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText( _
+        "5DE5,4F5C,8868,9690,85CF,FF1A,4E0D,6821,5BF9,002F,4E0D,751F,6210"), _
+        CStr(settingsSheet.Range("I14").Value2), _
+        "A refreshed status row must retain the hidden-report status."
     AssertEqual "QC25E71JEA951", _
         modEmissionReportCore.ResolveAutomationSettingsReportNumberForTest( _
             validationWorkbook, "E7", parameterSheet.Name & "!V13"), _

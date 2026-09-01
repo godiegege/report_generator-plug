@@ -13316,9 +13316,10 @@ End Sub
 
 Private Sub CreateLinkPanelActionButtons(ByVal ws As Worksheet)
 
-    DeletePanelActionButtons ws
-
-    ' The normal workflow actions are shown in one compact panel row.
+    ' Keep existing generated buttons and repair them in place. Deleting and
+    ' recreating every Forms control is disproportionately slow in workbooks
+    ' that have many mapping rows, and is unnecessary when only the workbook
+    ' name in OnAction needs to be refreshed after Save As.
     AddPanelButton ws, "A3:D3", LINK_PANEL_BUTTON_PREFIX & "Scan", _
         U("521D,59CB,5316,5E76,626B,63CF"), "InitializeAndScanExternalLinks"
 
@@ -13364,22 +13365,10 @@ Private Sub AddPanelButton( _
     ByVal macroName As String)
 
     Dim targetRange As Range
-    Dim buttonObject As Object
 
     Set targetRange = ws.Range(targetAddress)
-    Set buttonObject = ws.Buttons.Add( _
-        targetRange.Left + 2, _
-        targetRange.Top + 2, _
-        targetRange.Width - 4, _
-        targetRange.Height - 4)
-
-    With buttonObject
-        .Name = buttonName
-        .Caption = buttonCaption
-        .OnAction = WorkbookMacroName(macroName)
-        .Placement = xlMoveAndSize
-        .Font.Size = 9
-    End With
+    EnsureWorkflowButton ws, targetRange, buttonName, buttonCaption, _
+        macroName, 2, 2
 End Sub
 
 Private Sub CreateLinkRowSelectionButtons( _
@@ -13388,48 +13377,26 @@ Private Sub CreateLinkRowSelectionButtons( _
 
     Dim rowIndex As Long
     Dim targetRange As Range
-    Dim buttonObject As Object
     Dim buttonName As String
 
-    DeleteRowSelectionButtons ws
-
     If lastRow < FirstLinkMapRow() Then Exit Sub
+
+    RemoveStaleGeneratedRowButtons ws, LINK_ROW_BUTTON_PREFIX, _
+        LINK_ROW_CLEAR_PREFIX, "C", FirstLinkMapRow(), lastRow
 
     For rowIndex = FirstLinkMapRow() To lastRow
         If Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
             Set targetRange = ws.Cells(rowIndex, "L")
             buttonName = LINK_ROW_BUTTON_PREFIX & CStr(rowIndex)
 
-            Set buttonObject = ws.Buttons.Add( _
-                targetRange.Left + 2, _
-                targetRange.Top + 1, _
-                targetRange.Width - 4, _
-                targetRange.Height - 2)
-
-            With buttonObject
-                .Name = buttonName
-                .Caption = U("9009,62E9")
-                .OnAction = WorkbookMacroName("SelectSourceForLinkRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, buttonName, _
+                U("9009,62E9"), "SelectSourceForLinkRow", 2, 1
 
             Set targetRange = ws.Cells(rowIndex, "M")
             buttonName = LINK_ROW_CLEAR_PREFIX & CStr(rowIndex)
 
-            Set buttonObject = ws.Buttons.Add( _
-                targetRange.Left + 2, _
-                targetRange.Top + 1, _
-                targetRange.Width - 4, _
-                targetRange.Height - 2)
-
-            With buttonObject
-                .Name = buttonName
-                .Caption = U("6E05,9664")
-                .OnAction = WorkbookMacroName("ClearSourceForLinkRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, buttonName, _
+                U("6E05,9664"), "ClearSourceForLinkRow", 2, 1
         End If
     Next rowIndex
 End Sub
@@ -13454,6 +13421,96 @@ Private Sub DeleteRowSelectionButtons(ByVal ws As Worksheet)
         End If
     Next i
     On Error GoTo 0
+End Sub
+
+Private Sub RemoveStaleGeneratedRowButtons( _
+    ByVal ws As Worksheet, _
+    ByVal primaryPrefix As String, _
+    ByVal secondaryPrefix As String, _
+    ByVal sourceColumn As String, _
+    ByVal firstRow As Long, _
+    ByVal lastRow As Long)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim rowText As String
+    Dim rowIndex As Long
+    Dim prefixLength As Long
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        prefixLength = 0
+
+        If Left$(objectName, Len(primaryPrefix)) = primaryPrefix Then
+            prefixLength = Len(primaryPrefix)
+        ElseIf Left$(objectName, Len(secondaryPrefix)) = secondaryPrefix Then
+            prefixLength = Len(secondaryPrefix)
+        End If
+
+        If prefixLength > 0 Then
+            Err.Clear
+            rowIndex = CLng(Mid$(objectName, prefixLength + 1))
+            If Err.Number <> 0 Then
+                Err.Clear
+                oneButton.Delete
+            ElseIf rowIndex < firstRow Or rowIndex > lastRow Then
+                oneButton.Delete
+            Else
+                rowText = Trim$(CStr(ws.Cells(rowIndex, sourceColumn).Value))
+                If rowText = vbNullString Then oneButton.Delete
+            End If
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub EnsureWorkflowButton( _
+    ByVal ws As Worksheet, _
+    ByVal targetRange As Range, _
+    ByVal buttonName As String, _
+    ByVal buttonCaption As String, _
+    ByVal macroName As String, _
+    ByVal horizontalInset As Double, _
+    ByVal verticalInset As Double)
+
+    Dim buttonObject As Object
+    Dim buttonCreated As Boolean
+
+    On Error Resume Next
+    Set buttonObject = ws.Buttons(buttonName)
+    On Error GoTo 0
+
+    If buttonObject Is Nothing Then
+        Set buttonObject = ws.Buttons.Add( _
+            targetRange.Left + horizontalInset, _
+            targetRange.Top + verticalInset, _
+            targetRange.Width - (horizontalInset * 2), _
+            targetRange.Height - (verticalInset * 2))
+        buttonCreated = True
+    End If
+
+    With buttonObject
+        .Name = buttonName
+        .Caption = buttonCaption
+        .OnAction = WorkbookMacroName(macroName)
+        .Placement = xlMoveAndSize
+        .Font.Size = 9
+
+        ' Existing controls move and resize with their target cells. Rewriting
+        ' geometry through COM for every row is therefore unnecessary on a
+        ' normal startup; only newly created controls need explicit bounds.
+        If buttonCreated Then
+            .Left = targetRange.Left + horizontalInset
+            .Top = targetRange.Top + verticalInset
+            .Width = targetRange.Width - (horizontalInset * 2)
+            .Height = targetRange.Height - (verticalInset * 2)
+        End If
+    End With
 End Sub
 
 Private Function WorkbookMacroName(ByVal macroName As String) As String
@@ -15353,31 +15410,21 @@ Private Sub CreatePhotoRowButtons(ByVal ws As Worksheet, ByVal lastRow As Long)
 
     Dim rowIndex As Long
     Dim targetRange As Range
-    Dim buttonObject As Object
 
-    DeletePhotoRowButtons ws
+    RemoveStaleGeneratedRowButtons ws, PHOTO_ROW_SELECT_PREFIX, _
+        PHOTO_ROW_CLEAR_PREFIX, "B", FirstPhotoMapRow(), lastRow
 
     For rowIndex = FirstPhotoMapRow() To lastRow
         If Trim$(CStr(ws.Cells(rowIndex, "B").Value)) <> vbNullString Then
             Set targetRange = ws.Cells(rowIndex, "I")
-            Set buttonObject = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 1, targetRange.Width - 4, targetRange.Height - 2)
-            With buttonObject
-                .Name = PHOTO_ROW_SELECT_PREFIX & CStr(rowIndex)
-                .Caption = U("9009,62E9,7167,7247")
-                .OnAction = WorkbookMacroName("SelectPhotosForReportRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, _
+                PHOTO_ROW_SELECT_PREFIX & CStr(rowIndex), _
+                U("9009,62E9,7167,7247"), "SelectPhotosForReportRow", 2, 1
 
             Set targetRange = ws.Cells(rowIndex, "J")
-            Set buttonObject = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 1, targetRange.Width - 4, targetRange.Height - 2)
-            With buttonObject
-                .Name = PHOTO_ROW_CLEAR_PREFIX & CStr(rowIndex)
-                .Caption = U("6E05,9664")
-                .OnAction = WorkbookMacroName("ClearPhotosForReportRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, _
+                PHOTO_ROW_CLEAR_PREFIX & CStr(rowIndex), _
+                U("6E05,9664"), "ClearPhotosForReportRow", 2, 1
         End If
     Next rowIndex
 End Sub
@@ -15430,9 +15477,9 @@ End Sub
 Private Sub CreatePhotoPanelActionButtons(ByVal ws As Worksheet)
 
     ' V89: each workflow sheet exposes only actions for its own stage.
-    ' Rebuild just the photo toolbar so existing mappings are preserved.
-    DeletePhotoPanelActionButtons ws
-
+    ' Refresh generated toolbar controls in place so a Save As operation gets
+    ' the new workbook-qualified OnAction without repeatedly recreating forms
+    ' controls during normal console startup.
     AddPhotoPanelButton ws, "A3:C3", PHOTO_PANEL_BUTTON_PREFIX & "REFRESH", _
         U("5237,65B0,7167,7247,5217,8868"), "RefreshPhotoSettings"
     AddPhotoPanelButton ws, "D3:E3", PHOTO_PANEL_BUTTON_PREFIX & "VALIDATE", _
@@ -15470,20 +15517,9 @@ Private Sub AddPhotoPanelButton( _
     ByVal macroName As String)
 
     Dim targetRange As Range
-    Dim buttonObject As Object
-
     Set targetRange = ws.Range(targetAddress)
-    Set buttonObject = ws.Buttons.Add( _
-        targetRange.Left + 2, targetRange.Top + 2, _
-        targetRange.Width - 4, targetRange.Height - 4)
-
-    With buttonObject
-        .Name = buttonName
-        .Caption = buttonCaption
-        .OnAction = WorkbookMacroName(macroName)
-        .Placement = xlMoveAndSize
-        .Font.Size = 9
-    End With
+    EnsureWorkflowButton ws, targetRange, buttonName, buttonCaption, _
+        macroName, 2, 2
 End Sub
 
 Private Function PickMultipleImageFiles(ByVal dialogTitle As String) As Collection

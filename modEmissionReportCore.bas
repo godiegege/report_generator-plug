@@ -3205,6 +3205,16 @@ Private Function ResolveConfiguredReportSheetNameForDisplay( _
         End If
     End If
 
+    ' E7 is configured by its logical project name while controlled templates
+    ' name the physical report after its applicable standard, for example
+    ' E7(19753-2024). Resolve that unambiguous physical name before falling
+    ' back to a header scan, which may be incomplete during report preparation.
+    If IsE7ParameterProjectName(normalizedName) Then
+        ResolveConfiguredReportSheetNameForDisplay = _
+            FindUniqueAnnotatedE7ReportWorksheet(wb, True)
+        If ResolveConfiguredReportSheetNameForDisplay <> vbNullString Then Exit Function
+    End If
+
     referenceReportNumber = GetReportNumberFromReference( _
         wb, reportNumberReference)
     If referenceReportNumber = vbNullString Then Exit Function
@@ -3720,12 +3730,49 @@ Private Function ResolveConfiguredReportSheetName( _
         End If
     End If
 
+    ' See the display resolver above. Processing paths accept only visible
+    ' physical reports, so a hidden E7 stays outside the current run.
+    If IsE7ParameterProjectName(normalizedName) Then
+        ResolveConfiguredReportSheetName = _
+            FindUniqueAnnotatedE7ReportWorksheet(wb, False)
+        If ResolveConfiguredReportSheetName <> vbNullString Then Exit Function
+    End If
+
     referenceReportNumber = GetReportNumberFromReference( _
         wb, reportNumberReference)
     If referenceReportNumber = vbNullString Then Exit Function
 
     ResolveConfiguredReportSheetName = _
         FindUniqueReportWorksheetByNumber(wb, referenceReportNumber)
+End Function
+
+' Resolve the controlled physical E7 worksheet by name. Parameter sheets are
+' excluded by the physical-candidate gate and E7A/E7B do not satisfy the E7
+' annotation rule, so this cannot silently select a neighbouring project.
+Private Function FindUniqueAnnotatedE7ReportWorksheet( _
+    ByVal wb As Workbook, _
+    ByVal includeHidden As Boolean) As String
+
+    Dim ws As Worksheet
+    Dim matchedName As String
+    Dim matchCount As Long
+
+    If wb Is Nothing Then Exit Function
+
+    For Each ws In wb.Worksheets
+        If IsPhysicalReportWorksheetCandidate(ws.Name) And _
+           IsE7ParameterProjectName(ws.Name) Then
+
+            If includeHidden Or ws.Visible = xlSheetVisible Then
+                matchCount = matchCount + 1
+                matchedName = ws.Name
+                If matchCount > 1 Then Exit For
+            End If
+        End If
+    Next ws
+
+    If matchCount = 1 Then _
+        FindUniqueAnnotatedE7ReportWorksheet = matchedName
 End Function
 
 Private Function FindUniqueReportWorksheetByNumber( _
@@ -10288,15 +10335,23 @@ Private Function TakeNextRecordFormTitleCell( _
     Next titleCell
 End Function
 
-Private Function IsSharedExhaustRecordFormReport( _
+Private Function IsSharedNormalRecordFormReport( _
     ByVal reportName As String) As Boolean
 
     Dim normalizedName As String
 
     normalizedName = NormalizeRecordTitleText(reportName)
-    IsSharedExhaustRecordFormReport = _
+    IsSharedNormalRecordFormReport = _
         InStr(1, normalizedName, "wltc", vbTextCompare) > 0 Or _
-        InStr(1, normalizedName, "nedc", vbTextCompare) > 0
+        InStr(1, normalizedName, "nedc", vbTextCompare) > 0 Or _
+        IsE7ParameterProjectName(reportName)
+End Function
+
+Public Function IsSharedNormalRecordFormReportForTest( _
+    ByVal reportName As String) As Boolean
+
+    IsSharedNormalRecordFormReportForTest = _
+        IsSharedNormalRecordFormReport(reportName)
 End Function
 
 Private Sub AssignRecordFormStartPages( _
@@ -10314,7 +10369,8 @@ Private Sub AssignRecordFormStartPages( _
     Set usedCells = CreateObject("Scripting.Dictionary")
     usedCells.CompareMode = vbTextCompare
 
-    ' Normal exhaust, WLTC and NEDC use one normal-temperature record form.
+    ' Normal exhaust, fuel-consumption projects and E7 use one
+    ' normal-temperature record form.
     ' Prefer the exhaust item as the shared anchor. If it is absent, use the
     ' first WLTC/NEDC item so the remaining shared item still reuses its page.
     For itemIndex = 1 To itemCount
@@ -10326,7 +10382,7 @@ Private Sub AssignRecordFormStartPages( _
 
     If sharedRecordItemIndex = 0 Then
         For itemIndex = 1 To itemCount
-            If IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+            If IsSharedNormalRecordFormReport(reportNames(itemIndex)) Then
                 sharedRecordItemIndex = itemIndex
                 Exit For
             End If
@@ -10337,7 +10393,7 @@ Private Sub AssignRecordFormStartPages( _
         Set matchedCell = Nothing
 
         If itemIndex = sharedRecordItemIndex Or _
-           Not IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+           Not IsSharedNormalRecordFormReport(reportNames(itemIndex)) Then
 
             Set matchedCell = TakeNextRecordFormTitleCell( _
                 titleCells, usedCells, reportNames(itemIndex))
@@ -10353,7 +10409,7 @@ Private Sub AssignRecordFormStartPages( _
 
     If sharedRecordItemIndex > 0 Then
         For itemIndex = 1 To itemCount
-            If IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+            If IsSharedNormalRecordFormReport(reportNames(itemIndex)) Then
                 pageStarts(itemIndex) = pageStarts(sharedRecordItemIndex)
             End If
         Next itemIndex

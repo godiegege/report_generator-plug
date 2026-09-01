@@ -29,6 +29,7 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim validationResult As Object
     Dim otherReportSheet As Worksheet
     Dim e7ReportSheet As Worksheet
+    Dim e7AlternateSheet As Worksheet
     Dim legacyE7ParameterSheet As Worksheet
     Dim durabilityReportSheet As Worksheet
     Dim parameterSheet As Worksheet
@@ -814,6 +815,35 @@ Public Function RunReportPackageSeamSelfTests() As String
         "The detected E7 left-photo area must follow the photo title."
     AssertEqual "E5:F8", detectedRightArea, _
         "The detected E7 right-photo area must follow the photo title."
+
+    ' A visible E7 report can carry its number in Parameters while its printed
+    ' header is incomplete. Its controlled annotated sheet name must still
+    ' resolve directly, without accidentally accepting an E7A worksheet.
+    e7ReportSheet.Range("A1:C1").ClearContents
+    Set e7AlternateSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    e7AlternateSheet.Name = "E7A"
+    e7AlternateSheet.Range("A1").Value2 = ChrW$(&H62A5) & _
+        ChrW$(&H544A) & ChrW$(&H7F16) & ChrW$(&H53F7)
+    e7AlternateSheet.Range("C1").Value2 = "QC25E71JEA951"
+    e7AlternateSheet.PageSetup.PrintArea = "$A$1:$C$1"
+
+    AssertTrue modEmissionReportCore.IsConfigRowVisibleNumberedReportForTest( _
+        validationWorkbook, 14), _
+        "An annotated E7 worksheet must remain visible to project panels when its header is incomplete."
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, e7ReportSheet.Name, configuredReportName, _
+        resolvedReportNumber), _
+        "The logical E7 project must resolve to its annotated physical worksheet."
+    AssertEqual "E7", configuredReportName, _
+        "An E7A worksheet must not take the E7 project configuration."
+    AssertTrue Not modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, e7AlternateSheet.Name, configuredReportName, _
+        resolvedReportNumber), _
+        "An E7A worksheet must remain outside the E7 project configuration."
+    AssertTrue modEmissionReportCore.IsSharedNormalRecordFormReportForTest("E7") And _
+               modEmissionReportCore.IsSharedNormalRecordFormReportForTest("WLTC"), _
+        "E7 and fuel-consumption projects must share the same record-form section."
 
     validationWorkbook.Close SaveChanges:=False
     Set validationWorkbook = Nothing

@@ -135,7 +135,7 @@ Private Sub PrepareWorkflowSheets()
 
     RemoveLegacyConsoleSheets
     modEmissionReportCore.PrepareWorkflowInteractionSheets
-    modEnergyParameterExport.EnsureEnergyParameterButton
+    EnsureEnergyParameterButtonIfAvailable
     EnsurePdfGenerationSheet
     EnsureProofreadingActionButton
     ApplyWorkflowTabHints
@@ -179,6 +179,19 @@ ErrorHandler:
     mBusy = False
 
     Err.Raise failureNumber, IIf(failureSource = vbNullString, "PrepareWorkflowSheets", failureSource), failureText
+End Sub
+
+' Keep workflow preparation compatible with workbooks that still contain an
+' older modEnergyParameterExport module.  A direct qualified call makes VBA
+' compilation fail when that optional procedure is absent, which also stops
+' the automation-settings report-number/status formulas from evaluating.
+Private Sub EnsureEnergyParameterButtonIfAvailable()
+    Dim macroName As String
+
+    On Error Resume Next
+    macroName = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!EnsureEnergyParameterButton"
+    Application.Run macroName
+    On Error GoTo 0
 End Sub
 
 Private Sub EnsurePdfGenerationSheet()

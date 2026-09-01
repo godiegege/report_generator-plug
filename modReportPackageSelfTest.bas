@@ -642,6 +642,13 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
         CStr(settingsSheet.Range("G14").Value2), _
         "An existing E7 row must use automatic right-photo detection."
+    settingsSheet.Range("E14").Formula = "=""B244"""
+    AssertTrue modEmissionReportCore.IsDetectedPhotoFieldFormulaCurrentForTest( _
+        settingsSheet.Range("E14"), "B244"), _
+        "An unchanged detected E7 field must not be rewritten during startup."
+    AssertTrue Not modEmissionReportCore.IsDetectedPhotoFieldFormulaCurrentForTest( _
+        settingsSheet.Range("E14"), "B245"), _
+        "A changed detected E7 field must still be refreshed."
     settingsSheet.Range("E14").Value2 = "Operator maintained"
     AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
         validationWorkbook), _

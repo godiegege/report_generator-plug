@@ -5392,11 +5392,47 @@ Private Sub WriteDetectedPhotoField( _
     ByVal targetCell As Range, _
     ByVal detectedValue As String)
 
+    Dim expectedFormula As String
+
     If targetCell Is Nothing Then Exit Sub
     If Trim$(detectedValue) = vbNullString Then Exit Sub
 
-    targetCell.Formula = "=""" & detectedValue & """"
+    expectedFormula = "=""" & detectedValue & """"
+
+    ' Rewriting an identical literal formula marks the workbook dirty.  With
+    ' automatic calculation enabled, that also recalculates the volatile
+    ' automation-status formulas for every E7 field on every console startup.
+    ' Keep the marker formula, but leave an already-current field untouched.
+    If DetectedPhotoFieldFormulaIsCurrent(targetCell, expectedFormula) Then Exit Sub
+
+    targetCell.Formula = expectedFormula
 End Sub
+
+Private Function DetectedPhotoFieldFormulaIsCurrent( _
+    ByVal targetCell As Range, _
+    ByVal expectedFormula As String) As Boolean
+
+    If targetCell Is Nothing Then Exit Function
+
+    On Error GoTo SafeExit
+    If Not targetCell.HasFormula Then Exit Function
+
+    DetectedPhotoFieldFormulaIsCurrent = _
+        (StrComp(CStr(targetCell.Formula), expectedFormula, vbBinaryCompare) = 0)
+
+SafeExit:
+End Function
+
+Public Function IsDetectedPhotoFieldFormulaCurrentForTest( _
+    ByVal targetCell As Range, _
+    ByVal detectedValue As String) As Boolean
+
+    If Trim$(detectedValue) = vbNullString Then Exit Function
+
+    IsDetectedPhotoFieldFormulaCurrentForTest = _
+        DetectedPhotoFieldFormulaIsCurrent( _
+            targetCell, "=""" & detectedValue & """")
+End Function
 
 Public Function EnsureE7ReportConfigurationForTest( _
     ByVal wb As Workbook) As Boolean

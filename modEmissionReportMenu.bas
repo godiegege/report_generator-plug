@@ -116,6 +116,7 @@ ErrorHandler:
 End Sub
 
 Private Sub PrepareWorkflowSheets()
+    Dim oldCalculation As XlCalculation
     Dim oldScreenUpdating As Boolean
     Dim oldStatusBar As Variant
     Dim startWs As Worksheet
@@ -124,9 +125,15 @@ Private Sub PrepareWorkflowSheets()
 
     On Error GoTo ErrorHandler
     mBusy = True
+    oldCalculation = Application.Calculation
     oldScreenUpdating = Application.ScreenUpdating
     oldStatusBar = Application.StatusBar
 
+    ' Initialisation only repairs controlled helper sheets; it must not trigger
+    ' a workbook-wide dependency pass for every small UI/formula update.  This
+    ' is especially expensive when a business template contains a circular
+    ' reference.  Restore the caller's calculation mode on every exit path.
+    Application.Calculation = xlCalculationManual
     Application.ScreenUpdating = False
     Application.StatusBar = U("6B63,5728,51C6,5907,5DE5,4F5C,6D41,7A0B,5DE5,4F5C,8868,2026,2026")
 
@@ -157,6 +164,7 @@ Private Sub PrepareWorkflowSheets()
 
 SafeExit:
     On Error Resume Next
+    Application.Calculation = oldCalculation
     Application.ScreenUpdating = oldScreenUpdating
     Application.StatusBar = oldStatusBar
     On Error GoTo 0
@@ -173,6 +181,7 @@ ErrorHandler:
     failureText = Err.Description
 
     On Error Resume Next
+    Application.Calculation = oldCalculation
     Application.ScreenUpdating = oldScreenUpdating
     Application.StatusBar = oldStatusBar
     On Error GoTo 0

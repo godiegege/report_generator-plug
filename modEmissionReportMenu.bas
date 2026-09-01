@@ -16,6 +16,33 @@ Private Const PROOF_BUTTON_NAME As String = "ER88_ACTION_PROOFREAD"
 Private Const MARKER_CELL As String = "XFD1"
 Private mBusy As Boolean
 
+' Legacy workbooks can still contain these wrappers in H/I. New and refreshed
+' automation settings store static status values, so these functions are kept
+' only for backwards compatibility and deliberately do not force recalculation.
+Public Function AutomationSettingsReportNumberFormula( _
+    ByVal configuredReportName As Variant, _
+    ByVal reportNumberReference As Variant) As String
+
+    On Error GoTo SafeExit
+    AutomationSettingsReportNumberFormula = _
+        modEmissionReportCore.GetAutomationSettingsReportNumber( _
+            configuredReportName, reportNumberReference)
+
+SafeExit:
+End Function
+
+Public Function AutomationSettingsReportStatusFormula( _
+    ByVal configuredReportName As Variant, _
+    ByVal reportNumberReference As Variant) As String
+
+    On Error GoTo SafeExit
+    AutomationSettingsReportStatusFormula = _
+        modEmissionReportCore.GetAutomationSettingsReportStatus( _
+            configuredReportName, reportNumberReference)
+
+SafeExit:
+End Function
+
 Private Function U(ByVal hexUnits As String) As String
     Dim parts As Variant
     Dim i As Long
@@ -86,6 +113,7 @@ ErrorHandler:
 End Sub
 
 Private Sub PrepareWorkflowSheets()
+    Dim oldCalculation As XlCalculation
     Dim oldScreenUpdating As Boolean
     Dim oldStatusBar As Variant
     Dim startWs As Worksheet
@@ -94,9 +122,15 @@ Private Sub PrepareWorkflowSheets()
 
     On Error GoTo ErrorHandler
     mBusy = True
+    oldCalculation = Application.Calculation
     oldScreenUpdating = Application.ScreenUpdating
     oldStatusBar = Application.StatusBar
 
+    ' Initialisation only repairs controlled helper sheets; it must not trigger
+    ' a workbook-wide dependency pass for every small UI/formula update.  This
+    ' is especially expensive when a business template contains a circular
+    ' reference.  Restore the caller's calculation mode on every exit path.
+    Application.Calculation = xlCalculationManual
     Application.ScreenUpdating = False
     Application.StatusBar = U("6B63,5728,51C6,5907,5DE5,4F5C,6D41,7A0B,5DE5,4F5C,8868,2026,2026")
 
@@ -105,7 +139,7 @@ Private Sub PrepareWorkflowSheets()
 
     RemoveLegacyConsoleSheets
     modEmissionReportCore.PrepareWorkflowInteractionSheets
-    modEnergyParameterExport.EnsureEnergyParameterButton
+    EnsureEnergyParameterButtonIfAvailable
     EnsurePdfGenerationSheet
     EnsureProofreadingActionButton
     ApplyWorkflowTabHints
@@ -127,6 +161,7 @@ Private Sub PrepareWorkflowSheets()
 
 SafeExit:
     On Error Resume Next
+    Application.Calculation = oldCalculation
     Application.ScreenUpdating = oldScreenUpdating
     Application.StatusBar = oldStatusBar
     On Error GoTo 0
@@ -143,12 +178,26 @@ ErrorHandler:
     failureText = Err.Description
 
     On Error Resume Next
+    Application.Calculation = oldCalculation
     Application.ScreenUpdating = oldScreenUpdating
     Application.StatusBar = oldStatusBar
     On Error GoTo 0
     mBusy = False
 
     Err.Raise failureNumber, IIf(failureSource = vbNullString, "PrepareWorkflowSheets", failureSource), failureText
+End Sub
+
+' Keep workflow preparation compatible with workbooks that still contain an
+' older modEnergyParameterExport module.  A direct qualified call makes VBA
+' compilation fail when that optional procedure is absent, which also stops
+' the automation-settings report-number/status formulas from evaluating.
+Private Sub EnsureEnergyParameterButtonIfAvailable()
+    Dim macroName As String
+
+    On Error Resume Next
+    macroName = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!EnsureEnergyParameterButton"
+    Application.Run macroName
+    On Error GoTo 0
 End Sub
 
 Private Sub EnsurePdfGenerationSheet()

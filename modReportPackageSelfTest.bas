@@ -28,11 +28,26 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim validationIssues As Collection
     Dim validationResult As Object
     Dim otherReportSheet As Worksheet
+    Dim e7ReportSheet As Worksheet
+    Dim e7AlternateSheet As Worksheet
+    Dim legacyE7ParameterSheet As Worksheet
+    Dim durabilityReportSheet As Worksheet
+    Dim parameterSheet As Worksheet
     Dim settingsSheet As Worksheet
+    Dim configuredReportName As String
+    Dim resolvedReportNumber As String
+    Dim detectedReportName As String
+    Dim detectedHeaderCell As String
+    Dim detectedLeftArea As String
+    Dim detectedRightArea As String
     Dim reportTestEnd As Date
     Dim calibrationExpiryDate As Date
     Dim pressureErrorNumber As Long
     Dim formulaLinkSource As String
+    Dim recordTitleStartPages As Collection
+    Dim paginationOriginalSheet As Worksheet
+    Dim paginationOriginalView As Long
+    Dim paginationTargetView As Long
 
     On Error GoTo TestFailed
 
@@ -55,6 +70,96 @@ Public Function RunReportPackageSeamSelfTests() As String
             "='C:\fixtures\[report-template-parameters--200042.xlsm]Parameters'!$A$1")), _
         modEmissionReportCore.DecodeUnicodeText( _
             "672A,88AB,004C,0069,006E,006B,0053,006F,0075,0072,0063,0065,0073,8FD4,56DE,7684,002E,0078,006C,0073,006D,94FE,63A5,5FC5,987B,51FA,4E00,884C,3002")
+    AssertTrue modEmissionReportCore.ExternalLinkPathIsUnchangedForTest( _
+        "C:\fixtures\same.xlsx", "c:/fixtures/SAME.xlsx"), _
+        "The same complete external-link path must be skipped despite case or slash differences."
+    AssertTrue Not modEmissionReportCore.ExternalLinkPathIsUnchangedForTest( _
+        "C:\fixtures\same.xlsx", "D:\fixtures\same.xlsx"), _
+        "Same-named files in different folders must remain distinct external links."
+    AssertEqual "0", CStr(modEmissionReportCore.CountNewExternalLinkPathsForTest( _
+        Array("C:\fixtures\same.xlsx"), _
+        Array("c:/fixtures/SAME.xlsx"))), _
+        "An unchanged external-link path must not be inserted again."
+    AssertEqual "1", CStr(modEmissionReportCore.CountNewExternalLinkPathsForTest( _
+        Array("C:\fixtures\same.xlsx"), _
+        Array("c:/fixtures/SAME.xlsx", "D:\fixtures\new.xlsx", "d:/fixtures/NEW.xlsx"))), _
+        "A mixed selection must insert only one distinct new external-link path."
+    fixtureWorkbook.Worksheets(1).Range("C5").Value2 = "C:\fixtures\current.xlsx"
+    fixtureWorkbook.Worksheets(1).Range("D5").Value2 = "current.xlsx"
+    fixtureWorkbook.Worksheets(1).Range("E5").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("66FF,6362")
+    fixtureWorkbook.Worksheets(1).Range("F5").Value2 = "D:\fixtures\new.xlsx"
+    fixtureWorkbook.Worksheets(1).Range("G5").Value2 = "new.xlsx"
+    modEmissionReportCore.RebaseLinkMappingRowForTest _
+        fixtureWorkbook.Worksheets(1), 5, "D:\fixtures\new.xlsx"
+    AssertEqual "D:\fixtures\new.xlsx", _
+        CStr(fixtureWorkbook.Worksheets(1).Range("C5").Value2), _
+        "The hidden current-source path must be synchronized after replacement."
+    AssertEqual "current.xlsx", _
+        CStr(fixtureWorkbook.Worksheets(1).Range("D5").Value2), _
+        "The current source file-name prompt must remain the original file name."
+    AssertEqual "D:\fixtures\new.xlsx", _
+        CStr(fixtureWorkbook.Worksheets(1).Range("F5").Value2), _
+        "The selected replacement path must remain in the new-source field."
+    AssertEqual "new.xlsx", _
+        CStr(fixtureWorkbook.Worksheets(1).Range("G5").Value2), _
+        "The replacement file name must remain visible only in the new-source field."
+    With fixtureWorkbook.Worksheets(1).PageSetup
+        .Zoom = 82
+        .Orientation = xlLandscape
+        .LeftMargin = Application.CentimetersToPoints(1.25)
+    End With
+    modEmissionReportCore.ConfigureRecordFormPageSetupForTest _
+        fixtureWorkbook.Worksheets(1)
+    AssertEqual "82", _
+        CStr(fixtureWorkbook.Worksheets(1).PageSetup.Zoom), _
+        "Printing preparation must preserve the worksheet's original Zoom."
+    AssertEqual CStr(xlLandscape), _
+        CStr(fixtureWorkbook.Worksheets(1).PageSetup.Orientation), _
+        "Printing preparation must preserve the worksheet's original orientation."
+    AssertTrue Abs( _
+        fixtureWorkbook.Worksheets(1).PageSetup.LeftMargin - _
+        Application.CentimetersToPoints(1.25)) < 0.01, _
+        "Printing preparation must preserve the worksheet's original margins."
+    With fixtureWorkbook.Worksheets(1)
+        .Range("A1:A120").Value2 = "Page fixture"
+        .PageSetup.PrintArea = "$A$1:$A$120"
+        .ResetAllPageBreaks
+        .HPageBreaks.Add Before:=.Range("A41")
+        .HPageBreaks.Add Before:=.Range("A81")
+        .Activate
+    End With
+    paginationTargetView = ActiveWindow.View
+    ThisWorkbook.Activate
+    Set paginationOriginalSheet = ActiveSheet
+    paginationOriginalView = ActiveWindow.View
+    AssertTrue modEmissionReportCore.BatchPrintedPageNumbersMatchScalarForTest( _
+        fixtureWorkbook.Worksheets(1), Array("A1", "A50", "A100")), _
+        "Batched page lookup must match the existing scalar page calculation."
+    AssertEqual paginationOriginalSheet.Name, ActiveSheet.Name, _
+        "Batched page lookup must restore the active worksheet."
+    AssertEqual CStr(paginationOriginalView), CStr(ActiveWindow.View), _
+        "Batched page lookup must restore the workbook view."
+    fixtureWorkbook.Activate
+    AssertEqual CStr(paginationTargetView), CStr(ActiveWindow.View), _
+        "Batched page lookup must restore the target workbook view."
+    Set recordTitleStartPages = New Collection
+    recordTitleStartPages.Add 1
+    recordTitleStartPages.Add 3
+    recordTitleStartPages.Add 4
+    recordTitleStartPages.Add 5
+    recordTitleStartPages.Add 7
+    recordTitleStartPages.Add 8
+    recordTitleStartPages.Add 10
+    AssertEqual "3", modEmissionReportCore.BuildPrintedPageRangeForTest( _
+        3, 5, 13, 3, recordTitleStartPages), _
+        "An unconfigured record title on page 4 must prevent RDE from claiming that page."
+    AssertEqual "8-9", modEmissionReportCore.BuildPrintedPageRangeForTest( _
+        8, 0, 13, 3, recordTitleStartPages), _
+        "An OBD title on page 10 must prevent ORVR from claiming that page."
+    AssertEqual "10-13", modEmissionReportCore.BuildPrintedPageRangeForTest( _
+        10, 0, 13, 3, Nothing), _
+        "Without a later title, the range must continue through the actual final printed page."
 
     Set unsupportedResult = modReportPackage.ExecuteReportPackage( _
         fixtureWorkbook, "UNSUPPORTED")
@@ -100,6 +205,115 @@ Public Function RunReportPackageSeamSelfTests() As String
         "Excel StatusBar must be restored after the Office safety round trip."
 
     Set energyParameterWorkbook = CreateEnergyParameterFixture
+
+    AssertEqual "170/6000", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "53D1,52A8,673A,6700,5927,51C0,529F,7387,002F,8F6C,901F,FF08,006B,0057,002F,0028,0072,002F,006D,0069,006E,0029,FF09"), _
+            False), _
+        "The enterprise value must come from the semantic verification table."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("2014,2014"), _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "53D1,52A8,673A,6700,5927,51C0,529F,7387,002F,8F6C,901F,FF08,006B,0057,002F,0028,0072,002F,006D,0069,006E,0029,FF09"), _
+            True), _
+        "The independent inspection value must preserve an intentional dash."
+    AssertEqual "170/6000", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "53D1,52A8,673A,6700,5927,51C0,529F,7387,002F,8F6C,901F,FF08,006B,0057,002F,0028,0072,002F,006D,0069,006E,0029,FF09,0020,0051,0043,0030,0030,0031,0031,002A,002A"), _
+            False), _
+        "A visible Word field code must not prevent engine-power lookup."
+    AssertEqual "0.28", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029"), _
+            True), _
+        "A kPa verification-table pressure must be converted to MPa."
+    AssertEqual "F 01R 00Y 325", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "0045,0047,0052,FF08,5E9F,6C14,518D,5FAA,73AF,FF09,578B,53F7,0020,002A,002A"), _
+            False), _
+        "The Word EGR label must resolve to the enterprise EGR model."
+    AssertEqual "F 01R 00Y 325", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "0045,0047,0052,FF08,5E9F,6C14,518D,5FAA,73AF,FF09,578B,53F7,0020,002A,002A"), _
+            True), _
+        "The Word EGR label must resolve to the inspection EGR model."
+    AssertEqual "F 01R 00Y 325", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "0045,0047,0052,FF08,5E9F,6C14,518D,5FAA,73AF,7CFB,7EDF,FF09,578B,53F7,0020,002A,002A"), _
+            False), _
+        "An EGR-system wording variant must still resolve to the EGR model."
+    AssertEqual "CTRL-X", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "9A71,52A8,7535,673A,63A7,5236,5668,578B,53F7"), _
+            False), _
+        "Raw parameter lookup must follow labels rather than fixed row numbers."
+
+    AssertEqual "FR01", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "55B7,6CB9,5668,578B,53F7,0020,002A,002A"), _
+            False), _
+        "A slash-only injector value must fall back to the semantic source table."
+    AssertEqual "FR01", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "55B7,6CB9,5668,578B,53F7,0020,002A,002A"), _
+            True), _
+        "Injector fallback must also populate a missing inspection value."
+    AssertEqual _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "524D,FF1A,004C,0053,0055,0020,0035,002E,0032,002F,540E,FF1A,004C,0053,0046,0020,0036"), _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "6C27,4F20,611F,5668,578B,53F7,0020,002A,002A"), _
+            False), _
+        "Semantic fallback must apply to parameters other than the injector."
+    AssertEqual "N/A", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "55B7,6CB9,6CF5,578B,53F7,0020,002A,002A"), _
+            False), _
+        "N/A is a meaningful declared value and must not be treated as missing."
+    AssertEqual "1498ml", _
+        modEnergyParameterExport.ResolveEnergyParameterPairForTest( _
+            energyParameterWorkbook.Worksheets(1), _
+            energyParameterWorkbook.Worksheets(2), _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "53D1,52A8,673A,6392,91CF,0028,004C,0029"), _
+            False), _
+        "A source label without the trailing displacement unit must still match."
+
     AssertEqual "67/13000/251", _
         modEnergyParameterExport.ReadRatedMotorCombination( _
             energyParameterWorkbook.Worksheets(1)), _
@@ -132,6 +346,31 @@ Public Function RunReportPackageSeamSelfTests() As String
                 "0032,0038,0030,0020,006B,0050,0061")), _
         modEmissionReportCore.DecodeUnicodeText( _
             "538B,529B,5355,4F4D,6362,7B97,5FC5,987B,4FDD,6301,539F,6709,884C,4E3A,3002")
+    AssertEqual _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "7A7A,534A,8F7D,003A,0030,002E,0032,0035,002F,0030,002E,0032,0035,002C,6EE1,8F7D,003A,0030,002E,0032,0036,002F,0030,002E,0032,0038"), _
+        modEnergyParameterExport.NormalizeTirePressureForExport( _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "7A7A,534A,8F7D,FF1A,0030,002E,0032,0035,002F,0030,002E,0032,0035,FF0C,6EE1,8F7D,0030,002E,0032,0036,002F,0030,002E,0032,0038")), _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "590D,5408,6807,7B7E,3001,53CC,538B,529B,503C,4E14,7F3A,5C11,7B49,53F7,7684,8F6E,80CE,6C14,538B,5E94,53EF,88AB,7A33,5B9A,89E3,6790,3002")
+    AssertEqual _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "7A7A,534A,8F7D,003A,0030,002E,0032,0035,002F,0030,002E,0032,0035,002C,6EE1,8F7D,003A,0030,002E,0032,0036,002F,0030,002E,0032,0036"), _
+        modEnergyParameterExport.NormalizeTirePressureForExport( _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "7A7A,534A,8F7D,FF1A,0032,0035,0030,002F,0032,0035,0030,FF0C,6EE1,8F7D,003A,0032,0036,0030,002F,0032,0036,0030")), _
+        "Integer kPa axle-pair pressure text must be converted token by token."
+    AssertEqual _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "7A7A,534A,8F7D,003A,0030,002E,0032,0035,002F,0030,002E,0032,0035,002C,6EE1,8F7D,003A,0030,002E,0032,0036,002F,0030,002E,0032,0036"), _
+        modEnergyParameterExport.NormalizeTirePressureForExport( _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "7A7A,534A,8F7D,003A,0032,0035,0030,0020,006B,0050,0061,002F,0030,002E,0032,0035,0020,004D,0050,0061,002C,6EE1,8F7D,003A,0032,002E,0036,0020,0062,0061,0072,002F,0032,0036,0030,0020,006B,0050,0061")), _
+        "Mixed explicit pressure units in one composite value must normalize to MPa."
+    AssertEqual "0.25", _
+        modEnergyParameterExport.NormalizeTirePressureForExport("2.5 bar"), _
+        "Common bar units must be converted to MPa."
     On Error Resume Next
     Call modEnergyParameterExport.NormalizeTirePressureForExport( _
         modEmissionReportCore.DecodeUnicodeText( _
@@ -316,6 +555,313 @@ Public Function RunReportPackageSeamSelfTests() As String
         validationWorkbook, 0), _
         "Zero PDFs must remain an error when a formal report is configured."
 
+    Set e7ReportSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    e7ReportSheet.Name = "E7"
+    e7ReportSheet.Range("A1").Value2 = ChrW$(&H62A5) & ChrW$(&H544A) & _
+        ChrW$(&H7F16) & ChrW$(&H53F7)
+    e7ReportSheet.Range("C1").Value2 = "QC25E71JEA951"
+    e7ReportSheet.PageSetup.PrintArea = "$A$1:$C$1"
+    Set parameterSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    parameterSheet.Name = ChrW$(&H53C2) & ChrW$(&H6570)
+    parameterSheet.Range("O13").Value2 = "E7"
+    parameterSheet.Range("V13").Value2 = "QC25E71JEA951"
+    ' Both controlled report-number references must be eligible output cells.
+    ' V5 covers the hidden/re-enabled physical-report case; V13 covers E7.
+    parameterSheet.PageSetup.PrintArea = "$V$5:$V$13"
+
+    ' V105: a formal number left on the Parameters sheet must have no effect
+    ' when the corresponding physical report worksheet is hidden.
+    parameterSheet.Range("V5").Value2 = "QC26D01FEHFP1"
+    settingsSheet.Range("D13").Value2 = parameterSheet.Name & "!V5"
+    otherReportSheet.Visible = xlSheetHidden
+    AssertTrue Not modEmissionReportCore.IsReportWorksheetActiveForCurrentRun( _
+        validationWorkbook, "D2Report"), _
+        "A hidden physical report worksheet must be outside the current run."
+    configuredReportName = vbNullString
+    resolvedReportNumber = vbNullString
+    AssertTrue Not modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "D2Report", configuredReportName, resolvedReportNumber), _
+        "A Parameters-sheet report number must be ignored when its report sheet is hidden."
+    AssertEqual vbNullString, resolvedReportNumber, _
+        "A hidden report must not expose its Parameters-sheet report number."
+    AssertTrue Not modEmissionReportCore.IsZeroPdfOutputUnexpected( _
+        validationWorkbook, 0), _
+        "A hidden report with a formal Parameters-sheet number must not make zero PDF output an error."
+    Set validationResult = modReportValidation.ValidateReportPackage( _
+        validationWorkbook, "BATCH")
+    AssertEqual "0", CStr(validationResult("BlockingCount")), _
+        "A hidden report must contribute no batch consistency findings."
+
+    otherReportSheet.Visible = xlSheetVeryHidden
+    AssertTrue Not modEmissionReportCore.IsReportWorksheetActiveForCurrentRun( _
+        validationWorkbook, "D2Report"), _
+        "A very-hidden physical report worksheet must also be outside the current run."
+
+    otherReportSheet.Visible = xlSheetVisible
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "D2Report", configuredReportName, resolvedReportNumber), _
+        "Making the report sheet visible must reactivate the same Parameters-sheet report number."
+    AssertEqual "QC26D01FEHFP1", resolvedReportNumber, _
+        "A visible report must resolve the Parameters-sheet report number again."
+
+    ' A logical configuration name resolves only through its number reference.
+    ' A hidden matching report must be ignored, never recorded as missing.
+    otherReportSheet.Visible = xlSheetHidden
+    settingsSheet.Range("A14").Value2 = "E7LogicalProject"
+    settingsSheet.Range("D14").Value2 = parameterSheet.Name & "!V13"
+    e7ReportSheet.Visible = xlSheetHidden
+    AssertTrue modEmissionReportCore.IsConfiguredReportHiddenForCurrentRunForTest( _
+        validationWorkbook, "E7LogicalProject", parameterSheet.Name & "!V13"), _
+        "A hidden report header must be matched through its printable layout."
+    Set validationResult = modReportValidation.ValidateReportPackage( _
+        validationWorkbook, "BATCH")
+    AssertEqual "0", CStr(validationResult("BlockingCount")), _
+        "A hidden report found only through a configuration reference must be ignored."
+    e7ReportSheet.Visible = xlSheetVisible
+    settingsSheet.Range("A14:D14").ClearContents
+
+    ' E7 may shift with the parameter layout. Migrate only the legacy V12
+    ' mapping to the row identified by the E7 marker; V12 is intentionally blank.
+    settingsSheet.Range("A14").Value2 = "E7"
+    settingsSheet.Range("D14").Value2 = parameterSheet.Name & "!V12"
+
+    AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
+        validationWorkbook), _
+        "An existing settings sheet must receive the missing E7 configuration without rebuilding it."
+    AssertEqual parameterSheet.Name & "!V13", _
+        CStr(settingsSheet.Range("D14").Value2), _
+        "A legacy E7 V12 reference must migrate to the row marked E7 in Parameters."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("E14").Value2), _
+        "An existing E7 row must use automatic photo-title detection."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("F14").Value2), _
+        "An existing E7 row must use automatic left-photo detection."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("G14").Value2), _
+        "An existing E7 row must use automatic right-photo detection."
+    settingsSheet.Range("E14").Formula = "=""B244"""
+    AssertTrue modEmissionReportCore.IsDetectedPhotoFieldFormulaCurrentForTest( _
+        settingsSheet.Range("E14"), "B244"), _
+        "An unchanged detected E7 field must not be rewritten during startup."
+    AssertTrue Not modEmissionReportCore.IsDetectedPhotoFieldFormulaCurrentForTest( _
+        settingsSheet.Range("E14"), "B245"), _
+        "A changed detected E7 field must still be refreshed."
+    settingsSheet.Range("E14").Value2 = "Operator maintained"
+    AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
+        validationWorkbook), _
+        "Refreshing an existing E7 row must preserve an operator-maintained field."
+    AssertEqual "Operator maintained", CStr(settingsSheet.Range("E14").Value2), _
+        "A nonblank E7 photo field must never be overwritten by the default value."
+    settingsSheet.Range("E14").ClearContents
+    AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
+        validationWorkbook), _
+        "A cleared E7 field must be restored to its explicit not-applicable value."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("E14").Value2), _
+        "Restoring a cleared E7 field must restore automatic photo detection."
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7", configuredReportName, resolvedReportNumber), _
+        "An E7 report configured with its controlled report-number reference must be scanned."
+    AssertEqual "E7", configuredReportName, _
+        "E7 must retain its configured report project name."
+    AssertEqual "QC25E71JEA951", resolvedReportNumber, _
+        "E7 must resolve its formal report number without requiring hyphens."
+
+    e7ReportSheet.Visible = xlSheetHidden
+    settingsSheet.Range("H14").Formula = _
+        "=AutomationSettingsReportNumberFormula(A14,D14)"
+    settingsSheet.Range("I14").Formula = _
+        "=AutomationSettingsReportStatusFormula(A14,D14)"
+    modEmissionReportCore.RefreshAutomationSettingsRunStatusForTest _
+        validationWorkbook
+    AssertTrue Not settingsSheet.Range("H14").HasFormula And _
+               Not settingsSheet.Range("I14").HasFormula, _
+        "Automation Settings status cells must be static values outside the formula dependency graph."
+    AssertEqual "QC25E71JEA951", CStr(settingsSheet.Range("H14").Value2), _
+        "A refreshed status row must retain the resolved report number."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText( _
+        "5DE5,4F5C,8868,9690,85CF,FF1A,4E0D,6821,5BF9,002F,4E0D,751F,6210"), _
+        CStr(settingsSheet.Range("I14").Value2), _
+        "A refreshed status row must retain the hidden-report status."
+    AssertEqual "QC25E71JEA951", _
+        modEmissionReportCore.ResolveAutomationSettingsReportNumberForTest( _
+            validationWorkbook, "E7", parameterSheet.Name & "!V13"), _
+        "A hidden E7 report must still display its migrated formal report number."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText( _
+        "5DE5,4F5C,8868,9690,85CF,FF1A,4E0D,6821,5BF9,002F,4E0D,751F,6210"), _
+        modEmissionReportCore.ResolveAutomationSettingsRunStatusForTest( _
+            validationWorkbook, "E7", parameterSheet.Name & "!V13"), _
+        "A hidden E7 report must display the same hidden-sheet status as other reports."
+    AssertTrue Not modEmissionReportCore.IsReportWorksheetActiveForCurrentRun( _
+        validationWorkbook, "E7"), _
+        "Status display must not reactivate a hidden E7 report."
+    e7ReportSheet.Visible = xlSheetVisible
+    AssertEqual modEmissionReportCore.DecodeUnicodeText( _
+        "53C2,4E0E,6821,5BF9,002F,751F,6210"), _
+        modEmissionReportCore.ResolveAutomationSettingsRunStatusForTest( _
+            validationWorkbook, "E7", parameterSheet.Name & "!V13"), _
+        "The live status resolver must clear a hidden E7 status after unhide."
+
+    ' A newly inserted E7 row must also be explicit about fields that the
+    ' report never uses, rather than leaving photo configuration cells blank.
+    settingsSheet.Range("A14:I14").ClearContents
+    AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
+        validationWorkbook), _
+        "A missing E7 row must be recreated from the controlled parameter mapping."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("E14").Value2), _
+        "A new E7 row must use automatic photo-title detection."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("F14").Value2), _
+        "A new E7 row must use automatic left-photo detection."
+    AssertEqual modEmissionReportCore.DecodeUnicodeText("81EA,52A8,68C0,6D4B"), _
+        CStr(settingsSheet.Range("G14").Value2), _
+        "A new E7 row must use automatic right-photo detection."
+
+    ' An old E7 reference must migrate when the controlled Parameters tab has
+    ' harmless whitespace and its project marker includes the applicable standard.
+    parameterSheet.Name = " " & ChrW$(&H53C2) & ChrW$(&H6570) & " "
+    parameterSheet.Range("O13").Value2 = "E7(19753-2024)"
+    settingsSheet.Range("D14").Value2 = _
+        ChrW$(&H53C2) & ChrW$(&H6570) & "!V12"
+    AssertTrue modEmissionReportCore.EnsureE7ReportConfigurationForTest( _
+        validationWorkbook), _
+        "An annotated E7 parameter marker must migrate the legacy reference."
+    AssertEqual parameterSheet.Name & "!V13", _
+        CStr(settingsSheet.Range("D14").Value2), _
+        "E7 migration must use the normalized Parameters sheet name."
+    AssertTrue modEmissionReportCore.IsConfigRowVisibleNumberedReportForTest( _
+        validationWorkbook, 14), _
+        "The migrated E7 project must remain eligible for both functional panels."
+
+    ' A physical but unnumbered report is redundant. It must disappear from
+    ' every functional panel, while a later project number restores it.
+    Set durabilityReportSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    durabilityReportSheet.Name = "Durability"
+    durabilityReportSheet.Range("A1").Value2 = "Report"
+    settingsSheet.Range("A15").Value2 = "Durability"
+    ' V13 belongs to E7, not Durability. A copied neighbouring number must
+    ' not make the redundant Durability report appear in any functional area.
+    settingsSheet.Range("D15").Value2 = parameterSheet.Name & "!V13"
+
+    AssertTrue Not modEmissionReportCore.IsConfigRowAvailableForFunctionalAreasForTest( _
+        validationWorkbook, 15), _
+        "A report without a parameter project number must be excluded from functional areas."
+    AssertTrue modEmissionReportCore.SynchronizeUnnumberedReportConfigurationVisibilityForTest( _
+        validationWorkbook, 15), _
+        "The unnumbered Durability report must be hidden in Automation Settings."
+
+    parameterSheet.Range("O14").Value2 = "Durability"
+    parameterSheet.Range("V14").Value2 = "QC25DURABILITY001"
+    settingsSheet.Range("D15").Value2 = parameterSheet.Name & "!V14"
+    AssertTrue modEmissionReportCore.IsConfigRowAvailableForFunctionalAreasForTest( _
+        validationWorkbook, 15), _
+        "A restored parameter project number must reactivate the report configuration."
+    AssertTrue Not modEmissionReportCore.SynchronizeUnnumberedReportConfigurationVisibilityForTest( _
+        validationWorkbook, 15), _
+        "A report whose project number returns must be shown in Automation Settings again."
+
+    ' The workbook may retain a hidden legacy E7 Parameters sheet beside the
+    ' visible current report. A parameter sheet with the same report number is
+    ' never a physical report candidate and must not mask the visible report.
+    e7ReportSheet.Name = "E7(19753-2024)"
+    e7ReportSheet.Range("B4:F4").Merge
+    e7ReportSheet.Range("B4").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "9644,5F55,0032,FF1A,68C0,6D4B,7167,7247")
+    e7ReportSheet.PageSetup.PrintArea = "$A$1:$F$8"
+    modEmissionReportCore.RefreshAutomationSettingsRunStatusForTest _
+        validationWorkbook
+    AssertEqual "B4", CStr(settingsSheet.Range("E14").Value2), _
+        "The detected E7 photo title must be written to Automation Settings."
+    AssertEqual "B5:D8", CStr(settingsSheet.Range("F14").Value2), _
+        "The detected E7 left-photo area must be written to Automation Settings."
+    AssertEqual "E5:F8", CStr(settingsSheet.Range("G14").Value2), _
+        "The detected E7 right-photo area must be written to Automation Settings."
+    AssertTrue settingsSheet.Range("E14").HasFormula And _
+               settingsSheet.Range("F14").HasFormula And _
+               settingsSheet.Range("G14").HasFormula, _
+        "Stored detection results must remain marked for automatic refresh."
+    Set legacyE7ParameterSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    legacyE7ParameterSheet.Name = "E7(19753)" & ChrW$(&H53C2) & ChrW$(&H6570)
+    legacyE7ParameterSheet.Range("A1").Value2 = ChrW$(&H62A5) & _
+        ChrW$(&H544A) & ChrW$(&H7F16) & ChrW$(&H53F7)
+    legacyE7ParameterSheet.Range("C1").Value2 = "QC25E71JEA951"
+    legacyE7ParameterSheet.PageSetup.PrintArea = "$A$1:$C$1"
+    legacyE7ParameterSheet.Visible = xlSheetHidden
+
+    modEmissionReportCore.RefreshAutomationSettingsRunStatusForTest _
+        validationWorkbook
+    AssertEqual modEmissionReportCore.DecodeUnicodeText( _
+        "53C2,4E0E,6821,5BF9,002F,751F,6210"), _
+        modEmissionReportCore.ResolveAutomationSettingsRunStatusForTest( _
+            validationWorkbook, "E7", parameterSheet.Name & "!V13"), _
+        "A hidden Parameters sheet must not make a visible E7 report appear hidden."
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7(19753-2024)", configuredReportName, _
+        resolvedReportNumber), _
+        "The visible E7 report must remain eligible when a same-number Parameters sheet is hidden."
+    AssertEqual "E7", configuredReportName, _
+        "The visible physical report must retain the E7 logical configuration."
+    AssertTrue Not modEmissionReportCore.IsReportWorksheetActiveForCurrentRun( _
+        validationWorkbook, legacyE7ParameterSheet.Name), _
+        "A Parameters sheet must never become a current-run report worksheet."
+    AssertTrue modEmissionReportCore.IsConfigRowVisibleNumberedReportForTest( _
+        validationWorkbook, 14), _
+        "A visible E7 report with a formal report number must appear in project panels."
+    e7ReportSheet.Visible = xlSheetHidden
+    AssertTrue Not modEmissionReportCore.IsConfigRowVisibleNumberedReportForTest( _
+        validationWorkbook, 14), _
+        "A hidden E7 report must not appear in project panels."
+    e7ReportSheet.Visible = xlSheetVisible
+    AssertTrue modEmissionReportCore.ResolvePhotoTargetConfigurationForTest( _
+        validationWorkbook, "E7", CStr(settingsSheet.Range("F14").Value2), _
+        CStr(settingsSheet.Range("G14").Value2), detectedReportName, _
+        detectedHeaderCell, detectedLeftArea, detectedRightArea), _
+        "E7 automatic photo detection must resolve its visible physical report."
+    AssertEqual "E7(19753-2024)", detectedReportName, _
+        "E7 automatic photo detection must use the visible physical report sheet."
+    AssertEqual "B4", detectedHeaderCell, _
+        "The detected photo title must be returned to the photo workflow."
+    AssertEqual "B5:D8", detectedLeftArea, _
+        "The detected E7 left-photo area must follow the photo title."
+    AssertEqual "E5:F8", detectedRightArea, _
+        "The detected E7 right-photo area must follow the photo title."
+
+    ' A visible E7 report can carry its number in Parameters while its printed
+    ' header is incomplete. Its controlled annotated sheet name must still
+    ' resolve directly, without accidentally accepting an E7A worksheet.
+    e7ReportSheet.Range("A1:C1").ClearContents
+    Set e7AlternateSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    e7AlternateSheet.Name = "E7A"
+    e7AlternateSheet.Range("A1").Value2 = ChrW$(&H62A5) & _
+        ChrW$(&H544A) & ChrW$(&H7F16) & ChrW$(&H53F7)
+    e7AlternateSheet.Range("C1").Value2 = "QC25E71JEA951"
+    e7AlternateSheet.PageSetup.PrintArea = "$A$1:$C$1"
+
+    AssertTrue modEmissionReportCore.IsConfigRowVisibleNumberedReportForTest( _
+        validationWorkbook, 14), _
+        "An annotated E7 worksheet must remain visible to project panels when its header is incomplete."
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, e7ReportSheet.Name, configuredReportName, _
+        resolvedReportNumber), _
+        "The logical E7 project must resolve to its annotated physical worksheet."
+    AssertEqual "E7", configuredReportName, _
+        "An E7A worksheet must not take the E7 project configuration."
+    AssertTrue Not modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, e7AlternateSheet.Name, configuredReportName, _
+        resolvedReportNumber), _
+        "An E7A worksheet must remain outside the E7 project configuration."
+    AssertTrue modEmissionReportCore.IsSharedNormalRecordFormReportForTest("E7") And _
+               modEmissionReportCore.IsSharedNormalRecordFormReportForTest("WLTC"), _
+        "E7 and fuel-consumption projects must share the same record-form section."
+
     validationWorkbook.Close SaveChanges:=False
     Set validationWorkbook = Nothing
 
@@ -386,10 +932,98 @@ Private Function CreateEnergyParameterFixture() As Workbook
 
     Dim workbook As Workbook
     Dim parameterSheet As Worksheet
+    Dim verificationSheet As Worksheet
+    Dim fallbackSheet As Worksheet
 
     Set workbook = Workbooks.Add(xlWBATWorksheet)
     Set parameterSheet = workbook.Worksheets(1)
     parameterSheet.Name = ChrW$(&H53C2) & ChrW$(&H6570)
+
+    Set verificationSheet = workbook.Worksheets.Add(After:=parameterSheet)
+    verificationSheet.Name = "E7-Test" & ChrW$(&H53C2) & ChrW$(&H6570)
+
+    Set fallbackSheet = workbook.Worksheets.Add(After:=verificationSheet)
+    fallbackSheet.Name = "SourceTable"
+    fallbackSheet.Range("A1").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("53C2,6570")
+    fallbackSheet.Range("B1").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("4F01,4E1A,5907,6848")
+    fallbackSheet.Range("A2").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "55B7,6CB9,5668,578B,53F7,0020,002A,002A")
+    fallbackSheet.Range("B2").Value2 = "FR01"
+    fallbackSheet.Range("A3").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "6C27,4F20,611F,5668,578B,53F7,0020,002A,002A")
+    fallbackSheet.Range("B3").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "524D,FF1A,004C,0053,0055,0020,0035,002E,0032,002F,540E,FF1A,004C,0053,0046,0020,0036")
+    fallbackSheet.Range("A4").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "55B7,6CB9,6CF5,578B,53F7,0020,002A,002A")
+    fallbackSheet.Range("B4").Value2 = "N/A"
+    fallbackSheet.Range("A5").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "53D1,52A8,673A,6392,91CF,0020,002A,002A")
+    fallbackSheet.Range("B5").Value2 = "1498ml"
+    verificationSheet.Range("C5").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("53C2,6570")
+    verificationSheet.Range("F5").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("4F01,4E1A,5907,6848")
+    verificationSheet.Range("I5").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("68C0,67E5,7ED3,679C")
+    verificationSheet.Range("C6").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "6700,5927,51C0,529F,7387,002F,8F6C,901F,FF08,006B,0057,002F,0028,0072,002F,006D,0069,006E,0029,FF09")
+    verificationSheet.Range("F6").Value2 = "170/6000"
+    verificationSheet.Range("I6").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("2014,2014")
+    verificationSheet.Range("C7").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,006B,0050,0061,0029")
+    verificationSheet.Range("F7").Value2 = 280
+    verificationSheet.Range("I7").Value2 = 280
+    verificationSheet.Range("C8").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "0045,0047,0052,578B,53F7")
+    verificationSheet.Range("F8").Value2 = "F 01R 00Y 325"
+    verificationSheet.Range("I8").Value2 = "F 01R 00Y 325"
+    verificationSheet.Range("C9").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "55B7,6CB9,5668,578B,53F7")
+    verificationSheet.Range("F9").Value2 = "/"
+    verificationSheet.Range("I9").Value2 = "/"
+    verificationSheet.Range("C10").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "6C27,4F20,611F,5668,578B,53F7")
+    verificationSheet.Range("F10").Value2 = "/"
+    verificationSheet.Range("I10").Value2 = "/"
+    verificationSheet.Range("C11").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "55B7,6CB9,6CF5,578B,53F7")
+    verificationSheet.Range("F11").Value2 = "/"
+    verificationSheet.Range("I11").Value2 = "/"
+    verificationSheet.Range("C12").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "53D1,52A8,673A,6392,91CF")
+    verificationSheet.Range("F12").Value2 = "/"
+    verificationSheet.Range("I12").Value2 = "/"
+    parameterSheet.Range("B71").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "55B7,6CB9,6CF5,578B,53F7")
+    parameterSheet.Range("H71").Value2 = "/"
+    parameterSheet.Range("B72").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "55B7,6CB9,5668,578B,53F7")
+    parameterSheet.Range("H72").Value2 = "/"
+    parameterSheet.Range("B86").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "6C27,4F20,611F,5668,578B,53F7,002F,5916,89C2,53F7")
+    parameterSheet.Range("H86").Value2 = "/"
+    parameterSheet.Range("B96").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "0045,0047,0052,578B,53F7,002F,5916,89C2,53F7")
+    parameterSheet.Range("H96").Value2 = "F 01R 00Y 325"
     parameterSheet.Range("B121").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
             "7535,52A8,673A,68B0,578B,53F7")
@@ -397,19 +1031,19 @@ Private Function CreateEnergyParameterFixture() As Workbook
     parameterSheet.Range("B122").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
             "7535,52A8,673A,6700,5927,626D,77E9,0028,004E,006D,0029")
-    parameterSheet.Range("H122").Value2 = 251
+    parameterSheet.Range("H122").Value2 = "251 N.m"
     parameterSheet.Range("B123").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
             "7535,52A8,673A,989D,5B9A,529F,7387,002F,8F6C,901F,0028,004B,0077,002F,0028,0072,002F,006D,0069,006E,0029,0029")
-    parameterSheet.Range("H123").Value2 = "67/13000"
+    parameterSheet.Range("H123").Value2 = "67 kW / 13000 r/min"
     parameterSheet.Range("O122").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
             "7535,52A8,673A,6700,5927,529F,7387,0028,006B,0057,0029")
-    parameterSheet.Range("V122").Value2 = 160
+    parameterSheet.Range("V122").Value2 = "160 kW"
     parameterSheet.Range("O123").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
             "7535,52A8,673A,6700,5927,8F6C,901F,0028,0072,002F,006D,0069,006E,0029")
-    parameterSheet.Range("V123").Value2 = 18000
+    parameterSheet.Range("V123").Value2 = "18000 r/min"
     parameterSheet.Range("H134").Value2 = "1 mm"
     parameterSheet.Range("O134").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
@@ -423,12 +1057,16 @@ Private Function CreateEnergyParameterFixture() As Workbook
     parameterSheet.Range("B137").Value2 = _
         modEmissionReportCore.DecodeUnicodeText( _
             "56FD,516D")
-    parameterSheet.Range("H137").Value2 = _
-        "1.A" & ChrW$(&HFF1A) & "90.75"
-    parameterSheet.Range("O137").Value2 = _
-        "1.B" & ChrW$(&HFF1A) & "0.9956"
-    parameterSheet.Range("V137").Value2 = _
-        "1.C" & ChrW$(&HFF1A) & "0.0266"
+    parameterSheet.Range("H137").Value2 = "1.A 90.75 N"
+    parameterSheet.Range("O137").Value2 = "f1=0.9956 N/(km/h)"
+    parameterSheet.Range("V137").Value2 = "1.C:0.0266 N/(km/h)^2"
+
+    ' Deliberately place this far away from the historical row 124.
+    parameterSheet.Range("B150").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "529F,7387,63A7,5236,5668,578B,53F7")
+    parameterSheet.Range("H150").Value2 = "CTRL-X"
+
     Set CreateEnergyParameterFixture = workbook
 End Function
 

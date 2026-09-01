@@ -2,6 +2,11 @@ Attribute VB_Name = "modEmissionReportCore"
 Option Explicit
 Option Private Module
 
+' V105: a hidden physical report worksheet is an authoritative exclusion flag.
+' Even when the Parameters sheet still contains a formal report number, the hidden report
+' is ignored by number resolution, PDF generation, proofreading, validation, page indexing
+' and photo processing; only visible report worksheets participate in the current run.
+' V100: selected replacement source file names are surfaced visibly in the link map.
 ' V99: two- and three-character report identifiers are treated as intentionally
 ' excluded from generation (for example, D2, 74 and D33).
 ' V98: PDF validation removed. PDF export only requires that Excel creates a
@@ -10,7 +15,7 @@ Option Private Module
 ' - synchronizes stale A->B mappings before a second source selection;
 ' - replacement success requires both zero old-source residuals and confirmed new-source presence;
 ' - after successful validation the mapping baseline is rebased automatically (A->B becomes current B).
-' V97：设备校准有效期仅使用关联报告的车辆试验结束日期，不从设备字段或记录单日期回退。
+' V97: equipment calibration expiry validation uses only the linked report vehicle test end date; it never falls back to dates from equipment fields or record forms.
 ' V94 package: selected-record equipment calibration validity proofreading on top of V93.
 ' V93 package: stability fixes on top of V92; one visible entry macro; no console worksheet is created
 ' - removes the external Python PDF validator from the blocking export path;
@@ -712,7 +717,7 @@ Private Sub BuildAutomationSettingsSheet()
         ws.Name = SETTINGS_SHEET
     End If
 
-    ws.Range("A1:G1").Merge
+    ws.Range("A1:I1").Merge
     ws.Range("A1").Value = U("6392,653E,62A5,544A,81EA,52A8,5316,8BBE,7F6E")
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 16
@@ -728,13 +733,15 @@ Private Sub BuildAutomationSettingsSheet()
     ws.Range("B5:G7").Merge
     ws.Range("B5").Value = _
         U("0050,0044,0046,6309,62A5,544A,7F16,53F7,81EA,52A8,751F,6210,FF1A,5BF9,5E94,62A5,544A,7F16,53F7,4E0D,4E3A,7A7A,5219,751F,6210,FF0C,6587,4EF6,540D,4E3A,62A5,544A,7F16,53F7,FF0C,4FDD,5B58,5728,5F53,524D,0058,004C,0053,004D,6587,4EF6,5939,3002") & vbCrLf & _
+        U("9690,85CF,62A5,544A,5DE5,4F5C,8868,8868,793A,672C,6B21,4E0D,9700,8981,8BE5,62A5,544A,FF1B,5373,4F7F,53C2,6570,8868,4ECD,6709,62A5,544A,7F16,53F7,FF0C,8BE5,62A5,544A,7684,7F16,53F7,3001,6821,5BF9,3001,7167,7247,3001,9875,7801,548C,0050,0044,0046,8F93,51FA,5747,5FFD,7565,3002") & vbCrLf & _
         U("63D2,5165,7167,7247,FF1A,662F,002F,5426,002F,81EA,52A8,FF0C,81EA,52A8,8868,793A,8DDF,968F,0050,0044,0046,8F93,51FA,72B6,6001,3002") & vbCrLf & _
         U("7167,7247,4F1A,6309,6BD4,4F8B,7F29,653E,5E76,5C45,4E2D,FF0C,4E0D,4F1A,62C9,4F38,53D8,5F62,3002")
     ws.Range("B5").WrapText = True
 
-    ws.Range("A11:G11").Value = Array( _
+    ws.Range("A11:I11").Value = Array( _
         U("5DE5,4F5C,8868"), U("0050,0044,0046,8F93,51FA"), U("63D2,5165,7167,7247"), U("62A5,544A,7F16,53F7,5355,5143,683C"), _
-        U("7167,7247,6807,9898,5355,5143,683C"), U("5DE6,56FE,533A,57DF"), U("53F3,56FE,533A,57DF"))
+        U("7167,7247,6807,9898,5355,5143,683C"), U("5DE6,56FE,533A,57DF"), U("53F3,56FE,533A,57DF"), _
+        U("5F53,524D,62A5,544A,7F16,53F7"), U("5F53,524D,5904,7406,72B6,6001"))
 
     ' V45 mapping correction: NEDC shares the WLTC fuel-consumption report number; OBD uses the independent number previously referenced by NEDC.
     data = Array( _
@@ -748,6 +755,7 @@ Private Sub BuildAutomationSettingsSheet()
         Array(U("84B8,53D1"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0037"), "B181", "B182:M193", "N182:Y193"), _
         Array(U("8010,4E45"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0033"), "B274", "B275:N278", "O275:Z278"), _
         Array(U("52A0,6CB9"), U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0031"), "B186", "B187:M200", "N187:Y200"), _
+        Array("E7", U("5426"), U("5426"), "", U("4E0D,9002,7528"), U("4E0D,9002,7528"), U("4E0D,9002,7528")), _
         Array("OBD", U("81EA,52A8"), U("81EA,52A8"), U("53C2,6570,0021,0056,0031,0030"), "B214", "B215:M230", "N215:Y230"))
 
     For i = LBound(data) To UBound(data)
@@ -756,21 +764,21 @@ Private Sub BuildAutomationSettingsSheet()
         Next j
     Next i
 
-    With ws.Range("A11:G11")
+    With ws.Range("A11:I11")
         .Font.Bold = True
         .HorizontalAlignment = xlCenter
         .Interior.Color = RGB(217, 225, 242)
         .Borders.LineStyle = xlContinuous
     End With
 
-    With ws.Range("A13:G23")
+    With ws.Range("A13:I24")
         .Borders.LineStyle = xlContinuous
         .VerticalAlignment = xlCenter
     End With
 
     listSeparator = Application.International(xlListSeparator)
-    ws.Range("B13:C23").Validation.Delete
-    ws.Range("B13:C23").Validation.Add _
+    ws.Range("B13:C24").Validation.Delete
+    ws.Range("B13:C24").Validation.Add _
         Type:=xlValidateList, _
         AlertStyle:=xlValidAlertStop, _
         Operator:=xlBetween, _
@@ -779,7 +787,12 @@ Private Sub BuildAutomationSettingsSheet()
     ws.Columns("A").ColumnWidth = 20
     ws.Columns("B:C").ColumnWidth = 14
     ws.Columns("D:G").ColumnWidth = 22
+    ws.Columns("H").ColumnWidth = 22
+    ws.Columns("I").ColumnWidth = 28
     ws.Rows("5:7").RowHeight = 28
+    EnsureE7ReportConfiguration ThisWorkbook
+    SynchronizeUnnumberedReportConfigurationVisibility ThisWorkbook
+    RefreshAutomationSettingsRunStatus ThisWorkbook
     RefreshPhotoInsertionSettings
     RefreshManualPrintSettings False
     EnsurePrintButtonsOnEligibleSheets ThisWorkbook
@@ -825,6 +838,7 @@ Public Sub PrepareWorkflowInteractionSheets()
     If Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
         BuildAutomationSettingsSheet
     Else
+        RefreshExistingAutomationSettings ThisWorkbook
         RemoveReportActionButtonsFromAutomationSheet ThisWorkbook.Worksheets(SETTINGS_SHEET)
         RemovePdfOutputFolderUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
         EnsurePrintButtonsOnEligibleSheets ThisWorkbook
@@ -1351,56 +1365,14 @@ End Function
 
 Private Sub ConfigureRecordFormPageSetup(ByVal ws As Worksheet)
 
-    Dim setupKey As String
-    Dim printCommunicationSuspended As Boolean
-    Dim failureNumber As Long
-    Dim failureSource As String
-    Dim failureText As String
+    ' The worksheet's Page Layout is the operator's print contract. Setting
+    ' paper, orientation or margins here can change effective scaling even
+    ' when Zoom is untouched, so printing must preserve every setting.
+    If ws Is Nothing Then Exit Sub
+End Sub
 
-    setupKey = ws.Parent.FullName & "|" & ws.CodeName
-
-    ' Page setup is stable during one Excel session. Reapplying it before every
-    ' preview forces the printer driver to paginate the entire record form again.
-    If StrComp(mRecordFormPageSetupKey, setupKey, vbBinaryCompare) = 0 Then Exit Sub
-
-    On Error Resume Next
-    Err.Clear
-    Application.PrintCommunication = False
-    printCommunicationSuspended = (Err.Number = 0)
-    Err.Clear
-    On Error GoTo SetupFailed
-
-    ' Keep all existing manual page breaks, print area and Page Layout scaling.
-    ' V74 changes paper/margins only; the worksheet's current Zoom or Fit-to-page
-    ' mode remains exactly as configured by the user in Page Layout.
-    With ws.PageSetup
-        .PaperSize = xlPaperA4
-        .Orientation = xlPortrait
-        .LeftMargin = Application.CentimetersToPoints(0.7)
-        .RightMargin = Application.CentimetersToPoints(0.7)
-        .TopMargin = Application.CentimetersToPoints(0.7)
-        .BottomMargin = Application.CentimetersToPoints(0.7)
-        .HeaderMargin = Application.CentimetersToPoints(0.3)
-        .FooterMargin = Application.CentimetersToPoints(0.3)
-        .CenterHorizontally = True
-        .CenterVertically = False
-        .Order = xlDownThenOver
-    End With
-
-    If printCommunicationSuspended Then Application.PrintCommunication = True
-    mRecordFormPageSetupKey = setupKey
-    Exit Sub
-
-SetupFailed:
-    failureNumber = Err.Number
-    failureSource = Err.Source
-    failureText = Err.Description
-
-    On Error Resume Next
-    If printCommunicationSuspended Then Application.PrintCommunication = True
-    On Error GoTo 0
-
-    Err.Raise failureNumber, failureSource, failureText
+Public Sub ConfigureRecordFormPageSetupForTest(ByVal ws As Worksheet)
+    ConfigureRecordFormPageSetup ws
 End Sub
 
 Private Function ReadChina6RoadLoadCoefficients( _
@@ -2187,6 +2159,7 @@ Private Sub InsertVehiclePhotos( _
         configuredRightArea = Trim$(CStr(settingsWs.Cells(rowIndex, "G").Value))
 
         If sheetName <> vbNullString And _
+           IsConfigRowAvailableForFunctionalAreas(wb, rowIndex) And _
            ShouldInsertPhoto(wb, rowIndex, photoMode) Then
 
             If ResolvePhotoTargetConfiguration( _
@@ -2195,7 +2168,7 @@ Private Sub InsertVehiclePhotos( _
 
                 Set ws = wb.Worksheets(targetReportName)
 
-                If ws.Visible = xlSheetVisible Then
+                If IsReportWorksheetActiveForCurrentRun(wb, targetReportName) Then
                     ReplaceAutoPhotosSafely ws, leftPhoto, rightPhoto, _
                         leftArea, rightArea
                 End If
@@ -2218,6 +2191,8 @@ Private Function ShouldInsertPhoto( _
     ByVal configRow As Long, _
     ByVal photoMode As String) As Boolean
 
+    If Not IsConfigRowAvailableForFunctionalAreas(wb, configRow) Then Exit Function
+
     Select Case LCase$(Trim$(photoMode))
         Case U("662F"), "yes", "y", "1", "true"
             ShouldInsertPhoto = True
@@ -2228,11 +2203,11 @@ Private Function ShouldInsertPhoto( _
     End Select
 End Function
 
-' Manual photo selection has priority over report-number-based automatic output.
-' A selected photo should be inserted immediately so the operator can adjust
-' the report layout before the final PDF is generated.  Only an explicit No
-' setting disables insertion.  Whether a PDF is exported is still controlled
-' separately by the report number on the Parameters sheet.
+' Manual photo selection has priority over report-number-based automatic output
+' only for a visible report worksheet. A hidden physical report is an intentional
+' V105 exclusion and is ignored even when a manual photo path was previously saved.
+' For visible reports, a selected photo can still be inserted before the final PDF
+' report number is available; only an explicit No setting disables insertion.
 Private Function ShouldInsertSelectedPhoto( _
     ByVal photoMode As String, _
     ByVal leftPath As String, _
@@ -2758,6 +2733,17 @@ Public Sub ExportNumberedPdfReports()
     RunFullRecalculation
     WaitForCalculationComplete
 
+    EnsureE7ReportConfiguration ThisWorkbook
+    If GetConfiguredReportSheets(ThisWorkbook).Count = 0 Then
+        Application.StatusBar = False
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.DisplayAlerts = oldDisplayAlerts
+        Application.Calculation = oldCalculation
+        MsgBox U("5F53,524D,6CA1,6709,9700,8981,751F,6210,7684,53EF,89C1,62A5,544A,3002,9690,85CF,7684,62A5,544A,5DE5,4F5C,8868,53CA,5176,5728,53C2,6570,8868,4E2D,7684,62A5,544A,7F16,53F7,5DF2,81EA,52A8,5FFD,7565,3002"), _
+               vbInformation, U("0050,0044,0046,5BFC,51FA")
+        Exit Sub
+    End If
+
     If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
         If Not ValidateNoResidualReplacedLinks( _
             ThisWorkbook, linkResidualLog) Then
@@ -2911,6 +2897,10 @@ Private Function ExportReportsByReportNumber( _
     For rowIndex = FIRST_CONFIG_ROW To lastRow
         configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
         reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+
+        If Not IsConfigRowAvailableForFunctionalAreas(wb, rowIndex) Then _
+            GoTo NextExportConfigRow
+
         reportSheetName = ResolveConfiguredReportSheetName( _
             wb, configuredReportName, reportNumberReference)
 
@@ -2929,7 +2919,7 @@ Private Function ExportReportsByReportNumber( _
             ElseIf IsExcludedPdfSheet(reportSheetName) Then
                 AppendLog exportLog, U("5DF2,8DF3,8FC7,4E0D,5141,8BB8,5BFC,51FA,7684,5DE5,4F5C,8868,FF1A") & reportSheetName
 
-            ElseIf wb.Worksheets(reportSheetName).Visible <> xlSheetVisible Then
+            ElseIf Not IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then
                 AppendLog exportLog, _
                     U("5DF2,8DF3,8FC7,624B,52A8,9690,85CF,7684,62A5,544A,5DE5,4F5C,8868,FF1A") & reportSheetName
 
@@ -2973,6 +2963,7 @@ Private Function ExportReportsByReportNumber( _
                 End If
             End If
         End If
+NextExportConfigRow:
     Next rowIndex
     If preflightIssues <> vbNullString Then
         AppendLog exportLog, U("0050,0044,0046,5BFC,51FA,9884,68C0,672A,901A,8FC7,FF1A")
@@ -3111,11 +3102,10 @@ Private Function GetReportNumberFromReference( _
     cellAddress = Replace( _
         Mid$(referenceText, separatorPos + 1), "$", vbNullString)
 
-    If Not WorksheetExists(wb, sheetName) Then Exit Function
-
     On Error GoTo InvalidReference
 
-    Set ws = wb.Worksheets(sheetName)
+    Set ws = FindWorksheetByNormalizedName(wb, sheetName)
+    If ws Is Nothing Then Exit Function
     Set targetCell = ws.Range(cellAddress)
 
     If requireOutputEligibility Then
@@ -3153,6 +3143,312 @@ Private Function IsExcludedPdfSheet( _
         (InStr(1, normalizedName, U("8BB0,5F55,5355"), vbTextCompare) > 0)
 End Function
 
+' Parameters sheets may retain a formal report number, but they are data
+' sources rather than physical reports. They must never be selected merely
+' because a logical report configuration resolves by report number.
+Private Function IsParameterWorksheet(ByVal sheetName As String) As Boolean
+
+    IsParameterWorksheet = _
+        (InStr(1, Trim$(sheetName), U("53C2,6570"), vbTextCompare) > 0)
+End Function
+
+' Keep report-number resolution, display status, and current-run eligibility
+' aligned on what counts as a physical report worksheet.
+Private Function IsPhysicalReportWorksheetCandidate( _
+    ByVal sheetName As String) As Boolean
+
+    If IsExcludedPdfSheet(sheetName) Then Exit Function
+    If IsParameterWorksheet(sheetName) Then Exit Function
+
+    IsPhysicalReportWorksheetCandidate = True
+End Function
+
+' V105: one authoritative current-run eligibility gate for physical report sheets.
+' A hidden sheet is deliberately out of scope even if a formal report number remains
+' on the Parameters sheet. Downstream code must not use its number or report content.
+Public Function IsReportWorksheetActiveForCurrentRun( _
+    ByVal wb As Workbook, _
+    ByVal reportSheetName As String) As Boolean
+
+    Dim ws As Worksheet
+
+    If wb Is Nothing Then Exit Function
+    reportSheetName = Trim$(reportSheetName)
+    If reportSheetName = vbNullString Then Exit Function
+    If Not WorksheetExists(wb, reportSheetName) Then Exit Function
+    If Not IsPhysicalReportWorksheetCandidate(reportSheetName) Then Exit Function
+
+    Set ws = wb.Worksheets(reportSheetName)
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    IsReportWorksheetActiveForCurrentRun = True
+End Function
+
+' Display-only resolver. It may identify a hidden report worksheet solely to
+' explain its exclusion on the Automation Settings sheet. Processing paths
+' must continue to use ResolveConfiguredReportSheetName instead.
+Private Function ResolveConfiguredReportSheetNameForDisplay( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As String
+
+    Dim normalizedName As String
+    Dim referenceReportNumber As String
+
+    normalizedName = Trim$(configuredReportName)
+    If normalizedName = vbNullString Then Exit Function
+
+    If WorksheetExists(wb, normalizedName) Then
+        If IsPhysicalReportWorksheetCandidate(normalizedName) Then
+            ResolveConfiguredReportSheetNameForDisplay = normalizedName
+            Exit Function
+        End If
+    End If
+
+    ' E7 is configured by its logical project name while controlled templates
+    ' name the physical report after its applicable standard, for example
+    ' E7(19753-2024). Resolve that unambiguous physical name before falling
+    ' back to a header scan, which may be incomplete during report preparation.
+    If IsE7ParameterProjectName(normalizedName) Then
+        ResolveConfiguredReportSheetNameForDisplay = _
+            FindUniqueAnnotatedE7ReportWorksheet(wb, True)
+        If ResolveConfiguredReportSheetNameForDisplay <> vbNullString Then Exit Function
+    End If
+
+    referenceReportNumber = GetReportNumberFromReference( _
+        wb, reportNumberReference)
+    If referenceReportNumber = vbNullString Then Exit Function
+
+    ResolveConfiguredReportSheetNameForDisplay = _
+        FindUniqueReportWorksheetByNumberForDisplay(wb, referenceReportNumber)
+End Function
+
+Private Function FindUniqueReportWorksheetByNumberForDisplay( _
+    ByVal wb As Workbook, _
+    ByVal reportNumber As String) As String
+
+    Dim ws As Worksheet
+    Dim matchedName As String
+    Dim matchCount As Long
+
+    If wb Is Nothing Then Exit Function
+    reportNumber = Trim$(reportNumber)
+    If reportNumber = vbNullString Then Exit Function
+
+    For Each ws In wb.Worksheets
+        If IsPhysicalReportWorksheetCandidate(ws.Name) Then
+            If WorksheetHeaderContainsReportNumber(ws, reportNumber) Then
+                matchCount = matchCount + 1
+                matchedName = ws.Name
+                If matchCount > 1 Then Exit For
+            End If
+        End If
+    Next ws
+
+    If matchCount = 1 Then _
+        FindUniqueReportWorksheetByNumberForDisplay = matchedName
+End Function
+
+' Refresh the persisted status text when the settings sheet is reused.  The
+' values in column I are not formulas, so they otherwise retain an outdated
+' hidden/visible result after an operator changes worksheet visibility.
+Private Sub RefreshExistingAutomationSettings(ByVal wb As Workbook)
+
+    If wb Is Nothing Then Exit Sub
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Sub
+
+    EnsureE7ReportConfiguration wb
+    SynchronizeUnnumberedReportConfigurationVisibility wb
+    RefreshAutomationSettingsRunStatus wb
+End Sub
+
+Public Sub RefreshExistingAutomationSettingsForTest(ByVal wb As Workbook)
+    RefreshExistingAutomationSettings wb
+End Sub
+
+' The settings status is a live worksheet calculation, not a persisted
+' business fact. It always resolves the physical report sheet before looking
+' at Visible so parameter sheets cannot determine a report's state.
+Public Function GetAutomationSettingsReportNumber( _
+    ByVal configuredReportName As Variant, _
+    ByVal reportNumberReference As Variant) As String
+
+    Dim callerWorkbook As Workbook
+
+    On Error GoTo SafeExit
+    Set callerWorkbook = GetAutomationSettingsFormulaWorkbook()
+    GetAutomationSettingsReportNumber = ResolveAutomationSettingsReportNumber( _
+        callerWorkbook, CStr(configuredReportName), CStr(reportNumberReference))
+
+SafeExit:
+End Function
+
+Public Function GetAutomationSettingsReportStatus( _
+    ByVal configuredReportName As Variant, _
+    ByVal reportNumberReference As Variant) As String
+
+    Dim callerWorkbook As Workbook
+
+    On Error GoTo SafeExit
+    Set callerWorkbook = GetAutomationSettingsFormulaWorkbook()
+    GetAutomationSettingsReportStatus = ResolveAutomationSettingsRunStatus( _
+        callerWorkbook, CStr(configuredReportName), CStr(reportNumberReference))
+
+SafeExit:
+End Function
+
+Private Function GetAutomationSettingsFormulaWorkbook() As Workbook
+
+    On Error Resume Next
+    Set GetAutomationSettingsFormulaWorkbook = Application.Caller.Parent.Parent
+    On Error GoTo 0
+
+    If GetAutomationSettingsFormulaWorkbook Is Nothing Then _
+        Set GetAutomationSettingsFormulaWorkbook = ThisWorkbook
+End Function
+
+Private Function ResolveAutomationSettingsReportNumber( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As String
+
+    Dim displayReportNumber As String
+    Dim displaySheetName As String
+    Dim reportWs As Worksheet
+
+    If wb Is Nothing Then Exit Function
+    configuredReportName = Trim$(configuredReportName)
+    reportNumberReference = Trim$(reportNumberReference)
+    If configuredReportName = vbNullString Then Exit Function
+
+    displayReportNumber = GetReportNumberFromReference(wb, reportNumberReference)
+    displaySheetName = ResolveConfiguredReportSheetNameForDisplay( _
+        wb, configuredReportName, reportNumberReference)
+
+    If displayReportNumber = vbNullString And displaySheetName <> vbNullString Then
+        Set reportWs = wb.Worksheets(displaySheetName)
+        If reportWs.Visible = xlSheetVisible Then _
+            displayReportNumber = FindReportNumberOnReportSheet(reportWs)
+    End If
+
+    ResolveAutomationSettingsReportNumber = displayReportNumber
+End Function
+
+Private Function ResolveAutomationSettingsRunStatus( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As String
+
+    Dim displayReportNumber As String
+    Dim displaySheetName As String
+    Dim reportWs As Worksheet
+
+    If wb Is Nothing Then Exit Function
+    configuredReportName = Trim$(configuredReportName)
+    reportNumberReference = Trim$(reportNumberReference)
+    If configuredReportName = vbNullString Then Exit Function
+
+    displayReportNumber = ResolveAutomationSettingsReportNumber( _
+        wb, configuredReportName, reportNumberReference)
+    displaySheetName = ResolveConfiguredReportSheetNameForDisplay( _
+        wb, configuredReportName, reportNumberReference)
+
+    If displaySheetName <> vbNullString Then
+        Set reportWs = wb.Worksheets(displaySheetName)
+        If reportWs.Visible <> xlSheetVisible Then
+            ResolveAutomationSettingsRunStatus = U("5DE5,4F5C,8868,9690,85CF,FF1A,4E0D,6821,5BF9,002F,4E0D,751F,6210")
+        ElseIf IsReportNumberEligibleForPdf(displayReportNumber) Then
+            ResolveAutomationSettingsRunStatus = U("53C2,4E0E,6821,5BF9,002F,751F,6210")
+        Else
+            ResolveAutomationSettingsRunStatus = U("65E0,6709,6548,62A5,544A,7F16,53F7,FF1A,4E0D,5904,7406")
+        End If
+    ElseIf IsConfiguredReportHiddenForCurrentRun( _
+        wb, configuredReportName, reportNumberReference) Then
+
+        ResolveAutomationSettingsRunStatus = U("5DE5,4F5C,8868,9690,85CF,FF1A,4E0D,6821,5BF9,002F,4E0D,751F,6210")
+    ElseIf displayReportNumber <> vbNullString Then
+        ResolveAutomationSettingsRunStatus = U("672A,627E,5230,62A5,544A,5DE5,4F5C,8868,FF1A,4E0D,6821,5BF9,002F,751F,6210")
+    Else
+        ResolveAutomationSettingsRunStatus = U("65E0,62A5,544A,7F16,53F7,FF1A,4E0D,5904,7406")
+    End If
+End Function
+
+Public Function ResolveAutomationSettingsReportNumberForTest( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As String
+
+    ResolveAutomationSettingsReportNumberForTest = _
+        ResolveAutomationSettingsReportNumber( _
+            wb, configuredReportName, reportNumberReference)
+End Function
+
+Public Function ResolveAutomationSettingsRunStatusForTest( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As String
+
+    ResolveAutomationSettingsRunStatusForTest = ResolveAutomationSettingsRunStatus( _
+        wb, configuredReportName, reportNumberReference)
+End Function
+
+' Status columns are informational snapshots. A hidden report may show its
+' report number here, but that value never reactivates it for proofreading or
+' output. Writing values instead of UDF formulas keeps this presentation layer
+' out of Excel's dependency graph and removes its circular-reference risk.
+Private Sub RefreshAutomationSettingsRunStatus(ByVal wb As Workbook)
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim reportNumberReference As String
+    If wb Is Nothing Then Exit Sub
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Sub
+
+    ' E7 may have shifted from the legacy V12 reference. Migrate before
+    ' resolving status so its hidden physical sheet is displayed correctly.
+    EnsureE7ReportConfiguration wb
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+    If lastRow < FIRST_CONFIG_ROW Then lastRow = FIRST_CONFIG_ROW - 1
+
+    settingsWs.Cells(11, "H").Value = U("5F53,524D,62A5,544A,7F16,53F7")
+    settingsWs.Cells(11, "I").Value = U("5F53,524D,5904,7406,72B6,6001")
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr( _
+            settingsWs.Cells(rowIndex, "A").Value2))
+        reportNumberReference = Trim$(CStr( _
+            settingsWs.Cells(rowIndex, "D").Value2))
+
+        settingsWs.Cells(rowIndex, "H").Value2 = _
+            ResolveAutomationSettingsReportNumber( _
+                wb, configuredReportName, reportNumberReference)
+        settingsWs.Cells(rowIndex, "I").Value2 = _
+            ResolveAutomationSettingsRunStatus( _
+                wb, configuredReportName, reportNumberReference)
+    Next rowIndex
+
+    With settingsWs.Range("H11:I" & CStr(Application.Max(11, lastRow)))
+        .Borders.LineStyle = xlContinuous
+        .VerticalAlignment = xlCenter
+        .WrapText = True
+    End With
+    With settingsWs.Range("H11:I11")
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .Interior.Color = RGB(217, 225, 242)
+    End With
+    settingsWs.Columns("H").ColumnWidth = 22
+    settingsWs.Columns("I").ColumnWidth = 28
+End Sub
+
+Public Sub RefreshAutomationSettingsRunStatusForTest(ByVal wb As Workbook)
+    RefreshAutomationSettingsRunStatus wb
+End Sub
+
 Private Function IsExcludedProofreadingSheet( _
     ByVal sheetName As String) As Boolean
 
@@ -3186,20 +3482,13 @@ Private Sub ExportOneNumberedReportPdf( _
     Dim restoreFailureText As String
     On Error GoTo ExportError
 
-    If IsExcludedPdfSheet(reportSheetName) Then
-        Err.Raise vbObjectError + 1210, , _
-            U("8BE5,5DE5,4F5C,8868,4E0D,5141,8BB8,5BFC,51FA,4E3A,0050,0044,0046,FF1A") & _
-            reportSheetName
-    End If
-
-    Set reportWs = wb.Worksheets(reportSheetName)
-
-    If reportWs.Visible <> xlSheetVisible Then
+    If Not IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then
         Err.Raise vbObjectError + 1214, , _
             U("62A5,544A,5DE5,4F5C,8868,5904,4E8E,9690,85CF,72B6,6001,FF0C,672C,6B21,4E0D,751F,6210,0050,0044,0046,FF1A") & _
             reportSheetName
     End If
 
+    Set reportWs = wb.Worksheets(reportSheetName)
     activeSheetName = wb.ActiveSheet.Name
     oldReportVisibility = reportWs.Visible
 
@@ -3393,6 +3682,7 @@ Public Function TryGetConfiguredReportNameForWorksheet( _
     resolvedReportNumber = vbNullString
     If wb Is Nothing Then Exit Function
     If Trim$(reportSheetName) = vbNullString Then Exit Function
+    If Not IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then Exit Function
     If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
 
     Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
@@ -3401,6 +3691,10 @@ Public Function TryGetConfiguredReportNameForWorksheet( _
     For rowIndex = FIRST_CONFIG_ROW To lastRow
         candidateName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
         reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+
+        If Not IsConfigRowAvailableForFunctionalAreas(wb, rowIndex) Then _
+            GoTo NextConfiguredReportNameRow
+
         If candidateName <> vbNullString Then
             resolvedSheetName = ResolveConfiguredReportSheetName( _
                 wb, candidateName, reportNumberReference)
@@ -3416,6 +3710,7 @@ Public Function TryGetConfiguredReportNameForWorksheet( _
                 Exit Function
             End If
         End If
+NextConfiguredReportNameRow:
     Next rowIndex
 End Function
 
@@ -3435,8 +3730,18 @@ Private Function ResolveConfiguredReportSheetName( _
     If normalizedName = vbNullString Then Exit Function
 
     If WorksheetExists(wb, normalizedName) Then
-        ResolveConfiguredReportSheetName = normalizedName
-        Exit Function
+        If IsPhysicalReportWorksheetCandidate(normalizedName) Then
+            ResolveConfiguredReportSheetName = normalizedName
+            Exit Function
+        End If
+    End If
+
+    ' See the display resolver above. Processing paths accept only visible
+    ' physical reports, so a hidden E7 stays outside the current run.
+    If IsE7ParameterProjectName(normalizedName) Then
+        ResolveConfiguredReportSheetName = _
+            FindUniqueAnnotatedE7ReportWorksheet(wb, False)
+        If ResolveConfiguredReportSheetName <> vbNullString Then Exit Function
     End If
 
     referenceReportNumber = GetReportNumberFromReference( _
@@ -3445,6 +3750,35 @@ Private Function ResolveConfiguredReportSheetName( _
 
     ResolveConfiguredReportSheetName = _
         FindUniqueReportWorksheetByNumber(wb, referenceReportNumber)
+End Function
+
+' Resolve the controlled physical E7 worksheet by name. Parameter sheets are
+' excluded by the physical-candidate gate and E7A/E7B do not satisfy the E7
+' annotation rule, so this cannot silently select a neighbouring project.
+Private Function FindUniqueAnnotatedE7ReportWorksheet( _
+    ByVal wb As Workbook, _
+    ByVal includeHidden As Boolean) As String
+
+    Dim ws As Worksheet
+    Dim matchedName As String
+    Dim matchCount As Long
+
+    If wb Is Nothing Then Exit Function
+
+    For Each ws In wb.Worksheets
+        If IsPhysicalReportWorksheetCandidate(ws.Name) And _
+           IsE7ParameterProjectName(ws.Name) Then
+
+            If includeHidden Or ws.Visible = xlSheetVisible Then
+                matchCount = matchCount + 1
+                matchedName = ws.Name
+                If matchCount > 1 Then Exit For
+            End If
+        End If
+    Next ws
+
+    If matchCount = 1 Then _
+        FindUniqueAnnotatedE7ReportWorksheet = matchedName
 End Function
 
 Private Function FindUniqueReportWorksheetByNumber( _
@@ -3459,7 +3793,7 @@ Private Function FindUniqueReportWorksheetByNumber( _
     If reportNumber = vbNullString Then Exit Function
 
     For Each ws In wb.Worksheets
-        If Not IsExcludedPdfSheet(ws.Name) Then
+        If IsReportWorksheetActiveForCurrentRun(wb, ws.Name) Then
             If WorksheetHeaderContainsReportNumber(ws, reportNumber) Then
                 matchCount = matchCount + 1
                 matchedName = ws.Name
@@ -3473,6 +3807,40 @@ Private Function FindUniqueReportWorksheetByNumber( _
     End If
 End Function
 
+' Normal resolution searches visible worksheets only. When a logical project
+' name can be matched only through a report-number reference, this companion
+' check distinguishes a hidden physical report from a missing configuration.
+Private Function IsConfiguredReportHiddenForCurrentRun( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As Boolean
+
+    Dim reportNumber As String
+    Dim ws As Worksheet
+
+    If wb Is Nothing Then Exit Function
+
+    If WorksheetExists(wb, configuredReportName) Then
+        IsConfiguredReportHiddenForCurrentRun = _
+            Not IsReportWorksheetActiveForCurrentRun(wb, configuredReportName)
+        Exit Function
+    End If
+
+    reportNumber = GetReportNumberFromReference(wb, reportNumberReference)
+    If reportNumber = vbNullString Then Exit Function
+
+    For Each ws In wb.Worksheets
+        If IsPhysicalReportWorksheetCandidate(ws.Name) Then
+            If ws.Visible <> xlSheetVisible Then
+                If WorksheetHeaderContainsReportNumber(ws, reportNumber) Then
+                    IsConfiguredReportHiddenForCurrentRun = True
+                    Exit Function
+                End If
+            End If
+        End If
+    Next ws
+End Function
+
 Private Function WorksheetHeaderContainsReportNumber( _
     ByVal ws As Worksheet, _
     ByVal reportNumber As String) As Boolean
@@ -3484,8 +3852,13 @@ Private Function WorksheetHeaderContainsReportNumber( _
     Dim lastSearchRow As Long
     Dim cellText As String
     Dim reportNumberLabel As String
+    Dim candidateCell As Range
+    Dim rightOffset As Long
 
-    Set outputRange = GetEffectiveReportOutputRange(ws)
+    ' A hidden report is deliberately excluded from output, but its own print
+    ' layout remains authoritative for matching the configured report number.
+    ' Do not use the visible-only output helper here.
+    Set outputRange = GetReportHeaderSearchRange(ws)
     If outputRange Is Nothing Then Exit Function
 
     firstOutputRow = outputRange.Row
@@ -3504,11 +3877,34 @@ Private Function WorksheetHeaderContainsReportNumber( _
         If Not AreaHasHiddenRowsOrColumns(currentCell) Then
             If Not IsError(currentCell.Value2) Then
                 cellText = Trim$(CStr(currentCell.Value2))
-                If InStr(1, cellText, reportNumberLabel, vbTextCompare) > 0 And _
-                   InStr(1, cellText, reportNumber, vbTextCompare) > 0 Then
+                If InStr(1, cellText, reportNumberLabel, vbTextCompare) > 0 Then
+                    If InStr(1, cellText, reportNumber, vbTextCompare) > 0 Then
+                        WorksheetHeaderContainsReportNumber = True
+                        Exit Function
+                    End If
 
-                    WorksheetHeaderContainsReportNumber = True
-                    Exit Function
+                    ' Some templates put the label and its identifier in
+                    ' adjacent cells. Match the raw configured identifier so
+                    ' formal identifiers without hyphens are supported too.
+                    For rightOffset = 1 To 6
+                        Set candidateCell = Nothing
+                        On Error Resume Next
+                        Set candidateCell = currentCell.Offset(0, rightOffset)
+                        On Error GoTo 0
+
+                        If Not candidateCell Is Nothing Then
+                            If IsRangeEligibleForReportHeaderSearch(ws, candidateCell) Then
+                                If Not IsError(candidateCell.Value2) Then
+                                    If InStr(1, CStr(candidateCell.Value2), _
+                                        reportNumber, vbTextCompare) > 0 Then
+
+                                        WorksheetHeaderContainsReportNumber = True
+                                        Exit Function
+                                    End If
+                                End If
+                            End If
+                        End If
+                    Next rightOffset
                 End If
             End If
         End If
@@ -3547,23 +3943,49 @@ Private Function GetConfiguredPdfSheets(ByVal wb As Workbook) As Collection
     For rowIndex = FIRST_CONFIG_ROW To lastRow
         configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
         reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+
+        If Not IsConfigRowAvailableForFunctionalAreas(wb, rowIndex) Then _
+            GoTo NextConfiguredPdfSheetRow
+
         reportSheetName = ResolveConfiguredReportSheetName( _
             wb, configuredReportName, reportNumberReference)
 
-        If reportSheetName <> vbNullString Then
-            If Not IsExcludedPdfSheet(reportSheetName) Then
-                If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
-                    If ShouldExportConfigRow(wb, rowIndex) Then
-                        If Not seenSheets.Exists(reportSheetName) Then
-                            seenSheets.Add reportSheetName, True
-                            results.Add reportSheetName
-                        End If
-                    End If
+        If IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then
+            If ShouldExportConfigRow(wb, rowIndex) Then
+                If Not seenSheets.Exists(reportSheetName) Then
+                    seenSheets.Add reportSheetName, True
+                    results.Add reportSheetName
                 End If
             End If
         End If
+NextConfiguredPdfSheetRow:
     Next rowIndex
 End Function
+Private Function IsConfigRowVisibleForCurrentRun( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim configuredReportName As String
+    Dim reportSheetName As String
+    Dim reportNumberReference As String
+
+    If wb Is Nothing Then Exit Function
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+    If Not IsConfigRowAvailableForFunctionalAreas(wb, configRow) Then Exit Function
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+
+    configuredReportName = Trim$(CStr( _
+        settingsWs.Cells(configRow, "A").Value))
+    reportNumberReference = Trim$(CStr( _
+        settingsWs.Cells(configRow, "D").Value))
+    reportSheetName = ResolveConfiguredReportSheetName( _
+        wb, configuredReportName, reportNumberReference)
+
+    IsConfigRowVisibleForCurrentRun = _
+        IsReportWorksheetActiveForCurrentRun(wb, reportSheetName)
+End Function
+
 Private Function ShouldExportConfigRow( _
     ByVal wb As Workbook, _
     ByVal configRow As Long) As Boolean
@@ -3583,9 +4005,7 @@ Private Function ShouldExportConfigRow( _
     reportSheetName = ResolveConfiguredReportSheetName( _
         wb, configuredReportName, reportNumberReference)
 
-    If reportSheetName = vbNullString Then Exit Function
-    If Not WorksheetExists(wb, reportSheetName) Then Exit Function
-    If wb.Worksheets(reportSheetName).Visible <> xlSheetVisible Then Exit Function
+    If Not IsConfigRowVisibleForCurrentRun(wb, configRow) Then Exit Function
 
     ShouldExportConfigRow = _
         (ResolveReportNumber( _
@@ -3619,6 +4039,10 @@ Private Function IsConfiguredForPdf( _
     For rowIndex = FIRST_CONFIG_ROW To lastRow
         configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
         reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+
+        If Not IsConfigRowAvailableForFunctionalAreas(wb, rowIndex) Then _
+            GoTo NextPdfConfigLookupRow
+
         resolvedSheetName = ResolveConfiguredReportSheetName( _
             wb, configuredReportName, reportNumberReference)
 
@@ -3626,6 +4050,7 @@ Private Function IsConfiguredForPdf( _
             IsConfiguredForPdf = ShouldExportConfigRow(wb, rowIndex)
             Exit For
         End If
+NextPdfConfigLookupRow:
     Next rowIndex
 
     If Not mPdfConfigCache Is Nothing Then _
@@ -3639,6 +4064,7 @@ Private Function ReferenceHasReportNumber( _
     Dim sheetName As String
     Dim cellAddress As String
     Dim valueText As String
+    Dim ws As Worksheet
 
     separatorPos = InStrRev(referenceText, "!")
     If separatorPos = 0 Then Exit Function
@@ -3646,15 +4072,225 @@ Private Function ReferenceHasReportNumber( _
     sheetName = Replace(Left$(referenceText, separatorPos - 1), "'", "")
     cellAddress = Mid$(referenceText, separatorPos + 1)
 
-    If Not WorksheetExists(wb, sheetName) Then Exit Function
+    Set ws = FindWorksheetByNormalizedName(wb, sheetName)
+    If ws Is Nothing Then Exit Function
 
-    If IsError(wb.Worksheets(sheetName).Range(cellAddress).Value) Then Exit Function
+    If IsError(ws.Range(cellAddress).Value) Then Exit Function
 
-    valueText = Trim$(CStr(wb.Worksheets(sheetName).Range(cellAddress).Value2))
+    valueText = Trim$(CStr(ws.Range(cellAddress).Value2))
 
     If valueText = vbNullString Or valueText = U("2014,2014") Or valueText = "-" Then Exit Function
 
     ReferenceHasReportNumber = True
+End Function
+
+' A report project without a parameter-sheet project number is outside the
+' current workflow. Keep this separate from worksheet visibility: a numbered
+' hidden report still has a valid configuration, while an unnumbered report
+' such as Durability is redundant in every functional panel.
+Private Function IsConfigRowAvailableForFunctionalAreas( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim configuredReportName As String
+    Dim reportNumberReference As String
+
+    If wb Is Nothing Then Exit Function
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+    If configRow < FIRST_CONFIG_ROW Then Exit Function
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    configuredReportName = Trim$(CStr(settingsWs.Cells(configRow, "A").Value2))
+    reportNumberReference = Trim$(CStr(settingsWs.Cells(configRow, "D").Value2))
+
+    If configuredReportName = vbNullString Then Exit Function
+    If IsExcludedPdfSheet(configuredReportName) Then Exit Function
+    If reportNumberReference = vbNullString Then Exit Function
+
+    If Not ReferenceHasReportNumber(wb, reportNumberReference) Then Exit Function
+
+    IsConfigRowAvailableForFunctionalAreas = _
+        ReferenceMatchesConfiguredReportProject( _
+            wb, configuredReportName, reportNumberReference)
+End Function
+
+' Project panels show only reports that are both formally numbered and active
+' in this workbook. This deliberately strengthens the configuration-only gate:
+' a hidden physical sheet remains configured, but must not appear in photo or
+' print project panels.
+Private Function IsConfigRowVisibleNumberedReport( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    Dim settingsWs As Worksheet
+    Dim configuredReportName As String
+    Dim reportNumberReference As String
+    Dim reportSheetName As String
+    Dim reportNumber As String
+
+    If Not IsConfigRowAvailableForFunctionalAreas(wb, configRow) Then Exit Function
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    configuredReportName = Trim$(CStr(settingsWs.Cells(configRow, "A").Value2))
+    reportNumberReference = Trim$(CStr(settingsWs.Cells(configRow, "D").Value2))
+    reportSheetName = ResolveConfiguredReportSheetName( _
+        wb, configuredReportName, reportNumberReference)
+
+    If Not IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then Exit Function
+
+    reportNumber = ResolveReportNumber( _
+        wb, reportSheetName, reportNumberReference)
+    IsConfigRowVisibleNumberedReport = _
+        IsReportNumberEligibleForPdf(reportNumber)
+End Function
+
+' Parameter references are sometimes copied from a neighbouring project when
+' a report tab is redundant. A nonblank value is not enough: when the source
+' is the Parameters sheet, its row marker in column O must belong to the
+' configured report project. Empty legacy markers remain compatible.
+Private Function ReferenceMatchesConfiguredReportProject( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal referenceText As String) As Boolean
+
+    Dim separatorPos As Long
+    Dim sheetName As String
+    Dim cellAddress As String
+    Dim parameterWs As Worksheet
+    Dim referencedCell As Range
+    Dim parameterProjectName As String
+
+    ReferenceMatchesConfiguredReportProject = True
+    separatorPos = InStrRev(referenceText, "!")
+    If separatorPos = 0 Then Exit Function
+
+    sheetName = Replace(Left$(referenceText, separatorPos - 1), "'", vbNullString)
+    cellAddress = Mid$(referenceText, separatorPos + 1)
+
+    Set parameterWs = FindWorksheetByNormalizedName(wb, U("53C2,6570"))
+    If parameterWs Is Nothing Then Exit Function
+    If StrComp(NormalizePrintSheetName(sheetName), _
+               NormalizePrintSheetName(parameterWs.Name), vbTextCompare) <> 0 Then Exit Function
+
+    On Error GoTo KeepCompatible
+    Set referencedCell = parameterWs.Range(cellAddress)
+
+    ' Only the V-column report-number mapping has a paired project marker.
+    If referencedCell.Column <> 22 Then Exit Function
+    If IsError(parameterWs.Cells(referencedCell.Row, "O").Value2) Then Exit Function
+
+    parameterProjectName = Trim$(CStr( _
+        parameterWs.Cells(referencedCell.Row, "O").Value2))
+    If parameterProjectName = vbNullString Then Exit Function
+
+    ReferenceMatchesConfiguredReportProject = _
+        AreConfiguredReportProjectsEquivalent( _
+            configuredReportName, parameterProjectName)
+    Exit Function
+
+KeepCompatible:
+    ReferenceMatchesConfiguredReportProject = True
+End Function
+
+Private Function AreConfiguredReportProjectsEquivalent( _
+    ByVal configuredReportName As String, _
+    ByVal parameterProjectName As String) As Boolean
+
+    Dim configuredText As String
+    Dim parameterText As String
+    Dim isFuelConsumptionProject As Boolean
+
+    configuredText = LCase$(Trim$(configuredReportName))
+    parameterText = LCase$(Trim$(parameterProjectName))
+    configuredText = Replace(configuredText, " ", vbNullString)
+    parameterText = Replace(parameterText, " ", vbNullString)
+
+    If configuredText = parameterText Then
+        AreConfiguredReportProjectsEquivalent = True
+        Exit Function
+    End If
+
+    If InStr(1, configuredText, parameterText, vbTextCompare) > 0 Or _
+       InStr(1, parameterText, configuredText, vbTextCompare) > 0 Then
+
+        AreConfiguredReportProjectsEquivalent = True
+        Exit Function
+    End If
+
+    isFuelConsumptionProject = _
+        (InStr(1, configuredText, "wltc", vbTextCompare) > 0 Or _
+         InStr(1, configuredText, "nedc", vbTextCompare) > 0)
+
+    If isFuelConsumptionProject Then
+        AreConfiguredReportProjectsEquivalent = _
+            (InStr(1, parameterText, U("6CB9,8017"), vbTextCompare) > 0)
+    End If
+End Function
+
+' The Automation Settings sheet is a functional panel too. Keep non-report
+' rows (for example Cover) visible, but hide report rows that have no project
+' number. Do not delete the row so it can reappear automatically if the
+' parameter number is restored later.
+Private Sub SynchronizeUnnumberedReportConfigurationVisibility( _
+    ByVal wb As Workbook)
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim configuredReportName As String
+    Dim lastConfiguredCell As Range
+
+    If wb Is Nothing Then Exit Sub
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Sub
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    Set lastConfiguredCell = settingsWs.Columns("A").Find( _
+        What:="*", After:=settingsWs.Cells(1, "A"), LookIn:=xlFormulas, _
+        LookAt:=xlPart, SearchOrder:=xlByRows, SearchDirection:=xlPrevious, _
+        MatchCase:=False)
+    If lastConfiguredCell Is Nothing Then Exit Sub
+    lastRow = lastConfiguredCell.Row
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value2))
+        If configuredReportName <> vbNullString Then
+            If IsExcludedPdfSheet(configuredReportName) Then
+                settingsWs.Rows(rowIndex).Hidden = False
+            Else
+                settingsWs.Rows(rowIndex).Hidden = _
+                    Not IsConfigRowAvailableForFunctionalAreas(wb, rowIndex)
+            End If
+        End If
+    Next rowIndex
+End Sub
+
+Public Function IsConfigRowAvailableForFunctionalAreasForTest( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    IsConfigRowAvailableForFunctionalAreasForTest = _
+        IsConfigRowAvailableForFunctionalAreas(wb, configRow)
+End Function
+
+Public Function IsConfigRowVisibleNumberedReportForTest( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    IsConfigRowVisibleNumberedReportForTest = _
+        IsConfigRowVisibleNumberedReport(wb, configRow)
+End Function
+
+Public Function SynchronizeUnnumberedReportConfigurationVisibilityForTest( _
+    ByVal wb As Workbook, _
+    ByVal configRow As Long) As Boolean
+
+    SynchronizeUnnumberedReportConfigurationVisibility wb
+    If wb Is Nothing Then Exit Function
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Function
+
+    SynchronizeUnnumberedReportConfigurationVisibilityForTest = _
+        wb.Worksheets(SETTINGS_SHEET).Rows(configRow).Hidden
 End Function
 
 
@@ -4331,6 +4967,7 @@ Private Sub RunReportProofreading( _
         GoTo CleanExit
     End If
 
+    EnsureE7ReportConfiguration wb
     Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
     lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
 
@@ -4339,6 +4976,9 @@ Private Sub RunReportProofreading( _
         reportReference = Trim$(CStr(settingsWs.Cells(configRow, "D").Value))
 
         If configuredReportName <> vbNullString Then
+            If Not IsConfigRowAvailableForFunctionalAreas(wb, configRow) Then _
+                GoTo NextConfigRow
+
             reportSheetName = ResolveConfiguredReportSheetName( _
                 wb, configuredReportName, reportReference)
 
@@ -4351,14 +4991,19 @@ Private Sub RunReportProofreading( _
                 ' WLTC/NEDC are logical project rows in some compact templates.
                 ' When no uniquely matching physical report sheet exists, skip them
                 ' instead of indexing wb.Worksheets(logicalName) and raising error 9.
-                If Not IsOptionalLogicalEnergyReportName(configuredReportName) Then
+                If IsConfiguredReportHiddenForCurrentRun( _
+                    wb, configuredReportName, reportReference) Then
+
+                    excludedReportCount = excludedReportCount + 1
+
+                ElseIf Not IsOptionalLogicalEnergyReportName(configuredReportName) Then
                     AddProofResult wsResult, outputRow, configuredReportName, vbNullString, _
                         U("8BBE,7F6E,68C0,67E5"), configuredReportName, reportReference, 2, _
                         U("672A,627E,5230,5DF2,914D,7F6E,7684,62A5,544A,5DE5,4F5C,8868,3002"), issueLog, issueCount
                 End If
 
             ElseIf Not IsExcludedProofreadingSheet(reportSheetName) Then
-                If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
+                If IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then
                     If Not seenSheets.Exists(reportSheetName) Then
                         seenSheets.Add reportSheetName, True
 
@@ -4411,6 +5056,9 @@ Private Sub RunReportProofreading( _
                                 issueLog, issueCount
                         End If
                     End If
+                Else
+                    ' V105: hidden reports are intentional exclusions, not missing-report warnings.
+                    excludedReportCount = excludedReportCount + 1
                 End If
             End If
         End If
@@ -4429,7 +5077,7 @@ NextConfigRow:
     End If
 
     FormatProofreadingSheet wsResult, outputRow - 1, issueCount, activeReportCount
- 
+
 CleanExit:
     mWritingProofreadingResults = False
     Exit Sub
@@ -4440,6 +5088,381 @@ ProofreadingFailed:
     mWritingProofreadingResults = False
     Err.Raise failureNumber, "RunReportProofreading", failureDescription
 End Sub
+
+' The E7 item does not occupy a fixed row in every Parameters sheet. Resolve
+' its report-number cell from the project marker in column O, so a shifted
+' parameter layout cannot turn a hidden E7 report into a missing-report error.
+Private Function ResolveE7ReportNumberReference(ByVal wb As Workbook) As String
+
+    Dim parameterWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim projectName As String
+    Dim reportNumber As String
+
+    If wb Is Nothing Then Exit Function
+
+    ' Existing controlled workbooks sometimes preserve whitespace in the
+    ' Parameters-sheet tab name. Resolve that tab consistently with the
+    ' print/settings workflows instead of requiring one literal sheet name.
+    Set parameterWs = FindWorksheetByNormalizedName(wb, U("53C2,6570"))
+    If parameterWs Is Nothing Then Exit Function
+    lastRow = parameterWs.Cells(parameterWs.Rows.Count, "O").End(xlUp).Row
+
+    For rowIndex = 1 To lastRow
+        If Not IsError(parameterWs.Cells(rowIndex, "O").Value2) Then
+            projectName = Trim$(CStr(parameterWs.Cells(rowIndex, "O").Value2))
+            If IsE7ParameterProjectName(projectName) Then
+                If Not IsError(parameterWs.Cells(rowIndex, "V").Value2) Then
+                    reportNumber = Trim$(CStr(parameterWs.Cells(rowIndex, "V").Value2))
+                    If reportNumber <> vbNullString Then
+                        ResolveE7ReportNumberReference = parameterWs.Name & "!V" & CStr(rowIndex)
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+    Next rowIndex
+
+    ' Keep the established reference as a compatibility fallback for layouts
+    ' that predate the explicit E7 marker in column O.
+    ResolveE7ReportNumberReference = parameterWs.Name & "!V12"
+End Function
+
+' A physical E7 report may carry its applicable standard in the Parameters
+' project marker, for example E7(19753-2024). Treat only an exact E7 name or
+' an E7 name followed by an annotation delimiter as the E7 project; E7A and
+' other distinct projects must not inherit the E7 configuration.
+Private Function IsE7ParameterProjectName(ByVal projectName As String) As Boolean
+
+    Dim normalizedName As String
+    Dim suffixText As String
+    Dim firstSuffixCharacter As String
+
+    normalizedName = LCase$(Trim$(projectName))
+    If normalizedName = "e7" Then
+        IsE7ParameterProjectName = True
+        Exit Function
+    End If
+
+    If Left$(normalizedName, 2) <> "e7" Then Exit Function
+    suffixText = Trim$(Mid$(normalizedName, 3))
+    If suffixText = vbNullString Then
+        IsE7ParameterProjectName = True
+        Exit Function
+    End If
+
+    firstSuffixCharacter = Left$(suffixText, 1)
+    IsE7ParameterProjectName = _
+        (firstSuffixCharacter = "(" Or _
+         firstSuffixCharacter = ChrW$(&HFF08) Or _
+         firstSuffixCharacter = "-" Or _
+         firstSuffixCharacter = "_")
+End Function
+
+' Return the printable area used to identify a report header. Unlike normal
+' report-output helpers, this also works for hidden sheets so they can be
+' classified as intentional exclusions rather than missing configurations.
+Private Function GetReportHeaderSearchRange( _
+    ByVal ws As Worksheet) As Range
+
+    Dim printAreaText As String
+    Dim headerRange As Range
+
+    On Error GoTo InvalidHeaderRange
+
+    If ws Is Nothing Then Exit Function
+
+    printAreaText = Trim$(ws.PageSetup.PrintArea)
+    If printAreaText <> vbNullString Then
+        Set headerRange = ws.Range(printAreaText)
+    End If
+
+    If headerRange Is Nothing Then Set headerRange = ws.UsedRange
+    If headerRange Is Nothing Then Exit Function
+
+    Set GetReportHeaderSearchRange = headerRange
+    Exit Function
+
+InvalidHeaderRange:
+    Set GetReportHeaderSearchRange = Nothing
+End Function
+
+Private Function IsRangeEligibleForReportHeaderSearch( _
+    ByVal ws As Worksheet, _
+    ByVal targetRange As Range) As Boolean
+
+    Dim headerRange As Range
+    Dim checkArea As Range
+    Dim overlapRange As Range
+
+    On Error GoTo InvalidHeaderRange
+
+    If ws Is Nothing Then Exit Function
+    If targetRange Is Nothing Then Exit Function
+
+    Set checkArea = targetRange
+    If targetRange.MergeCells Then Set checkArea = targetRange.MergeArea
+
+    Set headerRange = GetReportHeaderSearchRange(ws)
+    If headerRange Is Nothing Then Exit Function
+
+    Set overlapRange = Intersect(checkArea, headerRange)
+    If overlapRange Is Nothing Then Exit Function
+    If overlapRange.Cells.Count <> checkArea.Cells.Count Then Exit Function
+    If AreaHasHiddenRowsOrColumns(checkArea) Then Exit Function
+
+    IsRangeEligibleForReportHeaderSearch = True
+    Exit Function
+
+InvalidHeaderRange:
+    IsRangeEligibleForReportHeaderSearch = False
+End Function
+
+Private Function IsLegacyE7ReportNumberReference( _
+    ByVal wb As Workbook, _
+    ByVal referenceText As String) As Boolean
+
+    Dim separatorPos As Long
+    Dim sheetName As String
+    Dim cellAddress As String
+    Dim parameterWs As Worksheet
+
+    referenceText = Trim$(referenceText)
+    If referenceText = vbNullString Then
+        IsLegacyE7ReportNumberReference = True
+        Exit Function
+    End If
+
+    ' Preserve the original fixed default even when the current controlled
+    ' Parameters tab has been normalized from a whitespace variant.
+    If StrComp(referenceText, U("53C2,6570,0021,0056,0031,0032"), vbTextCompare) = 0 Then
+        IsLegacyE7ReportNumberReference = True
+        Exit Function
+    End If
+
+    separatorPos = InStrRev(referenceText, "!")
+    If separatorPos = 0 Then Exit Function
+
+    sheetName = Replace(Left$(referenceText, separatorPos - 1), "'", vbNullString)
+    cellAddress = Replace(Mid$(referenceText, separatorPos + 1), "$", vbNullString)
+    If StrComp(cellAddress, "V12", vbTextCompare) <> 0 Then Exit Function
+
+    Set parameterWs = FindWorksheetByNormalizedName(wb, U("53C2,6570"))
+    If parameterWs Is Nothing Then Exit Function
+    IsLegacyE7ReportNumberReference = _
+        (StrComp(NormalizePrintSheetName(sheetName), _
+                 NormalizePrintSheetName(parameterWs.Name), vbTextCompare) = 0)
+End Function
+
+' Existing workbooks preserve their automation settings when the workflow opens.
+' Add or migrate the E7 row without rebuilding the settings sheet or replacing
+' an operator-maintained non-legacy mapping.
+Private Sub EnsureE7ReportConfiguration(ByVal wb As Workbook)
+
+    Dim settingsWs As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim targetRow As Long
+    Dim listSeparator As String
+    Dim reportNumberReference As String
+
+    If wb Is Nothing Then Exit Sub
+    If Not WorksheetExists(wb, SETTINGS_SHEET) Then Exit Sub
+
+    Set settingsWs = wb.Worksheets(SETTINGS_SHEET)
+    lastRow = settingsWs.Cells(settingsWs.Rows.Count, "A").End(xlUp).Row
+    If lastRow < FIRST_CONFIG_ROW Then lastRow = FIRST_CONFIG_ROW - 1
+    reportNumberReference = ResolveE7ReportNumberReference(wb)
+
+    For rowIndex = FIRST_CONFIG_ROW To lastRow
+        If StrComp(Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value2)), _
+                   "E7", vbTextCompare) = 0 Then
+            If reportNumberReference <> vbNullString And _
+               IsLegacyE7ReportNumberReference( _
+                wb, CStr(settingsWs.Cells(rowIndex, "D").Value2)) Then
+
+                settingsWs.Cells(rowIndex, "D").Value2 = reportNumberReference
+            End If
+            EnsureE7PhotoFieldsUseAutomaticDetection settingsWs, rowIndex
+            RefreshE7DetectedPhotoFields wb, settingsWs, rowIndex
+            SynchronizeUnnumberedReportConfigurationVisibility wb
+            Exit Sub
+        End If
+    Next rowIndex
+
+    If reportNumberReference = vbNullString Then Exit Sub
+
+    targetRow = lastRow + 1
+    settingsWs.Cells(targetRow, "A").Value2 = "E7"
+    settingsWs.Cells(targetRow, "B").Value2 = U("5426")
+    settingsWs.Cells(targetRow, "C").Value2 = U("5426")
+    settingsWs.Cells(targetRow, "D").Value2 = reportNumberReference
+    EnsureE7PhotoFieldsUseAutomaticDetection settingsWs, targetRow
+    RefreshE7DetectedPhotoFields wb, settingsWs, targetRow
+    settingsWs.Range("A" & CStr(targetRow) & ":G" & CStr(targetRow)).Borders.LineStyle = xlContinuous
+    settingsWs.Range("A" & CStr(targetRow) & ":G" & CStr(targetRow)).VerticalAlignment = xlCenter
+
+    listSeparator = Application.International(xlListSeparator)
+    With settingsWs.Range("B" & CStr(targetRow) & ":C" & CStr(targetRow)).Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, _
+             Operator:=xlBetween, Formula1:=U("662F") & listSeparator & _
+             U("5426") & listSeparator & U("81EA,52A8")
+    End With
+
+    SynchronizeUnnumberedReportConfigurationVisibility wb
+End Sub
+
+' E7 photo locations are defined by the detected photo-section title rather
+' than fixed cells. Preserve an operator-maintained location, but upgrade the
+' historical not-applicable placeholder to the explicit automatic mode.
+Private Sub EnsureE7PhotoFieldsUseAutomaticDetection( _
+    ByVal settingsWs As Worksheet, _
+    ByVal rowIndex As Long)
+
+    Dim automaticDetectionText As String
+    Dim notApplicableText As String
+    Dim columnName As Variant
+    Dim currentValue As String
+
+    If settingsWs Is Nothing Then Exit Sub
+
+    automaticDetectionText = U("81EA,52A8,68C0,6D4B")
+    notApplicableText = U("4E0D,9002,7528")
+    For Each columnName In Array("E", "F", "G")
+        currentValue = Trim$(CStr( _
+            settingsWs.Cells(rowIndex, CStr(columnName)).Value2))
+        If currentValue = vbNullString Or _
+           StrComp(currentValue, notApplicableText, vbTextCompare) = 0 Then
+
+            settingsWs.Cells(rowIndex, CStr(columnName)).Value2 = _
+                automaticDetectionText
+        End If
+    Next columnName
+End Sub
+
+' Values generated from the detected title are stored as literal-text formulas.
+' They display the resolved address while retaining a reliable marker for the
+' next automatic refresh; ordinary typed values are treated as manual overrides.
+Private Function E7PhotoFieldsUseAutomaticDetection( _
+    ByVal settingsWs As Worksheet, _
+    ByVal rowIndex As Long) As Boolean
+
+    Dim automaticDetectionText As String
+
+    If settingsWs Is Nothing Then Exit Function
+
+    automaticDetectionText = U("81EA,52A8,68C0,6D4B")
+    If StrComp(Trim$(CStr(settingsWs.Cells(rowIndex, "E").Value2)), _
+               automaticDetectionText, vbTextCompare) = 0 And _
+       StrComp(Trim$(CStr(settingsWs.Cells(rowIndex, "F").Value2)), _
+               automaticDetectionText, vbTextCompare) = 0 And _
+       StrComp(Trim$(CStr(settingsWs.Cells(rowIndex, "G").Value2)), _
+               automaticDetectionText, vbTextCompare) = 0 Then
+
+        E7PhotoFieldsUseAutomaticDetection = True
+        Exit Function
+    End If
+
+    E7PhotoFieldsUseAutomaticDetection = _
+        settingsWs.Cells(rowIndex, "E").HasFormula And _
+        settingsWs.Cells(rowIndex, "F").HasFormula And _
+        settingsWs.Cells(rowIndex, "G").HasFormula
+End Function
+
+Private Sub RefreshE7DetectedPhotoFields( _
+    ByVal wb As Workbook, _
+    ByVal settingsWs As Worksheet, _
+    ByVal rowIndex As Long)
+
+    Dim targetReportName As String
+    Dim headerCell As String
+    Dim leftArea As String
+    Dim rightArea As String
+
+    If wb Is Nothing Or settingsWs Is Nothing Then Exit Sub
+    If Not E7PhotoFieldsUseAutomaticDetection(settingsWs, rowIndex) Then Exit Sub
+
+    If Not ResolvePhotoTargetConfiguration( _
+        wb, "E7", CStr(settingsWs.Cells(rowIndex, "F").Value2), _
+        CStr(settingsWs.Cells(rowIndex, "G").Value2), targetReportName, _
+        headerCell, leftArea, rightArea) Then Exit Sub
+
+    WriteDetectedPhotoField settingsWs.Cells(rowIndex, "E"), headerCell
+    WriteDetectedPhotoField settingsWs.Cells(rowIndex, "F"), leftArea
+    WriteDetectedPhotoField settingsWs.Cells(rowIndex, "G"), rightArea
+End Sub
+
+Private Sub WriteDetectedPhotoField( _
+    ByVal targetCell As Range, _
+    ByVal detectedValue As String)
+
+    Dim expectedFormula As String
+
+    If targetCell Is Nothing Then Exit Sub
+    If Trim$(detectedValue) = vbNullString Then Exit Sub
+
+    expectedFormula = "=""" & detectedValue & """"
+
+    ' Rewriting an identical literal formula marks the workbook dirty.  With
+    ' automatic calculation enabled, that also recalculates the volatile
+    ' automation-status formulas for every E7 field on every console startup.
+    ' Keep the marker formula, but leave an already-current field untouched.
+    If DetectedPhotoFieldFormulaIsCurrent(targetCell, expectedFormula) Then Exit Sub
+
+    targetCell.Formula = expectedFormula
+End Sub
+
+Private Function DetectedPhotoFieldFormulaIsCurrent( _
+    ByVal targetCell As Range, _
+    ByVal expectedFormula As String) As Boolean
+
+    If targetCell Is Nothing Then Exit Function
+
+    On Error GoTo SafeExit
+    If Not targetCell.HasFormula Then Exit Function
+
+    DetectedPhotoFieldFormulaIsCurrent = _
+        (StrComp(CStr(targetCell.Formula), expectedFormula, vbBinaryCompare) = 0)
+
+SafeExit:
+End Function
+
+Public Function IsDetectedPhotoFieldFormulaCurrentForTest( _
+    ByVal targetCell As Range, _
+    ByVal detectedValue As String) As Boolean
+
+    If Trim$(detectedValue) = vbNullString Then Exit Function
+
+    IsDetectedPhotoFieldFormulaCurrentForTest = _
+        DetectedPhotoFieldFormulaIsCurrent( _
+            targetCell, "=""" & detectedValue & """")
+End Function
+
+Public Function EnsureE7ReportConfigurationForTest( _
+    ByVal wb As Workbook) As Boolean
+
+    Dim configRow As Long
+
+    EnsureE7ReportConfiguration wb
+    configRow = FindAutomationConfigRow(wb, "E7")
+    If configRow = 0 Then Exit Function
+
+    EnsureE7ReportConfigurationForTest = _
+        IsConfigRowAvailableForFunctionalAreas(wb, configRow)
+End Function
+
+Public Function IsConfiguredReportHiddenForCurrentRunForTest( _
+    ByVal wb As Workbook, _
+    ByVal configuredReportName As String, _
+    ByVal reportNumberReference As String) As Boolean
+
+    IsConfiguredReportHiddenForCurrentRunForTest = _
+        IsConfiguredReportHiddenForCurrentRun( _
+            wb, configuredReportName, reportNumberReference)
+End Function
+
 Private Function CountProofreadingErrors(ByVal wb As Workbook) As Long
 
     Dim ws As Worksheet
@@ -5523,9 +6546,9 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
         formatText = LCase$(CStr(candidateCell.NumberFormat))
         CalibrationExpiryCellHasDateSemantic = _
             (InStr(1, formatText, "yy", vbTextCompare) > 0 Or _
-             InStr(1, formatText, "年", vbTextCompare) > 0) And _
+             InStr(1, formatText, U("5E74"), vbTextCompare) > 0) And _
             (InStr(1, formatText, "d", vbTextCompare) > 0 Or _
-             InStr(1, formatText, "日", vbTextCompare) > 0)
+             InStr(1, formatText, U("65E5"), vbTextCompare) > 0)
         Exit Function
     End If
 
@@ -7963,6 +8986,7 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
     Dim panelWs As Worksheet
     Dim sourceWs As Worksheet
     Dim eligibleSheets As Collection
+    Dim pageCountsBySheet As Object
     Dim savedSettings As Object
     Dim savedItem As Variant
     Dim outputRow As Long
@@ -7987,6 +9011,9 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
     screenStateCaptured = True
 
     Set wb = ThisWorkbook
+    ' The print panel is a direct entry point. Keep its page index in sync
+    ' with E7 even when the initialization command has not been run.
+    EnsureE7ReportConfiguration wb
     PrepareRecordFormForOutput wb, recordFormPreparationLog
 
     If WorksheetExists(wb, MANUAL_PRINT_SHEET) Then
@@ -7998,6 +9025,8 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
 
     Set savedSettings = GetSavedManualPrintSettings(wb)
     recordPageLimit = GetSavedRecordFormPageLimit(wb)
+    Set pageCountsBySheet = CreateObject("Scripting.Dictionary")
+    pageCountsBySheet.CompareMode = vbTextCompare
 
     Application.ScreenUpdating = False
 
@@ -8066,6 +9095,7 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
         End If
 
         pageCount = GetManualPrintPageCount(sourceWs)
+        pageCountsBySheet(sourceWs.Name) = pageCount
 
         panelWs.Cells(outputRow, "A").Value = eligibleCount
         panelWs.Cells(outputRow, "B").Value = ManualPrintDisplayName(sourceWs.Name)
@@ -8114,7 +9144,8 @@ Public Sub RefreshManualPrintSettings(Optional ByVal activatePanel As Boolean = 
 
     limitRow = outputRow + 1
     AppendRecordFormPageLimitSetting panelWs, limitRow, recordPageLimit
-    AppendManualPrintReportPageIndex panelWs, wb, limitRow + 2, recordPageLimit
+    AppendManualPrintReportPageIndex _
+        panelWs, wb, limitRow + 2, recordPageLimit, pageCountsBySheet
 
     panelWs.Columns("A").ColumnWidth = 7
     panelWs.Columns("B").ColumnWidth = 22
@@ -8194,7 +9225,7 @@ Private Sub AppendRecordFormPageLimitSetting( _
     panelWs.Range("G" & CStr(settingRow) & ":H" & CStr(settingRow)).Merge
 
     panelWs.Cells(settingRow, "A").Value = _
-        U("65B0,8BB0,5F55,5355,5355,4E2A,9879,76EE,6700,5927,9875,6570,FF08,5EFA,8BAE,4FDD,6301,0033,FF1B,53EF,6309,5B9E,9645,60C5,51B5,8C03,6574,FF09")
+        U("9875,7801,7D22,6309,5B9E,9645,6807,9898,8FB9,754C,751F,6210,FF08,9875,6570,4E0A,9650,4EC5,517C,5BB9,4FDD,7559,FF09")
     panelWs.Cells(settingRow, "G").Value2 = pageLimit
 
     With panelWs.Range("A" & CStr(settingRow) & ":H" & CStr(settingRow))
@@ -8448,26 +9479,25 @@ Private Function GetConfiguredReportSheets(ByVal wb As Workbook) As Collection
     For rowIndex = FIRST_CONFIG_ROW To lastRow
         configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
         reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+
+        If Not IsConfigRowAvailableForFunctionalAreas(wb, rowIndex) Then _
+            GoTo NextConfiguredReportSheetRow
+
         reportSheetName = ResolveConfiguredReportSheetName( _
             wb, configuredReportName, reportNumberReference)
 
-        If reportSheetName <> vbNullString Then
-            If WorksheetExists(wb, reportSheetName) Then
-                If Not IsExcludedPdfSheet(reportSheetName) Then
-                    If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
-                        reportNumber = ResolveReportNumber( _
-                            wb, reportSheetName, reportNumberReference)
+        If IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then
+            reportNumber = ResolveReportNumber( _
+                wb, reportSheetName, reportNumberReference)
 
-                        If reportNumber <> vbNullString Then
-                            If Not seenSheets.Exists(reportSheetName) Then
-                                seenSheets.Add reportSheetName, True
-                                results.Add Array(reportSheetName, reportNumber, reportNumberReference)
-                            End If
-                        End If
-                    End If
+            If reportNumber <> vbNullString Then
+                If Not seenSheets.Exists(reportSheetName) Then
+                    seenSheets.Add reportSheetName, True
+                    results.Add Array(reportSheetName, reportNumber, reportNumberReference)
                 End If
             End If
         End If
+NextConfiguredReportSheetRow:
     Next rowIndex
 End Function
 ' V45: page-index rows represent report projects/sheets. Different projects
@@ -8509,26 +9539,25 @@ Private Function GetConfiguredReportPageIndexItems(ByVal wb As Workbook) As Coll
     For rowIndex = FIRST_CONFIG_ROW To lastRow
         configuredReportName = Trim$(CStr(settingsWs.Cells(rowIndex, "A").Value))
         reportNumberReference = Trim$(CStr(settingsWs.Cells(rowIndex, "D").Value))
+
+        If Not IsConfigRowVisibleNumberedReport(wb, rowIndex) Then _
+            GoTo NextConfiguredReportPageIndexRow
+
         reportSheetName = ResolveConfiguredReportSheetName( _
             wb, configuredReportName, reportNumberReference)
 
-        If reportSheetName <> vbNullString Then
-            If WorksheetExists(wb, reportSheetName) Then
-                If Not IsExcludedPdfSheet(reportSheetName) Then
-                    If wb.Worksheets(reportSheetName).Visible = xlSheetVisible Then
-                        If Not seenSheets.Exists(reportSheetName) Then
-                            reportNumber = ResolveReportNumber( _
-                                wb, reportSheetName, reportNumberReference)
+        If IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then
+            If Not seenSheets.Exists(reportSheetName) Then
+                reportNumber = ResolveReportNumber( _
+                    wb, reportSheetName, reportNumberReference)
 
-                            If reportNumber <> vbNullString Then
-                                seenSheets.Add reportSheetName, True
-                                results.Add Array(reportSheetName, reportNumber)
-                            End If
-                        End If
-                    End If
+                If reportNumber <> vbNullString Then
+                    seenSheets.Add reportSheetName, True
+                    results.Add Array(reportSheetName, reportNumber)
                 End If
             End If
         End If
+NextConfiguredReportPageIndexRow:
     Next rowIndex
 End Function
 Private Function ResolveReportNumber( _
@@ -8539,6 +9568,9 @@ Private Function ResolveReportNumber( _
 
     Dim sheetReportNumber As String
     Dim referenceReportNumber As String
+
+    If wb Is Nothing Then Exit Function
+    If Not IsReportWorksheetActiveForCurrentRun(wb, reportSheetName) Then Exit Function
 
     If Trim$(reportSheetName) <> vbNullString Then
         If WorksheetExists(wb, reportSheetName) Then
@@ -8751,6 +9783,26 @@ RestoreVisibility:
     On Error GoTo 0
 End Function
 
+Private Function GetCachedManualPrintPageCount( _
+    ByVal ws As Worksheet, _
+    ByVal pageCountsBySheet As Object) As Long
+
+    If ws Is Nothing Then Exit Function
+
+    If Not pageCountsBySheet Is Nothing Then
+        If pageCountsBySheet.Exists(ws.Name) Then
+            GetCachedManualPrintPageCount = _
+                CLng(pageCountsBySheet(ws.Name))
+            Exit Function
+        End If
+    End If
+
+    GetCachedManualPrintPageCount = GetManualPrintPageCount(ws)
+    If Not pageCountsBySheet Is Nothing Then
+        pageCountsBySheet(ws.Name) = GetCachedManualPrintPageCount
+    End If
+End Function
+
 Private Function GetManualPrintSheets(ByVal wb As Workbook) As Collection
 
     Dim result As New Collection
@@ -8827,7 +9879,8 @@ Private Sub AppendManualPrintReportPageIndex( _
     ByVal panelWs As Worksheet, _
     ByVal wb As Workbook, _
     ByVal startRow As Long, _
-    ByVal maxPagesPerProject As Long)
+    ByVal maxPagesPerProject As Long, _
+    ByVal pageCountsBySheet As Object)
 
     Dim reportItems As Collection
     Dim reportItem As Variant
@@ -8837,6 +9890,13 @@ Private Sub AppendManualPrintReportPageIndex( _
     Dim reportNumbers() As String
     Dim coverStarts() As Long
     Dim recordStarts() As Long
+    Dim coverAddresses() As String
+    Dim coverCells As Collection
+    Dim coverCell As Range
+    Dim coverPageLookup As Object
+    Dim recordTitleCells As Collection
+    Dim recordPageLookup As Object
+    Dim recordTitleStarts As Collection
     Dim coverTotalPages As Long
     Dim recordTotalPages As Long
     Dim titleRow As Long
@@ -8864,7 +9924,7 @@ Private Sub AppendManualPrintReportPageIndex( _
     panelWs.Rows(titleRow).RowHeight = 26
 
     panelWs.Range("A" & CStr(noteRow) & ":H" & CStr(noteRow)).Merge
-    panelWs.Cells(noteRow, "A").Value = U("5C01,9762,6309,62A5,544A,7F16,53F7,5B9A,4F4D,FF1B,65B0,8BB0,5F55,5355,6309,8BB0,5F55,5355,6807,9898,5B9A,4F4D,3002,6BCF,4E2A,9879,76EE,7684,6700,5927,9875,6570,7531,4E0A,65B9,8BBE,7F6E,63A7,5236,3002,5206,9875,8C03,6574,540E,8BF7,70B9,51FB,201C,91CD,65B0,5217,8868,201D,66F4,65B0,3002")
+    panelWs.Cells(noteRow, "A").Value = U("5C01,9762,6309,62A5,544A,7F16,53F7,5B9A,4F4D,FF1B,65B0,8BB0,5F55,5355,6309,8BB0,5F55,5355,6807,9898,548C,5B9E,9645,5206,9875,5B9A,4F4D,3002,5206,9875,8C03,6574,540E,8BF7,70B9,51FB,201C,91CD,65B0,5217,8868,201D,66F4,65B0,3002")
     With panelWs.Range("A" & CStr(noteRow) & ":H" & CStr(noteRow))
         .WrapText = True
         .VerticalAlignment = xlCenter
@@ -8888,12 +9948,20 @@ Private Sub AppendManualPrintReportPageIndex( _
     ReDim reportNumbers(1 To itemCount)
     ReDim coverStarts(1 To itemCount)
     ReDim recordStarts(1 To itemCount)
+    ReDim coverAddresses(1 To itemCount)
+    Set coverCells = New Collection
 
     Set coverWs = FindWorksheetByNormalizedName(wb, U("5C01,9762"))
     Set recordWs = FindRecordFormWorksheet(wb)
 
-    If Not coverWs Is Nothing Then coverTotalPages = GetManualPrintPageCount(coverWs)
-    If Not recordWs Is Nothing Then recordTotalPages = GetManualPrintPageCount(recordWs)
+    If Not coverWs Is Nothing Then
+        coverTotalPages = GetCachedManualPrintPageCount( _
+            coverWs, pageCountsBySheet)
+    End If
+    If Not recordWs Is Nothing Then
+        recordTotalPages = GetCachedManualPrintPageCount( _
+            recordWs, pageCountsBySheet)
+    End If
 
     itemIndex = 0
     For Each reportItem In reportItems
@@ -8902,14 +9970,36 @@ Private Sub AppendManualPrintReportPageIndex( _
         reportNumbers(itemIndex) = CStr(reportItem(1))
 
         If Not coverWs Is Nothing Then
-            coverStarts(itemIndex) = FindReportFirstPrintedPage( _
+            Set coverCell = FindTextFirstPrintedCell( _
                 coverWs, reportNumbers(itemIndex))
+            If Not coverCell Is Nothing Then
+                coverAddresses(itemIndex) = coverCell.Address(False, False)
+                coverCells.Add coverCell
+            End If
         End If
     Next reportItem
 
+    If coverCells.Count > 0 Then
+        Set coverPageLookup = CollectPrintedPageNumbers(coverWs, coverCells)
+        For itemIndex = 1 To itemCount
+            If coverAddresses(itemIndex) <> vbNullString Then
+                If coverPageLookup.Exists(coverAddresses(itemIndex)) Then
+                    coverStarts(itemIndex) = _
+                        CLng(coverPageLookup(coverAddresses(itemIndex)))
+                End If
+            End If
+        Next itemIndex
+    End If
+
     If Not recordWs Is Nothing Then
+        Set recordTitleCells = CollectRecordFormTitleCells(recordWs)
+        Set recordPageLookup = CollectPrintedPageNumbers( _
+            recordWs, recordTitleCells)
         AssignRecordFormStartPages _
-            recordWs, reportNames, itemCount, recordStarts
+            reportNames, itemCount, recordStarts, _
+            recordTitleCells, recordPageLookup
+        Set recordTitleStarts = CollectRecordFormPrintedTitlePages( _
+            recordTitleCells, recordPageLookup)
     End If
 
     panelWs.Range("A" & CStr(headerRow) & ":B" & CStr(headerRow)).Merge
@@ -8946,7 +10036,8 @@ Private Sub AppendManualPrintReportPageIndex( _
         panelWs.Cells(dataRow, "F").Value2 = FormatSinglePrintedPage( _
             coverStarts(itemIndex))
         panelWs.Cells(dataRow, "G").Value2 = BuildPrintedPageRange( _
-            recordStarts, itemIndex, recordTotalPages, maxPagesPerProject)
+            recordStarts, itemIndex, recordTotalPages, maxPagesPerProject, _
+            recordTitleStarts)
 
         With panelWs.Range("A" & CStr(dataRow) & ":H" & CStr(dataRow))
             .VerticalAlignment = xlCenter
@@ -8971,13 +10062,6 @@ Private Function GetReportPageIndexDisplayName( _
     Else
         GetReportPageIndexDisplayName = reportName
     End If
-End Function
-
-Private Function FindReportFirstPrintedPage( _
-    ByVal ws As Worksheet, _
-    ByVal reportNumber As String) As Long
-
-    FindReportFirstPrintedPage = FindTextFirstPrintedPage(ws, reportNumber)
 End Function
 
 ' V38: the new-record-form sheet does not reliably contain the report number.
@@ -9164,6 +10248,9 @@ Private Function CollectRecordFormTitleCells( _
 
     Dim results As New Collection
     Dim searchRange As Range
+    Dim constantCells As Range
+    Dim formulaCells As Range
+    Dim populatedCells As Range
     Dim currentCell As Range
     Dim titleCell As Range
     Dim seenAddresses As Object
@@ -9174,10 +10261,27 @@ Private Function CollectRecordFormTitleCells( _
     Set searchRange = GetPrintableSearchRange(ws)
     If searchRange Is Nothing Then Exit Function
 
+    ' Only populated cells can contain a record-form title. SpecialCells keeps
+    ' constants and formula results while avoiding one COM read per blank cell
+    ' across the often very large record-form print area.
+    On Error Resume Next
+    Set constantCells = searchRange.SpecialCells(xlCellTypeConstants)
+    Set formulaCells = searchRange.SpecialCells(xlCellTypeFormulas)
+    On Error GoTo 0
+
+    If constantCells Is Nothing Then
+        Set populatedCells = formulaCells
+    ElseIf formulaCells Is Nothing Then
+        Set populatedCells = constantCells
+    Else
+        Set populatedCells = Union(constantCells, formulaCells)
+    End If
+    If populatedCells Is Nothing Then Exit Function
+
     Set seenAddresses = CreateObject("Scripting.Dictionary")
     seenAddresses.CompareMode = vbTextCompare
 
-    For Each currentCell In searchRange.Cells
+    For Each currentCell In populatedCells.Cells
         Set titleCell = currentCell
         If currentCell.MergeCells Then
             Set titleCell = currentCell.MergeArea.Cells(1, 1)
@@ -9273,34 +10377,42 @@ Private Function TakeNextRecordFormTitleCell( _
     Next titleCell
 End Function
 
-Private Function IsSharedExhaustRecordFormReport( _
+Private Function IsSharedNormalRecordFormReport( _
     ByVal reportName As String) As Boolean
 
     Dim normalizedName As String
 
     normalizedName = NormalizeRecordTitleText(reportName)
-    IsSharedExhaustRecordFormReport = _
+    IsSharedNormalRecordFormReport = _
         InStr(1, normalizedName, "wltc", vbTextCompare) > 0 Or _
-        InStr(1, normalizedName, "nedc", vbTextCompare) > 0
+        InStr(1, normalizedName, "nedc", vbTextCompare) > 0 Or _
+        IsE7ParameterProjectName(reportName)
+End Function
+
+Public Function IsSharedNormalRecordFormReportForTest( _
+    ByVal reportName As String) As Boolean
+
+    IsSharedNormalRecordFormReportForTest = _
+        IsSharedNormalRecordFormReport(reportName)
 End Function
 
 Private Sub AssignRecordFormStartPages( _
-    ByVal ws As Worksheet, _
     ByRef reportNames() As String, _
     ByVal itemCount As Long, _
-    ByRef pageStarts() As Long)
+    ByRef pageStarts() As Long, _
+    ByVal titleCells As Collection, _
+    ByVal pageLookup As Object)
 
-    Dim titleCells As Collection
     Dim usedCells As Object
     Dim matchedCell As Range
     Dim itemIndex As Long
     Dim sharedRecordItemIndex As Long
 
-    Set titleCells = CollectRecordFormTitleCells(ws)
     Set usedCells = CreateObject("Scripting.Dictionary")
     usedCells.CompareMode = vbTextCompare
 
-    ' Normal exhaust, WLTC and NEDC use one normal-temperature record form.
+    ' Normal exhaust, fuel-consumption projects and E7 use one
+    ' normal-temperature record form.
     ' Prefer the exhaust item as the shared anchor. If it is absent, use the
     ' first WLTC/NEDC item so the remaining shared item still reuses its page.
     For itemIndex = 1 To itemCount
@@ -9312,7 +10424,7 @@ Private Sub AssignRecordFormStartPages( _
 
     If sharedRecordItemIndex = 0 Then
         For itemIndex = 1 To itemCount
-            If IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+            If IsSharedNormalRecordFormReport(reportNames(itemIndex)) Then
                 sharedRecordItemIndex = itemIndex
                 Exit For
             End If
@@ -9323,29 +10435,74 @@ Private Sub AssignRecordFormStartPages( _
         Set matchedCell = Nothing
 
         If itemIndex = sharedRecordItemIndex Or _
-           Not IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+           Not IsSharedNormalRecordFormReport(reportNames(itemIndex)) Then
 
             Set matchedCell = TakeNextRecordFormTitleCell( _
                 titleCells, usedCells, reportNames(itemIndex))
 
             If Not matchedCell Is Nothing Then
-                pageStarts(itemIndex) = _
-                    GetPrintedPageNumberForCell(ws, matchedCell)
+                If pageLookup.Exists(matchedCell.Address(False, False)) Then
+                    pageStarts(itemIndex) = CLng( _
+                        pageLookup(matchedCell.Address(False, False)))
+                End If
             End If
         End If
     Next itemIndex
 
     If sharedRecordItemIndex > 0 Then
         For itemIndex = 1 To itemCount
-            If IsSharedExhaustRecordFormReport(reportNames(itemIndex)) Then
+            If IsSharedNormalRecordFormReport(reportNames(itemIndex)) Then
                 pageStarts(itemIndex) = pageStarts(sharedRecordItemIndex)
             End If
         Next itemIndex
     End If
 End Sub
+
+' Every record-form title is a physical section boundary, including reports
+' that are intentionally absent from the configured page-index list.
+Private Function CollectRecordFormPrintedTitlePages( _
+    ByVal titleCells As Collection, _
+    ByVal pageLookup As Object) As Collection
+
+    Dim results As New Collection
+    Dim titleCell As Range
+    Dim seenPages As Object
+    Dim printedPage As Long
+    Dim addressKey As String
+
+    Set CollectRecordFormPrintedTitlePages = results
+    Set seenPages = CreateObject("Scripting.Dictionary")
+
+    For Each titleCell In titleCells
+        addressKey = titleCell.Address(False, False)
+        printedPage = 0
+        If pageLookup.Exists(addressKey) Then _
+            printedPage = CLng(pageLookup(addressKey))
+        If printedPage > 0 Then
+            If Not seenPages.Exists(CStr(printedPage)) Then
+                seenPages.Add CStr(printedPage), True
+                results.Add printedPage
+            End If
+        End If
+    Next titleCell
+End Function
+
 Private Function FindTextFirstPrintedPage( _
     ByVal ws As Worksheet, _
     ByVal searchText As String) As Long
+
+    Dim foundCell As Range
+
+    Set foundCell = FindTextFirstPrintedCell(ws, searchText)
+    If Not foundCell Is Nothing Then
+        FindTextFirstPrintedPage = _
+            GetPrintedPageNumberForCell(ws, foundCell)
+    End If
+End Function
+
+Private Function FindTextFirstPrintedCell( _
+    ByVal ws As Worksheet, _
+    ByVal searchText As String) As Range
 
     Dim searchRange As Range
     Dim foundCell As Range
@@ -9383,9 +10540,7 @@ Private Function FindTextFirstPrintedPage( _
         On Error GoTo 0
     End If
 
-    If Not foundCell Is Nothing Then
-        FindTextFirstPrintedPage = GetPrintedPageNumberForCell(ws, foundCell)
-    End If
+    Set FindTextFirstPrintedCell = foundCell
 End Function
 
 Private Function FindRecordFormPageByKeywords( _
@@ -9609,6 +10764,166 @@ Private Function EscapeExcelFindText(ByVal valueText As String) As String
     EscapeExcelFindText = valueText
 End Function
 
+' Excel calculates automatic page breaks when a worksheet enters Page Break
+' Preview. Resolve every requested cell while that layout is loaded so one
+' panel refresh does not repeatedly activate the same large worksheet.
+Private Function CollectPrintedPageNumbers( _
+    ByVal ws As Worksheet, _
+    ByVal targetCells As Collection) As Object
+
+    Dim results As Object
+    Dim previousSheet As Object
+    Dim previousWindow As Window
+    Dim targetWindow As Window
+    Dim previousView As Long
+    Dim targetPreviousView As Long
+    Dim oldVisibility As XlSheetVisibility
+    Dim horizontalBreak As HPageBreak
+    Dim verticalBreak As VPageBreak
+    Dim targetCell As Range
+    Dim horizontalBreakRows() As Long
+    Dim verticalBreakColumns() As Long
+    Dim horizontalBreakCount As Long
+    Dim verticalBreakCount As Long
+    Dim breakIndex As Long
+    Dim pageOrder As XlOrder
+    Dim addressKey As String
+    Dim visibilityCaptured As Boolean
+    Dim previousViewCaptured As Boolean
+    Dim targetViewCaptured As Boolean
+
+    Set results = CreateObject("Scripting.Dictionary")
+    results.CompareMode = vbTextCompare
+    Set CollectPrintedPageNumbers = results
+
+    If ws Is Nothing Then Exit Function
+    If targetCells Is Nothing Then Exit Function
+    If targetCells.Count = 0 Then Exit Function
+
+    On Error GoTo SafeExit
+
+    oldVisibility = ws.Visible
+    visibilityCaptured = True
+    If oldVisibility <> xlSheetVisible Then ws.Visible = xlSheetVisible
+
+    Set previousSheet = ActiveSheet
+    Set previousWindow = Application.ActiveWindow
+    If previousWindow Is Nothing Then GoTo SafeExit
+    previousView = previousWindow.View
+    previousViewCaptured = True
+
+    ws.Activate
+    Set targetWindow = Application.ActiveWindow
+    If targetWindow Is Nothing Then GoTo SafeExit
+    targetPreviousView = targetWindow.View
+    targetViewCaptured = True
+    targetWindow.View = xlPageBreakPreview
+    DoEvents
+
+    horizontalBreakCount = ws.HPageBreaks.Count
+    verticalBreakCount = ws.VPageBreaks.Count
+    If horizontalBreakCount > 0 Then ReDim horizontalBreakRows(1 To horizontalBreakCount)
+    If verticalBreakCount > 0 Then ReDim verticalBreakColumns(1 To verticalBreakCount)
+
+    breakIndex = 0
+    For Each horizontalBreak In ws.HPageBreaks
+        breakIndex = breakIndex + 1
+        horizontalBreakRows(breakIndex) = horizontalBreak.Location.Row
+    Next horizontalBreak
+
+    breakIndex = 0
+    For Each verticalBreak In ws.VPageBreaks
+        breakIndex = breakIndex + 1
+        verticalBreakColumns(breakIndex) = verticalBreak.Location.Column
+    Next verticalBreak
+
+    pageOrder = ws.PageSetup.Order
+    For Each targetCell In targetCells
+        addressKey = targetCell.Address(False, False)
+        results(addressKey) = CalculatePrintedPageFromBreaks( _
+            targetCell, horizontalBreakRows, horizontalBreakCount, _
+            verticalBreakColumns, verticalBreakCount, pageOrder)
+    Next targetCell
+
+SafeExit:
+    On Error Resume Next
+    If targetViewCaptured Then targetWindow.View = targetPreviousView
+    If Not previousSheet Is Nothing Then previousSheet.Activate
+    If previousViewCaptured Then previousWindow.View = previousView
+    If visibilityCaptured Then ws.Visible = oldVisibility
+    On Error GoTo 0
+End Function
+
+Private Function CalculatePrintedPageFromBreaks( _
+    ByVal targetCell As Range, _
+    ByRef horizontalBreakRows() As Long, _
+    ByVal horizontalBreakCount As Long, _
+    ByRef verticalBreakColumns() As Long, _
+    ByVal verticalBreakCount As Long, _
+    ByVal pageOrder As XlOrder) As Long
+
+    Dim rowPageIndex As Long
+    Dim columnPageIndex As Long
+    Dim breakIndex As Long
+
+    rowPageIndex = 1
+    columnPageIndex = 1
+
+    For breakIndex = 1 To horizontalBreakCount
+        If horizontalBreakRows(breakIndex) <= targetCell.Row Then
+            rowPageIndex = rowPageIndex + 1
+        End If
+    Next breakIndex
+
+    For breakIndex = 1 To verticalBreakCount
+        If verticalBreakColumns(breakIndex) <= targetCell.Column Then
+            columnPageIndex = columnPageIndex + 1
+        End If
+    Next breakIndex
+
+    If pageOrder = xlOverThenDown Then
+        CalculatePrintedPageFromBreaks = _
+            (rowPageIndex - 1) * (verticalBreakCount + 1) + _
+            columnPageIndex
+    Else
+        CalculatePrintedPageFromBreaks = _
+            (columnPageIndex - 1) * (horizontalBreakCount + 1) + _
+            rowPageIndex
+    End If
+End Function
+
+Public Function BatchPrintedPageNumbersMatchScalarForTest( _
+    ByVal ws As Worksheet, _
+    ByVal targetAddresses As Variant) As Boolean
+
+    Dim targetCells As New Collection
+    Dim targetCell As Range
+    Dim addressValue As Variant
+    Dim pageLookup As Object
+    Dim addressKey As String
+
+    On Error GoTo TestFailed
+
+    For Each addressValue In targetAddresses
+        Set targetCell = ws.Range(CStr(addressValue))
+        targetCells.Add targetCell
+    Next addressValue
+
+    Set pageLookup = CollectPrintedPageNumbers(ws, targetCells)
+    For Each targetCell In targetCells
+        addressKey = targetCell.Address(False, False)
+        If Not pageLookup.Exists(addressKey) Then Exit Function
+        If CLng(pageLookup(addressKey)) <> _
+           GetPrintedPageNumberForCell(ws, targetCell) Then Exit Function
+    Next targetCell
+
+    BatchPrintedPageNumbersMatchScalarForTest = True
+    Exit Function
+
+TestFailed:
+    BatchPrintedPageNumbersMatchScalarForTest = False
+End Function
+
 Private Function GetPrintedPageNumberForCell( _
     ByVal ws As Worksheet, _
     ByVal targetCell As Range) As Long
@@ -9682,12 +10997,15 @@ Private Function BuildPrintedPageRange( _
     ByRef pageStarts() As Long, _
     ByVal itemIndex As Long, _
     ByVal totalPages As Long, _
-    ByVal maxPagesPerProject As Long) As String
+    ByVal maxPagesPerProject As Long, _
+    ByVal recordTitleStarts As Collection) As String
 
     Dim startPage As Long
     Dim nextStartPage As Long
+    Dim nextTitleStartPage As Long
     Dim endPage As Long
     Dim otherIndex As Long
+    Dim titlePageItem As Variant
 
     If maxPagesPerProject < MIN_RECORD_FORM_PAGES_PER_PROJECT Or _
        maxPagesPerProject > MAX_RECORD_FORM_PAGE_LIMIT Then
@@ -9708,6 +11026,23 @@ Private Function BuildPrintedPageRange( _
         End If
     Next otherIndex
 
+    ' Do not cross into an unconfigured record form. The next physical title
+    ' is authoritative even when that report has no row in the index panel.
+    If Not recordTitleStarts Is Nothing Then
+        For Each titlePageItem In recordTitleStarts
+            If CLng(titlePageItem) > startPage Then
+                If nextTitleStartPage = 0 Or _
+                   CLng(titlePageItem) < nextTitleStartPage Then
+                    nextTitleStartPage = CLng(titlePageItem)
+                End If
+            End If
+        Next titlePageItem
+    End If
+
+    If nextTitleStartPage > 0 Then
+        nextStartPage = nextTitleStartPage
+    End If
+
     If nextStartPage > 0 Then
         endPage = nextStartPage - 1
     ElseIf totalPages >= startPage Then
@@ -9718,12 +11053,9 @@ Private Function BuildPrintedPageRange( _
 
     If endPage < startPage Then endPage = startPage
 
-    ' V44: the per-project page cap is configurable on the print-settings
-    ' sheet. Keeping a cap prevents an undetected following title from
-    ' extending the displayed range across unrelated record forms.
-    If endPage > startPage + maxPagesPerProject - 1 Then
-        endPage = startPage + maxPagesPerProject - 1
-    End If
+    ' The legacy per-project cap is retained as a visible compatibility
+    ' setting, but it must not truncate a range whose physical title boundary
+    ' or actual final page is known.
 
     If endPage = startPage Then
         BuildPrintedPageRange = CStr(startPage)
@@ -10870,8 +12202,8 @@ Private Sub AddManualPrintRowButton( _
     buttonHeight = targetRange.Height
 
     Set buttonObject = ws.Buttons.Add(buttonLeft, buttonTop, buttonWidth, buttonHeight)
-    ' 在重命名前完成 Button 对象的基础设置；重命名后该对象引用在部分
-    ' Excel 版本中会失效，后续可见文字统一通过 Shape 写入。
+    ' Apply the basic Button settings before renaming; in some Excel versions
+    ' the Button reference becomes invalid after rename, so visible text is written through Shape.
     With buttonObject
         .Caption = captionText
         .OnAction = WorkbookMacroName(macroName)
@@ -10886,8 +12218,8 @@ Private Sub AddManualPrintRowButton( _
         On Error GoTo ErrorHandler
     End With
 
-    ' 某些 Excel 环境中，对新建表单按钮直接赋值 Button.Name
-    ' 会触发 1004。通过其底层 Shape 命名可同步更新 Button 视图。
+    ' In some Excel environments, assigning Button.Name directly on a new Forms button
+    ' raises error 1004. Rename the underlying Shape so the Button view stays synchronized.
     Set buttonShape = ws.Shapes(CStr(buttonObject.Name))
     buttonShape.Name = buttonName
 
@@ -10897,7 +12229,7 @@ Private Sub AddManualPrintRowButton( _
 
     Set buttonShape = ws.Shapes(buttonName)
     With buttonShape
-        ' Shape 是实际渲染对象；在重命名后直接写入，避免显示“按钮 N”。
+        ' Shape is the rendered object; write through it after rename to avoid default Button N text.
         .TextFrame.Characters.Text = captionText
         .OnAction = WorkbookMacroName(macroName)
         .Left = buttonLeft
@@ -10926,8 +12258,8 @@ ErrorHandler:
     failureNumber = Err.Number
     failureText = Err.Description
 
-    ' 创建链路任一步骤失败都删除刚创建的控件，不能遗留默认“按钮 N”。
-    ' 直接使用对象引用，避免名称冲突时误删其他 Shape 或遗漏新按钮。
+    ' If any creation step fails, delete the newly created control; do not leave a default Button N.
+    ' Use the object reference directly to avoid deleting another Shape on a name collision.
     On Error Resume Next
     If Not buttonObject Is Nothing Then buttonObject.Delete
     If Not buttonShape Is Nothing Then buttonShape.Delete
@@ -10963,8 +12295,8 @@ Private Sub AlignManualPrintResetButtons(ByVal ws As Worksheet)
                 rowIndex = CLng(Mid$(buttonName, Len(MANUAL_PRINT_ROW_CLEAR_PREFIX) + 1))
             End If
         Else
-            ' 修复历史版本遗留的默认“按钮 N”：按其所在 H 列数据行识别，
-            ' 而不是依赖已经失败的内部名称。
+            ' Repair legacy default Button N controls by identifying the data row in column H,
+            ' rather than relying on the internal name that previously failed.
             Set targetRange = oneButton.TopLeftCell
             If targetRange.Column = resetColumn And _
                targetRange.Row >= FIRST_MANUAL_PRINT_ROW Then
@@ -11004,8 +12336,8 @@ Private Sub DeleteManualPrintButtons(ByVal ws As Worksheet)
     Dim i As Long
     Dim allButtons As Object
 
-    ' “打印设置”页面会被完整重建；删除全部表单按钮，
-    ' 同时清理命名失败后留下的 Button N 孤儿控件。
+    ' The Print Settings sheet is fully rebuilt; delete all Forms buttons
+    ' including orphan Button N controls left by failed renaming.
     Set allButtons = ws.Buttons
     For i = allButtons.Count To 1 Step -1
         allButtons(i).Delete
@@ -11324,6 +12656,71 @@ Private Function NormalizeLinkText(ByVal sourceText As String) As String
     NormalizeLinkText = LCase$(sourceText)
 End Function
 
+Public Function BuildPrintedPageRangeForTest( _
+    ByVal startPage As Long, _
+    ByVal nextConfiguredPage As Long, _
+    ByVal totalPages As Long, _
+    ByVal maxPagesPerProject As Long, _
+    ByVal recordTitleStarts As Collection) As String
+
+    Dim pageStarts(1 To 2) As Long
+
+    pageStarts(1) = startPage
+    pageStarts(2) = nextConfiguredPage
+    BuildPrintedPageRangeForTest = BuildPrintedPageRange( _
+        pageStarts, 1, totalPages, maxPagesPerProject, recordTitleStarts)
+End Function
+
+' External links are identified by their complete normalized path. A file
+' name alone is not enough: identical names in different folders remain
+' distinct sources and must never be collapsed or replaced by this guard.
+Private Function ExternalLinkPathIsUnchanged( _
+    ByVal currentSource As String, _
+    ByVal candidateSource As String) As Boolean
+
+    currentSource = Trim$(currentSource)
+    candidateSource = Trim$(candidateSource)
+    If currentSource = vbNullString Or candidateSource = vbNullString Then Exit Function
+
+    ExternalLinkPathIsUnchanged = _
+        (StrComp(NormalizeLinkText(currentSource), _
+                 NormalizeLinkText(candidateSource), vbTextCompare) = 0)
+End Function
+
+Public Function ExternalLinkPathIsUnchangedForTest( _
+    ByVal currentSource As String, _
+    ByVal candidateSource As String) As Boolean
+
+    ExternalLinkPathIsUnchangedForTest = _
+        ExternalLinkPathIsUnchanged(currentSource, candidateSource)
+End Function
+
+Public Function CountNewExternalLinkPathsForTest( _
+    ByVal existingPaths As Variant, _
+    ByVal candidatePaths As Variant) As Long
+
+    Dim knownPaths As Object
+    Dim pathItem As Variant
+    Dim pathKey As String
+
+    Set knownPaths = CreateObject("Scripting.Dictionary")
+    knownPaths.CompareMode = vbTextCompare
+
+    For Each pathItem In existingPaths
+        pathKey = NormalizeLinkText(Trim$(CStr(pathItem)))
+        If pathKey <> vbNullString Then knownPaths(pathKey) = True
+    Next pathItem
+
+    For Each pathItem In candidatePaths
+        pathKey = NormalizeLinkText(Trim$(CStr(pathItem)))
+        If pathKey <> vbNullString And Not knownPaths.Exists(pathKey) Then
+            knownPaths(pathKey) = True
+            CountNewExternalLinkPathsForTest = _
+                CountNewExternalLinkPathsForTest + 1
+        End If
+    Next pathItem
+End Function
+
 Private Function CleanFileName(ByVal fileName As String) As String
 
     Dim illegalCharacters As Variant
@@ -11483,6 +12880,7 @@ Public Sub InitializeAndScanExternalLinks()
         BuildAutomationSettingsSheet
         mSuppressInitializationMessage = False
     Else
+        RefreshExistingAutomationSettings ThisWorkbook
         RemoveReportActionButtonsFromAutomationSheet ThisWorkbook.Worksheets(SETTINGS_SHEET)
         RemovePdfOutputFolderUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
         RefreshPhotoInsertionSettings
@@ -11687,13 +13085,13 @@ Public Sub RefreshAllExternalLinks()
             If savedMappings.Exists(mapKey) Then
                 savedItem = savedMappings(mapKey)
             Else
-                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString)
+                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString, vbNullString)
             End If
 
             WriteLinkMapRow ws, outputRow, outputRow - FirstLinkMapRow() + 1, _
                 U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), linkSource, CStr(savedItem(0)), _
                 CStr(savedItem(1)), referenceCount, referenceLocations, _
-                CStr(savedItem(2))
+                CStr(savedItem(2)), CStr(savedItem(3))
 
             outputRow = outputRow + 1
         Next i
@@ -11712,14 +13110,15 @@ Public Sub RefreshAllExternalLinks()
             If savedMappings.Exists(mapKey) Then
                 savedItem = savedMappings(mapKey)
             Else
-                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString)
+                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString, vbNullString)
             End If
 
             WriteLinkMapRow ws, outputRow, _
                 outputRow - FirstLinkMapRow() + 1, _
                 U("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F"), _
                 linkSource, CStr(savedItem(0)), CStr(savedItem(1)), _
-                referenceCount, referenceLocations, CStr(savedItem(2))
+                referenceCount, referenceLocations, CStr(savedItem(2)), _
+                CStr(savedItem(3))
             knownExcelSources(NormalizeLinkText(linkSource)) = linkSource
             outputRow = outputRow + 1
         End If
@@ -11740,13 +13139,13 @@ Public Sub RefreshAllExternalLinks()
             If savedMappings.Exists(mapKey) Then
                 savedItem = savedMappings(mapKey)
             Else
-                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString)
+                savedItem = Array(U("4FDD,7559"), vbNullString, vbNullString, vbNullString)
             End If
 
             WriteLinkMapRow ws, outputRow, outputRow - FirstLinkMapRow() + 1, _
                 U("004F,004C,0045,94FE,63A5"), linkSource, CStr(savedItem(0)), _
                 CStr(savedItem(1)), referenceCount, referenceLocations, _
-                CStr(savedItem(2))
+                CStr(savedItem(2)), CStr(savedItem(3))
 
             outputRow = outputRow + 1
         Next i
@@ -11828,7 +13227,9 @@ Private Sub SaveExistingLinkMappings( _
             End If
 
             mapKey = LinkMappingKey(linkType, oldSource)
-            savedMappings(mapKey) = Array(actionText, newSource, noteText)
+            savedMappings(mapKey) = Array( _
+                actionText, newSource, noteText, _
+                Trim$(CStr(ws.Cells(rowIndex, "D").Value2)))
         End If
     Next rowIndex
 End Sub
@@ -11843,13 +13244,16 @@ Private Sub WriteLinkMapRow( _
     ByVal newSource As String, _
     ByVal referenceCount As Long, _
     ByVal referenceLocations As String, _
-    ByVal noteText As String)
+    ByVal noteText As String, _
+    Optional ByVal currentSourceFileName As String = vbNullString)
 
     ' PERF: columns A to I are written in one assignment instead of nine.
     ' Column J is still derived from the value read back out of column E, so
     ' the stored validation text is identical to before.
     ws.Range(ws.Cells(rowIndex, "A"), ws.Cells(rowIndex, "I")).Value = _
-        Array(sequenceNumber, linkType, oldSource, LinkSourceFileName(oldSource), _
+        Array(sequenceNumber, linkType, oldSource, _
+              IIf(Trim$(currentSourceFileName) = vbNullString, _
+                  LinkSourceFileName(oldSource), currentSourceFileName), _
               IIf(actionText = vbNullString, U("66FF,6362"), actionText), _
               newSource, LinkSourceFileName(newSource), referenceCount, referenceLocations)
 
@@ -11954,9 +13358,10 @@ End Sub
 
 Private Sub CreateLinkPanelActionButtons(ByVal ws As Worksheet)
 
-    DeletePanelActionButtons ws
-
-    ' The normal workflow actions are shown in one compact panel row.
+    ' Keep existing generated buttons and repair them in place. Deleting and
+    ' recreating every Forms control is disproportionately slow in workbooks
+    ' that have many mapping rows, and is unnecessary when only the workbook
+    ' name in OnAction needs to be refreshed after Save As.
     AddPanelButton ws, "A3:D3", LINK_PANEL_BUTTON_PREFIX & "Scan", _
         U("521D,59CB,5316,5E76,626B,63CF"), "InitializeAndScanExternalLinks"
 
@@ -12002,22 +13407,10 @@ Private Sub AddPanelButton( _
     ByVal macroName As String)
 
     Dim targetRange As Range
-    Dim buttonObject As Object
 
     Set targetRange = ws.Range(targetAddress)
-    Set buttonObject = ws.Buttons.Add( _
-        targetRange.Left + 2, _
-        targetRange.Top + 2, _
-        targetRange.Width - 4, _
-        targetRange.Height - 4)
-
-    With buttonObject
-        .Name = buttonName
-        .Caption = buttonCaption
-        .OnAction = WorkbookMacroName(macroName)
-        .Placement = xlMoveAndSize
-        .Font.Size = 9
-    End With
+    EnsureWorkflowButton ws, targetRange, buttonName, buttonCaption, _
+        macroName, 2, 2
 End Sub
 
 Private Sub CreateLinkRowSelectionButtons( _
@@ -12026,48 +13419,26 @@ Private Sub CreateLinkRowSelectionButtons( _
 
     Dim rowIndex As Long
     Dim targetRange As Range
-    Dim buttonObject As Object
     Dim buttonName As String
 
-    DeleteRowSelectionButtons ws
-
     If lastRow < FirstLinkMapRow() Then Exit Sub
+
+    RemoveStaleGeneratedRowButtons ws, LINK_ROW_BUTTON_PREFIX, _
+        LINK_ROW_CLEAR_PREFIX, "C", FirstLinkMapRow(), lastRow
 
     For rowIndex = FirstLinkMapRow() To lastRow
         If Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
             Set targetRange = ws.Cells(rowIndex, "L")
             buttonName = LINK_ROW_BUTTON_PREFIX & CStr(rowIndex)
 
-            Set buttonObject = ws.Buttons.Add( _
-                targetRange.Left + 2, _
-                targetRange.Top + 1, _
-                targetRange.Width - 4, _
-                targetRange.Height - 2)
-
-            With buttonObject
-                .Name = buttonName
-                .Caption = U("9009,62E9")
-                .OnAction = WorkbookMacroName("SelectSourceForLinkRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, buttonName, _
+                U("9009,62E9"), "SelectSourceForLinkRow", 2, 1
 
             Set targetRange = ws.Cells(rowIndex, "M")
             buttonName = LINK_ROW_CLEAR_PREFIX & CStr(rowIndex)
 
-            Set buttonObject = ws.Buttons.Add( _
-                targetRange.Left + 2, _
-                targetRange.Top + 1, _
-                targetRange.Width - 4, _
-                targetRange.Height - 2)
-
-            With buttonObject
-                .Name = buttonName
-                .Caption = U("6E05,9664")
-                .OnAction = WorkbookMacroName("ClearSourceForLinkRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, buttonName, _
+                U("6E05,9664"), "ClearSourceForLinkRow", 2, 1
         End If
     Next rowIndex
 End Sub
@@ -12092,6 +13463,96 @@ Private Sub DeleteRowSelectionButtons(ByVal ws As Worksheet)
         End If
     Next i
     On Error GoTo 0
+End Sub
+
+Private Sub RemoveStaleGeneratedRowButtons( _
+    ByVal ws As Worksheet, _
+    ByVal primaryPrefix As String, _
+    ByVal secondaryPrefix As String, _
+    ByVal sourceColumn As String, _
+    ByVal firstRow As Long, _
+    ByVal lastRow As Long)
+
+    Dim i As Long
+    Dim objectName As String
+    Dim rowText As String
+    Dim rowIndex As Long
+    Dim prefixLength As Long
+    Dim allButtons As Object
+    Dim oneButton As Object
+
+    On Error Resume Next
+    Set allButtons = ws.Buttons
+    For i = allButtons.Count To 1 Step -1
+        Set oneButton = allButtons(i)
+        objectName = oneButton.Name
+        prefixLength = 0
+
+        If Left$(objectName, Len(primaryPrefix)) = primaryPrefix Then
+            prefixLength = Len(primaryPrefix)
+        ElseIf Left$(objectName, Len(secondaryPrefix)) = secondaryPrefix Then
+            prefixLength = Len(secondaryPrefix)
+        End If
+
+        If prefixLength > 0 Then
+            Err.Clear
+            rowIndex = CLng(Mid$(objectName, prefixLength + 1))
+            If Err.Number <> 0 Then
+                Err.Clear
+                oneButton.Delete
+            ElseIf rowIndex < firstRow Or rowIndex > lastRow Then
+                oneButton.Delete
+            Else
+                rowText = Trim$(CStr(ws.Cells(rowIndex, sourceColumn).Value))
+                If rowText = vbNullString Then oneButton.Delete
+            End If
+        End If
+    Next i
+    On Error GoTo 0
+End Sub
+
+Private Sub EnsureWorkflowButton( _
+    ByVal ws As Worksheet, _
+    ByVal targetRange As Range, _
+    ByVal buttonName As String, _
+    ByVal buttonCaption As String, _
+    ByVal macroName As String, _
+    ByVal horizontalInset As Double, _
+    ByVal verticalInset As Double)
+
+    Dim buttonObject As Object
+    Dim buttonCreated As Boolean
+
+    On Error Resume Next
+    Set buttonObject = ws.Buttons(buttonName)
+    On Error GoTo 0
+
+    If buttonObject Is Nothing Then
+        Set buttonObject = ws.Buttons.Add( _
+            targetRange.Left + horizontalInset, _
+            targetRange.Top + verticalInset, _
+            targetRange.Width - (horizontalInset * 2), _
+            targetRange.Height - (verticalInset * 2))
+        buttonCreated = True
+    End If
+
+    With buttonObject
+        .Name = buttonName
+        .Caption = buttonCaption
+        .OnAction = WorkbookMacroName(macroName)
+        .Placement = xlMoveAndSize
+        .Font.Size = 9
+
+        ' Existing controls move and resize with their target cells. Rewriting
+        ' geometry through COM for every row is therefore unnecessary on a
+        ' normal startup; only newly created controls need explicit bounds.
+        If buttonCreated Then
+            .Left = targetRange.Left + horizontalInset
+            .Top = targetRange.Top + verticalInset
+            .Width = targetRange.Width - (horizontalInset * 2)
+            .Height = targetRange.Height - (verticalInset * 2)
+        End If
+    End With
 End Sub
 
 Private Function WorkbookMacroName(ByVal macroName As String) As String
@@ -12132,7 +13593,11 @@ Public Sub SelectSourceForLinkRow()
 
     SetLinkMappingRowSource ws, rowIndex, newSource
     ws.Activate
-    ws.Cells(rowIndex, "F").Select
+    ' Column F stores the full path and is intentionally hidden. Keep the
+    ' user's focus on visible column G, which shows the selected file name.
+    ws.Cells(rowIndex, "G").Select
+    Application.StatusBar = U("5DF2,9009,62E9,65B0,6E90,6587,4EF6,540D,FF1A") & _
+        LinkSourceFileName(newSource)
     Exit Sub
 
 ErrorHandler:
@@ -12182,6 +13647,16 @@ Private Sub SetLinkMappingRowSource( _
     ByVal rowIndex As Long, _
     ByVal newSource As String)
 
+    If ExternalLinkPathIsUnchanged( _
+        CStr(ws.Cells(rowIndex, "C").Value2), newSource) Then
+
+        ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+        ws.Cells(rowIndex, "F").ClearContents
+        ClearLinkMapHyperlinkCell ws, rowIndex
+        ws.Cells(rowIndex, "J").Value = U("8DEF,5F84,672A,53D8,5316,FF0C,5DF2,8DF3,8FC7")
+        Exit Sub
+    End If
+
     ws.Cells(rowIndex, "E").Value = U("66FF,6362")
     ws.Cells(rowIndex, "F").Value = newSource
     SetLinkMapHyperlinkCell ws, rowIndex, newSource
@@ -12205,12 +13680,16 @@ Private Sub SetLinkMapHyperlinkCell( _
 
     If sourcePath = vbNullString Then
         targetCell.ClearContents
+        targetCell.Font.Bold = False
+        targetCell.Interior.Pattern = xlNone
         Exit Sub
     End If
 
     displayName = LinkSourceFileName(sourcePath)
     If displayName = vbNullString Then displayName = sourcePath
     targetCell.Value = displayName
+    targetCell.Font.Bold = True
+    targetCell.Interior.Color = RGB(226, 239, 218)
 
     ' A long or unusual path can exceed Excel's hyperlink limits. The full
     ' path remains safely stored in hidden column F even if hyperlink creation
@@ -12235,6 +13714,8 @@ Private Sub ClearLinkMapHyperlinkCell( _
     targetCell.Hyperlinks.Delete
     On Error GoTo 0
     targetCell.ClearContents
+    targetCell.Font.Bold = False
+    targetCell.Interior.Pattern = xlNone
 End Sub
 
 Private Function ExactCurrentLinkSource( _
@@ -12284,12 +13765,31 @@ Private Sub RebaseLinkMappingRowToCurrentSource( _
     currentSource = Trim$(currentSource)
     If currentSource = vbNullString Then Exit Sub
 
+    ' Column C tracks the actual source so subsequent link operations remain
+    ' correct. Column D is intentionally a stable prompt for the operator,
+    ' while columns F/G retain the selected replacement path and file name.
     ws.Cells(rowIndex, "C").Value = currentSource
-    ws.Cells(rowIndex, "D").Value = LinkSourceFileName(currentSource)
-    ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
-    ws.Cells(rowIndex, "F").ClearContents
-    ClearLinkMapHyperlinkCell ws, rowIndex
-    ws.Cells(rowIndex, "J").Value = U("5F53,524D,6E90,5DF2,540C,6B65,FF0C,53EF,7EE7,7EED,9009,62E9,65B0,6E90")
+    If Trim$(CStr(ws.Cells(rowIndex, "D").Value2)) = vbNullString Then _
+        ws.Cells(rowIndex, "D").Value = LinkSourceFileName(currentSource)
+
+    If Trim$(CStr(ws.Cells(rowIndex, "F").Value2)) <> vbNullString Then
+        ws.Cells(rowIndex, "E").Value = U("66FF,6362")
+        SetLinkMapHyperlinkCell ws, rowIndex, _
+            CStr(ws.Cells(rowIndex, "F").Value2)
+    Else
+        ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+    End If
+
+    ws.Cells(rowIndex, "J").Value = _
+        U("66FF,6362,5B8C,6210,FF1B,4FDD,7559,5F53,524D,6E90,6587,4EF6,540D,63D0,793A")
+End Sub
+
+Public Sub RebaseLinkMappingRowForTest( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal currentSource As String)
+
+    RebaseLinkMappingRowToCurrentSource ws, rowIndex, currentSource
 End Sub
 
 Private Function SynchronizeCompletedLinkMappingRow( _
@@ -12881,6 +14381,8 @@ Public Sub ChooseNewSourceForSelectedLinks()
     Dim newSource As String
     Dim rowIndex As Long
     Dim changedRows As Object
+    Dim replacementCount As Long
+    Dim skippedCount As Long
 
     If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
         MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
@@ -12913,6 +14415,12 @@ Public Sub ChooseNewSourceForSelectedLinks()
                Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
 
                 If Not changedRows.Exists(CStr(rowIndex)) Then
+                    If ExternalLinkPathIsUnchanged( _
+                        CStr(ws.Cells(rowIndex, "C").Value2), newSource) Then
+                        skippedCount = skippedCount + 1
+                    Else
+                        replacementCount = replacementCount + 1
+                    End If
                     SetLinkMappingRowSource ws, rowIndex, newSource
                     changedRows(CStr(rowIndex)) = True
                 End If
@@ -12920,7 +14428,11 @@ Public Sub ChooseNewSourceForSelectedLinks()
         Next rowRange
     Next area
 
-    MsgBox U("5DF2,4E3A,0020") & changedRows.Count & U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,3002"), vbInformation
+    MsgBox U("5DF2,4E3A,0020") & replacementCount & _
+           U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,FF0C,8DF3,8FC7,0020") & _
+           skippedCount & U("0020,6761,672A,53D8,5316,7684,94FE,63A5,3002") & vbCrLf & _
+           U("65B0,6E90,6587,4EF6,540D,FF1A") & LinkSourceFileName(newSource), _
+           vbInformation
 End Sub
 
 '--------------------------------------------------------------------
@@ -12971,8 +14483,13 @@ Public Sub ChooseSourcesForAllReplacementRows()
                     U("8BF7,9009,62E9,201C") & currentFile & U("201D,5BF9,5E94,7684,65B0,6E90,6587,4EF6"))
 
                 If newSource <> vbNullString Then
+                    If ExternalLinkPathIsUnchanged( _
+                        CStr(ws.Cells(rowIndex, "C").Value2), newSource) Then
+                        keptCount = keptCount + 1
+                    Else
+                        selectedCount = selectedCount + 1
+                    End If
                     SetLinkMappingRowSource ws, rowIndex, newSource
-                    selectedCount = selectedCount + 1
                 Else
                     ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
                     ws.Cells(rowIndex, "F").ClearContents
@@ -13001,6 +14518,7 @@ Public Sub MatchNewSourcesByFileNameFromFolder()
     Dim oldFileName As String
     Dim matchedPath As String
     Dim matchedCount As Long
+    Dim unchangedCount As Long
     Dim unmatchedCount As Long
     Dim conflictCount As Long
     Dim scanFailureCount As Long
@@ -13041,10 +14559,13 @@ Public Sub MatchNewSourcesByFileNameFromFolder()
                     folderPath, oldFileName, candidateCount, candidateList)
 
                 If candidateCount = 1 And matchedPath <> vbNullString Then
-                    ws.Cells(rowIndex, "F").Value = matchedPath
-                    SetLinkMapHyperlinkCell ws, rowIndex, matchedPath
-                    ws.Cells(rowIndex, "J").Value = U("6587,4EF6,5B58,5728")
-                    matchedCount = matchedCount + 1
+                    If ExternalLinkPathIsUnchanged( _
+                        CStr(ws.Cells(rowIndex, "C").Value2), matchedPath) Then
+                        unchangedCount = unchangedCount + 1
+                    Else
+                        matchedCount = matchedCount + 1
+                    End If
+                    SetLinkMappingRowSource ws, rowIndex, matchedPath
                 ElseIf candidateCount > 1 Then
                     ' A non-unique current search must never retain a stale source.
                     ws.Cells(rowIndex, "F").ClearContents
@@ -13075,6 +14596,7 @@ Public Sub MatchNewSourcesByFileNameFromFolder()
     If conflictCount > 0 Or scanFailureCount > 0 Then
         MsgBox U("6309,6587,4EF6,540D,5339,914D,5B8C,6210,3002") & vbCrLf & _
                U("6210,529F,5339,914D,FF1A") & CStr(matchedCount) & vbCrLf & _
+               U("8DEF,5F84,8DF3,8FC7,FF1A") & CStr(unchangedCount) & vbCrLf & _
                U("672A,627E,5230,FF1A") & CStr(unmatchedCount) & vbCrLf & _
                U("540C,540D,51B2,7A81,FF1A") & CStr(conflictCount) & vbCrLf & _
                U("626B,63CF,5931,8D25,FF1A") & CStr(scanFailureCount) & vbCrLf & vbCrLf & _
@@ -13084,6 +14606,7 @@ Public Sub MatchNewSourcesByFileNameFromFolder()
     Else
         MsgBox U("6309,6587,4EF6,540D,5339,914D,5B8C,6210,3002") & vbCrLf & _
                U("6210,529F,5339,914D,FF1A") & CStr(matchedCount) & vbCrLf & _
+               U("8DEF,5F84,8DF3,8FC7,FF1A") & CStr(unchangedCount) & vbCrLf & _
                U("672A,627E,5230,FF1A") & CStr(unmatchedCount), _
                vbInformation, U("94FE,63A5,6E90,5339,914D,7ED3,679C")
     End If
@@ -13757,6 +15280,11 @@ Private Sub RefreshPhotoInsertionSettings()
         Exit Sub
     End If
 
+    ' This panel can be opened directly from an existing workbook, bypassing
+    ' InitializeAndScanExternalLinks. Synchronize E7 before applying the
+    ' shared visible-numbered-report filter below.
+    EnsureE7ReportConfiguration wb
+
     Set savedMappings = CreateObject("Scripting.Dictionary")
 
     ' PERF: this rebuild used to run with screen updating and calculation
@@ -13807,8 +15335,7 @@ Private Sub RefreshPhotoInsertionSettings()
         reportName = Trim$(CStr(settingsWs.Cells(settingsRow, "A").Value))
 
         If reportName <> vbNullString And _
-           (Trim$(CStr(settingsWs.Cells(settingsRow, "F").Value)) <> vbNullString Or _
-            Trim$(CStr(settingsWs.Cells(settingsRow, "G").Value)) <> vbNullString) Then
+           IsConfigRowVisibleNumberedReport(wb, settingsRow) Then
 
             ws.Cells(outputRow, "A").Value = outputRow - FirstPhotoMapRow() + 1
             ws.Cells(outputRow, "B").Value = reportName
@@ -13925,31 +15452,21 @@ Private Sub CreatePhotoRowButtons(ByVal ws As Worksheet, ByVal lastRow As Long)
 
     Dim rowIndex As Long
     Dim targetRange As Range
-    Dim buttonObject As Object
 
-    DeletePhotoRowButtons ws
+    RemoveStaleGeneratedRowButtons ws, PHOTO_ROW_SELECT_PREFIX, _
+        PHOTO_ROW_CLEAR_PREFIX, "B", FirstPhotoMapRow(), lastRow
 
     For rowIndex = FirstPhotoMapRow() To lastRow
         If Trim$(CStr(ws.Cells(rowIndex, "B").Value)) <> vbNullString Then
             Set targetRange = ws.Cells(rowIndex, "I")
-            Set buttonObject = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 1, targetRange.Width - 4, targetRange.Height - 2)
-            With buttonObject
-                .Name = PHOTO_ROW_SELECT_PREFIX & CStr(rowIndex)
-                .Caption = U("9009,62E9,7167,7247")
-                .OnAction = WorkbookMacroName("SelectPhotosForReportRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, _
+                PHOTO_ROW_SELECT_PREFIX & CStr(rowIndex), _
+                U("9009,62E9,7167,7247"), "SelectPhotosForReportRow", 2, 1
 
             Set targetRange = ws.Cells(rowIndex, "J")
-            Set buttonObject = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 1, targetRange.Width - 4, targetRange.Height - 2)
-            With buttonObject
-                .Name = PHOTO_ROW_CLEAR_PREFIX & CStr(rowIndex)
-                .Caption = U("6E05,9664")
-                .OnAction = WorkbookMacroName("ClearPhotosForReportRow")
-                .Placement = xlMoveAndSize
-                .Font.Size = 9
-            End With
+            EnsureWorkflowButton ws, targetRange, _
+                PHOTO_ROW_CLEAR_PREFIX & CStr(rowIndex), _
+                U("6E05,9664"), "ClearPhotosForReportRow", 2, 1
         End If
     Next rowIndex
 End Sub
@@ -14002,9 +15519,9 @@ End Sub
 Private Sub CreatePhotoPanelActionButtons(ByVal ws As Worksheet)
 
     ' V89: each workflow sheet exposes only actions for its own stage.
-    ' Rebuild just the photo toolbar so existing mappings are preserved.
-    DeletePhotoPanelActionButtons ws
-
+    ' Refresh generated toolbar controls in place so a Save As operation gets
+    ' the new workbook-qualified OnAction without repeatedly recreating forms
+    ' controls during normal console startup.
     AddPhotoPanelButton ws, "A3:C3", PHOTO_PANEL_BUTTON_PREFIX & "REFRESH", _
         U("5237,65B0,7167,7247,5217,8868"), "RefreshPhotoSettings"
     AddPhotoPanelButton ws, "D3:E3", PHOTO_PANEL_BUTTON_PREFIX & "VALIDATE", _
@@ -14042,20 +15559,9 @@ Private Sub AddPhotoPanelButton( _
     ByVal macroName As String)
 
     Dim targetRange As Range
-    Dim buttonObject As Object
-
     Set targetRange = ws.Range(targetAddress)
-    Set buttonObject = ws.Buttons.Add( _
-        targetRange.Left + 2, targetRange.Top + 2, _
-        targetRange.Width - 4, targetRange.Height - 4)
-
-    With buttonObject
-        .Name = buttonName
-        .Caption = buttonCaption
-        .OnAction = WorkbookMacroName(macroName)
-        .Placement = xlMoveAndSize
-        .Font.Size = 9
-    End With
+    EnsureWorkflowButton ws, targetRange, buttonName, buttonCaption, _
+        macroName, 2, 2
 End Sub
 
 Private Function PickMultipleImageFiles(ByVal dialogTitle As String) As Collection
@@ -14782,6 +16288,7 @@ Private Function ResolvePhotoTargetConfiguration( _
     Dim targetConfigRow As Long
     Dim sharedReportName As String
     Dim normalizedName As String
+    Dim reportNumberReference As String
 
     targetReportName = Trim$(logicalReportName)
     headerCell = vbNullString
@@ -14794,6 +16301,16 @@ Private Function ResolvePhotoTargetConfiguration( _
 
         If logicalConfigRow > 0 Then
             headerCell = Trim$(CStr(settingsWs.Cells(logicalConfigRow, "E").Value))
+            reportNumberReference = Trim$(CStr( _
+                settingsWs.Cells(logicalConfigRow, "D").Value))
+
+            ' E7 and other logical project rows need not use their physical
+            ' worksheet name. Resolve the visible report before looking for
+            ' the detected photo-section title.
+            If Not WorksheetExists(wb, targetReportName) Then
+                targetReportName = ResolveConfiguredReportSheetName( _
+                    wb, targetReportName, reportNumberReference)
+            End If
         End If
     End If
 
@@ -14831,6 +16348,21 @@ Private Function ResolvePhotoTargetConfiguration( _
     ResolvePhotoTargetConfiguration = FindPhotoLayoutByTitle( _
         wb.Worksheets(targetReportName), headerCell, _
         effectiveLeftArea, effectiveRightArea)
+End Function
+
+Public Function ResolvePhotoTargetConfigurationForTest( _
+    ByVal wb As Workbook, _
+    ByVal logicalReportName As String, _
+    ByVal configuredLeftArea As String, _
+    ByVal configuredRightArea As String, _
+    ByRef targetReportName As String, _
+    ByRef headerCell As String, _
+    ByRef effectiveLeftArea As String, _
+    ByRef effectiveRightArea As String) As Boolean
+
+    ResolvePhotoTargetConfigurationForTest = ResolvePhotoTargetConfiguration( _
+        wb, logicalReportName, configuredLeftArea, configuredRightArea, _
+        targetReportName, headerCell, effectiveLeftArea, effectiveRightArea)
 End Function
 
 Private Function FindPhotoLayoutByTitle( _
@@ -15220,7 +16752,9 @@ Private Function ValidateAllPhotoMappings(ByVal wb As Workbook, ByRef details As
         configRow = FindAutomationConfigRow(wb, reportName)
 
         ' Validate only selected photos for reports that are configured for photo insertion.
-        If configRow > 0 And ShouldInsertSelectedPhoto(photoMode, leftPath, rightPath) Then
+        If configRow > 0 And _
+           IsConfigRowAvailableForFunctionalAreas(wb, configRow) And _
+           ShouldInsertSelectedPhoto(photoMode, leftPath, rightPath) Then
             If Not ResolvePhotoTargetConfiguration( _
                 wb, reportName, leftArea, rightArea, targetReportName, _
                 headerCell, effectiveLeftArea, effectiveRightArea) Then
@@ -15230,6 +16764,10 @@ Private Function ValidateAllPhotoMappings(ByVal wb As Workbook, ByRef details As
                 rowValid = False
             Else
                 Set reportWs = wb.Worksheets(targetReportName)
+
+                ' V105: a saved photo mapping never reactivates a hidden report.
+                If Not IsReportWorksheetActiveForCurrentRun( _
+                    wb, targetReportName) Then GoTo NextPhotoValidationRow
 
                 If Not PhotoTargetRangesAreValid( _
                     reportWs, effectiveLeftArea, effectiveRightArea, _
@@ -15313,12 +16851,18 @@ Private Sub InsertConfiguredVehiclePhotos(ByVal wb As Workbook, ByRef photoLog A
 
         configRow = FindAutomationConfigRow(wb, reportName)
 
-        If configRow > 0 And ShouldInsertSelectedPhoto(photoMode, leftPath, rightPath) Then
+        If configRow > 0 And _
+           IsConfigRowAvailableForFunctionalAreas(wb, configRow) And _
+           ShouldInsertSelectedPhoto(photoMode, leftPath, rightPath) Then
             If ResolvePhotoTargetConfiguration( _
                 wb, reportName, leftArea, rightArea, targetReportName, _
                 headerCell, effectiveLeftArea, effectiveRightArea) Then
 
                 Set ws = wb.Worksheets(targetReportName)
+
+                ' V105: hidden report targets are intentionally outside the run.
+                If Not IsReportWorksheetActiveForCurrentRun( _
+                    wb, targetReportName) Then GoTo NextConfiguredPhoto
 
                 ' V73: ranges were dynamically derived from the detected-photo title.
                 If Not PhotoTargetRangesAreValid( _
@@ -15639,6 +17183,20 @@ Public Sub ExecuteBatchReportPackageCore(ByVal packageResult As Object)
     RunFullRecalculation
     WaitForCalculationComplete
 
+    EnsureE7ReportConfiguration ThisWorkbook
+    If GetConfiguredReportSheets(ThisWorkbook).Count = 0 Then
+        modReportPackage.MarkReportPackageCompleted packageResult, _
+            "PDFCount=0; no visible configured report is active."
+        Application.StatusBar = False
+        Application.ScreenUpdating = oldScreenUpdating
+        Application.DisplayAlerts = oldDisplayAlerts
+        Application.Calculation = oldCalculation
+        modOfficeSafety.RestoreExcelState officeState
+        MsgBox U("5F53,524D,6CA1,6709,9700,8981,751F,6210,7684,53EF,89C1,62A5,544A,3002,9690,85CF,7684,62A5,544A,5DE5,4F5C,8868,53CA,5176,5728,53C2,6570,8868,4E2D,7684,62A5,544A,7F16,53F7,5DF2,81EA,52A8,5FFD,7565,3002"), _
+               vbInformation, U("62A5,544A,751F,6210")
+        Exit Sub
+    End If
+
     If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
         If Not ValidateNoResidualReplacedLinks( _
             ThisWorkbook, linkResidualLog) Then
@@ -15822,6 +17380,7 @@ Public Sub ExecuteSingleReportPackageCore(ByVal packageResult As Object)
     WaitForCalculationComplete
     Application.Calculation = oldCalculation
 
+    EnsureE7ReportConfiguration ThisWorkbook
     Set reportItems = GetConfiguredReportSheets(ThisWorkbook)
 
     If reportItems.Count = 0 Then
@@ -16469,6 +18028,11 @@ Private Sub ApplyConfiguredLinkMappings( _
             If currentSource = vbNullString Then
                 ws.Cells(rowIndex, "J").Value = U("672A,627E,5230,65E7,6E90")
                 AppendLog issueLog, U("672A,627E,5230,5F85,66FF,6362,7684,65E7,94FE,63A5,FF1A") & oldSource
+            ElseIf ExternalLinkPathIsUnchanged(currentSource, newSource) Then
+                RebaseLinkMappingRowToCurrentSource ws, rowIndex, currentSource
+                ws.Cells(rowIndex, "J").Value = U("8DEF,5F84,672A,53D8,5316,FF0C,5DF2,8DF3,8FC7")
+                AppendLog importLog, _
+                    U("8DEF,5F84,672A,53D8,5316,FF0C,5DF2,8DF3,8FC7,FF1A") & currentSource
             Else
                 On Error GoTo ReplaceError
                 changeDetail = vbNullString
@@ -16852,6 +18416,12 @@ Private Function TryChangeWorkbookLink( _
     Dim replacedCount As Long
 
     detailText = vbNullString
+
+    If ExternalLinkPathIsUnchanged(currentSource, newSource) Then
+        detailText = U("8DEF,5F84,672A,53D8,5316,FF0C,5DF2,8DF3,8FC7")
+        TryChangeWorkbookLink = True
+        Exit Function
+    End If
 
     On Error Resume Next
     Err.Clear

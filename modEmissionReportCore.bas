@@ -2377,7 +2377,16 @@ Private Sub ReplaceAutoPhotosSafely( _
     ByVal leftArea As String, _
     ByVal rightArea As String)
 
-    Const STAGING_PREFIX As String = "ER88_PHOTO_STAGE_"
+    Dim stagingPrefix As String
+    Dim singlePhotoMode As Boolean
+    Dim oldPhotos As New Collection
+    Dim oldNames As New Collection
+    Dim newPhotos As New Collection
+    Dim oneShape As Object
+    Dim photoIndex As Long
+    Dim committed As Boolean
+    Dim failureNumber As Long
+    Dim failureText As String
 
     If Trim$(leftPhoto) = vbNullString And Trim$(rightPhoto) = vbNullString Then Exit Sub
     If leftPhoto <> vbNullString And Not FilePathExists(leftPhoto) Then
@@ -2391,28 +2400,78 @@ Private Sub ReplaceAutoPhotosSafely( _
 
     On Error GoTo ReplaceFailed
 
-    If rightPhoto = vbNullString Or leftPhoto = vbNullString Then
+    stagingPrefix = UniquePhotoStagingPrefix(ws)
+    singlePhotoMode = (rightPhoto = vbNullString Or leftPhoto = vbNullString)
+    If singlePhotoMode Then
         If leftPhoto = vbNullString Then leftPhoto = rightPhoto
         InsertPictureIntoRange ws, leftPhoto, _
-            RangeUnionAddress(leftArea, rightArea), STAGING_PREFIX & "ONE"
+            RangeUnionAddress(leftArea, rightArea), stagingPrefix & "ONE"
+        newPhotos.Add ws.Shapes(stagingPrefix & "ONE")
     Else
-        InsertPictureIntoRange ws, leftPhoto, leftArea, STAGING_PREFIX & "LEFT"
-        InsertPictureIntoRange ws, rightPhoto, rightArea, STAGING_PREFIX & "RIGHT"
+        InsertPictureIntoRange ws, leftPhoto, leftArea, stagingPrefix & "LEFT"
+        newPhotos.Add ws.Shapes(stagingPrefix & "LEFT")
+        InsertPictureIntoRange ws, rightPhoto, rightArea, stagingPrefix & "RIGHT"
+        newPhotos.Add ws.Shapes(stagingPrefix & "RIGHT")
     End If
 
-    DeleteAutoPhotosExcept ws, STAGING_PREFIX
-    If rightPhoto = vbNullString Or leftPhoto = vbNullString Then
-        ws.Shapes(STAGING_PREFIX & "ONE").Name = PHOTO_PREFIX & "ONE"
+    ' Keep the original objects until every new picture has its final name.
+    For Each oneShape In ws.Shapes
+        If Left$(oneShape.Name, Len(PHOTO_PREFIX)) = PHOTO_PREFIX Then
+            oldPhotos.Add oneShape
+            oldNames.Add CStr(oneShape.Name)
+        End If
+    Next oneShape
+    For photoIndex = 1 To oldPhotos.Count
+        oldPhotos(photoIndex).Name = stagingPrefix & "OLD_" & CStr(photoIndex)
+    Next photoIndex
+
+    If singlePhotoMode Then
+        newPhotos(1).Name = PHOTO_PREFIX & "ONE"
     Else
-        ws.Shapes(STAGING_PREFIX & "LEFT").Name = PHOTO_PREFIX & "LEFT"
-        ws.Shapes(STAGING_PREFIX & "RIGHT").Name = PHOTO_PREFIX & "RIGHT"
+        newPhotos(1).Name = PHOTO_PREFIX & "LEFT"
+        newPhotos(2).Name = PHOTO_PREFIX & "RIGHT"
     End If
+    committed = True
+    For Each oneShape In oldPhotos
+        oneShape.Delete
+    Next oneShape
     Exit Sub
 
 ReplaceFailed:
-    DeletePhotosWithPrefix ws, STAGING_PREFIX
-    Err.Raise Err.Number, "ReplaceAutoPhotosSafely", Err.Description
+    failureNumber = Err.Number
+    failureText = Err.Description
+    If Not committed Then
+        On Error Resume Next
+        For Each oneShape In newPhotos
+            oneShape.Delete
+        Next oneShape
+        For photoIndex = 1 To oldPhotos.Count
+            oldPhotos(photoIndex).Name = CStr(oldNames(photoIndex))
+        Next photoIndex
+        On Error GoTo 0
+    End If
+    Err.Raise failureNumber, "ReplaceAutoPhotosSafely", failureText
 End Sub
+
+Private Function UniquePhotoStagingPrefix(ByVal ws As Worksheet) As String
+    Dim sequence As Long
+    Dim candidate As String
+    Dim collision As Boolean
+    Dim oneShape As Object
+
+    Do
+        sequence = sequence + 1
+        candidate = "ER88_PHOTO_STAGE_" & CStr(sequence) & "_"
+        collision = False
+        For Each oneShape In ws.Shapes
+            If Left$(oneShape.Name, Len(candidate)) = candidate Then
+                collision = True
+                Exit For
+            End If
+        Next oneShape
+    Loop While collision
+    UniquePhotoStagingPrefix = candidate
+End Function
 
 Private Sub DeletePhotosWithPrefix(ByVal ws As Worksheet, ByVal namePrefix As String)
 
@@ -3976,6 +4035,7 @@ Private Function BuildReportProofreadingFormulaSignature( _
 
     For Each ws In wb.Worksheets
         If ShouldTrackReportProofreadingSheet(ws) Then
+            HashProofreadingSheetLayout signatureValue, ws
             Set formulaCells = Nothing
             On Error Resume Next
             Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
@@ -3994,18 +4054,97 @@ Private Function BuildReportProofreadingFormulaSignature( _
                     signatureValue = HashReportProofreadingText( _
                         signatureValue, _
                         ReportProofreadingFormulaValueText(oneCell))
+                    HashProofreadingCellLayout signatureValue, oneCell, True
                 Next oneCell
             End If
         End If
     Next ws
 
-    BuildReportProofreadingFormulaSignature = CStr(cellCount) & ":" & _
+    BuildReportProofreadingFormulaSignature = "LAYOUT_V1:" & CStr(cellCount) & ":" & _
         Format$(signatureValue, "0")
     Exit Function
 
 SignatureUnavailable:
     BuildReportProofreadingFormulaSignature = vbNullString
 End Function
+
+Private Sub HashProofreadingSheetLayout(ByRef signature As Double, ByVal ws As Worksheet)
+    Dim used As Range, constants As Range, cell As Range
+    Dim shape As Object
+    Dim kind As Long
+
+    Set used = ws.UsedRange
+    signature = HashReportProofreadingText(signature, ws.CodeName & "|" & _
+        ws.Name & "|" & CStr(ws.Visible) & "|" & used.Address & "|" & ws.PageSetup.PrintArea)
+    HashProofreadingAxis signature, used.EntireRow, True
+    HashProofreadingAxis signature, used.EntireColumn, False
+
+    ' Formatting a numeric constant as a date changes calibration eligibility;
+    ' merging labels changes the location from which their value is read.
+    On Error Resume Next
+    Set constants = used.SpecialCells(xlCellTypeConstants)
+    On Error GoTo 0
+    If Not constants Is Nothing Then
+        For Each cell In constants.Cells
+            HashProofreadingCellLayout signature, cell, False
+        Next cell
+    End If
+    For Each shape In ws.Shapes
+        kind = GetBlockingShapeKind(shape)
+        If kind > 0 Then
+            signature = HashReportProofreadingText(signature, shape.Name & "|" & _
+                CStr(kind) & "|" & CStr(shape.Visible) & "|" & CStr(shape.Left) & "|" & _
+                CStr(shape.Top) & "|" & CStr(shape.Width) & "|" & CStr(shape.Height) & "|" & _
+                CStr(GetBlockingLinePadding(shape)))
+        End If
+    Next shape
+End Sub
+
+Private Sub HashProofreadingAxis( _
+    ByRef signature As Double, ByVal axis As Range, ByVal isRows As Boolean)
+
+    Dim size As Variant, hidden As Variant
+    Dim count As Long, half As Long
+    Dim first As Range, second As Range
+
+    hidden = axis.Hidden
+    If isRows Then
+        size = axis.RowHeight
+        count = axis.Rows.Count
+    Else
+        size = axis.ColumnWidth
+        count = axis.Columns.Count
+    End If
+    If count > 1 And (IsNull(size) Or IsNull(hidden)) Then
+        ' Split only mixed blocks: uniform ranges cost one read, not one per row.
+        half = count \ 2
+        If isRows Then
+            Set first = axis.Resize(half)
+            Set second = axis.Resize(count - half).Offset(half)
+        Else
+            Set first = axis.Resize(, half)
+            Set second = axis.Resize(, count - half).Offset(, half)
+        End If
+        HashProofreadingAxis signature, first, isRows
+        HashProofreadingAxis signature, second, isRows
+    Else
+        signature = HashReportProofreadingText(signature, axis.Address & "|" & CStr(size) & "|" & CStr(hidden))
+    End If
+End Sub
+
+Private Sub HashProofreadingCellLayout( _
+    ByRef signature As Double, ByVal cell As Range, ByVal includeVisual As Boolean)
+
+    signature = HashReportProofreadingText(signature, cell.Address & "|" & _
+        cell.MergeArea.Address & "|" & CStr(cell.NumberFormat))
+    If includeVisual Then
+        signature = HashReportProofreadingText(signature, CStr(cell.Text) & "|" & _
+            CStr(cell.Font.Size) & "|" & CStr(cell.Font.ColorIndex) & "|" & _
+            CStr(cell.Font.Color) & "|" & CStr(cell.Interior.Pattern) & "|" & _
+            CStr(cell.Interior.Color) & "|" & CStr(cell.WrapText) & "|" & _
+            CStr(cell.ShrinkToFit) & "|" & CStr(cell.HorizontalAlignment) & "|" & CStr(cell.Orientation))
+    End If
+End Sub
 
 Private Function ReportProofreadingFormulaValueText( _
     ByVal formulaCell As Range) As String
@@ -12626,7 +12765,7 @@ SaveFailed:
     Resume CleanExit
 End Function
 
-Private Sub SaveWorkbookOrRaise(ByVal wb As Workbook)
+Public Sub SaveWorkbookOrRaise(ByVal wb As Workbook)
 
     Dim failureText As String
 
@@ -16214,6 +16353,8 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
     Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
         tempWorkingPath, 0, False, True, False, False)
 
+    modReportPackage.AttachReportPackageWorkbook packageResult, wbReport
+
     Application.StatusBar = U("6B63,5728,6309,7528,6237,8BBE,7F6E,66FF,6362,5168,90E8,5916,90E8,94FE,63A5,2026,2026")
     ApplyConfiguredLinkMappings wbReport, importLog, issueLog
 
@@ -16342,31 +16483,44 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
     Exit Sub
 
 UserCancelled:
-    On Error Resume Next
+    modReportPackage.MarkReportPackageCancelled packageResult, _
+        "The user cancelled custom-link report package generation."
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
-    DeleteFileIfExists tempWorkingPath
 
     If appStateChanged Then
         RestoreApplicationState oldCalculation, oldScreenUpdating, _
             oldEnableEvents, oldDisplayAlerts
     End If
     If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
-    On Error GoTo 0
 
-    modReportPackage.MarkReportPackageCancelled packageResult, _
-        "The user cancelled custom-link report package generation."
-
-    MsgBox U("64CD,4F5C,5DF2,53D6,6D88,FF0C,539F,59CB,6A21,677F,672A,88AB,4FEE,6539,3002"), vbInformation
+    MsgBox U("64CD,4F5C,5DF2,53D6,6D88,3002,6267,884C,8BB0,5F55,5DF2,4FDD,7559,4E8E,FF1A") & _
+        vbCrLf & tempWorkingPath, vbInformation
     Exit Sub
 
 ErrorHandler:
     Dim errorText As String
+    Dim logFailureText As String
 
     errorText = U("62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & Err.Number & " - " & Err.Description
 
     On Error Resume Next
-    If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
-    DeleteFileIfExists tempWorkingPath
+    Err.Clear
+    modReportPackage.MarkReportPackageFailed packageResult, _
+        "CUSTOM_LINK_EXECUTION_FAILURE", errorText
+    If Err.Number <> 0 Then logFailureText = Err.Description
+    Err.Clear
+    If Not wbReport Is Nothing Then
+        errorText = errorText & vbCrLf & _
+            U("6062,590D,5DE5,4F5C,7C3F,FF1A") & wbReport.FullName
+        ' Never discard an unsaved failure log, even if saving itself failed.
+        If wbReport.Saved And logFailureText = vbNullString Then
+            wbReport.Close SaveChanges:=False
+        Else
+            wbReport.Activate
+            errorText = errorText & vbCrLf & _
+                U("6267,884C,8BB0,5F55,672A,80FD,4FDD,5B58,FF0C,5DE5,4F5C,7C3F,4FDD,6301,6253,5F00,4EE5,4FBF,6062,590D,3002") & logFailureText
+        End If
+    End If
 
     If appStateChanged Then
         RestoreApplicationState oldCalculation, oldScreenUpdating, _
@@ -16374,9 +16528,6 @@ ErrorHandler:
     End If
     If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
     On Error GoTo 0
-
-    modReportPackage.MarkReportPackageFailed packageResult, _
-        "CUSTOM_LINK_EXECUTION_FAILURE", errorText
 
     MsgBox errorText, vbCritical, U("81EA,5B9A,4E49,94FE,63A5,62A5,544A")
 End Sub
@@ -16789,31 +16940,14 @@ Private Function ResidualSourceMatches( _
     ByVal oldSource As String, _
     ByVal newSource As String) As Boolean
 
-    Dim candidateNormalized As String
-    Dim oldNormalized As String
-    Dim newNormalized As String
-    Dim oldFileName As String
-    Dim newFileName As String
-
-    candidateNormalized = NormalizeLinkText(Trim$(candidateSource))
-    oldNormalized = NormalizeLinkText(Trim$(oldSource))
-    newNormalized = NormalizeLinkText(Trim$(newSource))
-
-    If oldNormalized = vbNullString Then Exit Function
-    If StrComp(oldNormalized, newNormalized, vbTextCompare) = 0 Then Exit Function
-
-    If StrComp(candidateNormalized, oldNormalized, vbTextCompare) = 0 Then
+    If NormalizeLinkText(oldSource) = NormalizeLinkText(newSource) Then Exit Function
+    If NormalizeLinkText(candidateSource) = NormalizeLinkText(oldSource) Then
         ResidualSourceMatches = True
-        Exit Function
-    End If
-
-    oldFileName = LCase$(LinkSourceFileName(oldSource))
-    newFileName = LCase$(LinkSourceFileName(newSource))
-
-    If oldFileName <> vbNullString And oldFileName <> newFileName Then
-        ResidualSourceMatches = _
-            (StrComp(LCase$(LinkSourceFileName(candidateSource)), _
-                     oldFileName, vbTextCompare) = 0)
+    ElseIf GetLinkFolderPathSafe(candidateSource) = vbNullString Or _
+           GetLinkFolderPathSafe(oldSource) = vbNullString Then
+        ' An unresolved filename is ambiguous, so it cannot pass validation.
+        ResidualSourceMatches = (StrComp(LinkSourceFileName(candidateSource), _
+            LinkSourceFileName(oldSource), vbTextCompare) = 0)
     End If
 End Function
 
@@ -16822,66 +16956,13 @@ Private Function TextContainsResidualOldLink( _
     ByVal oldSource As String, _
     ByVal newSource As String) As Boolean
 
-    Dim normalizedText As String
-    Dim oldNormalized As String
-    Dim newNormalized As String
-    Dim oldFileName As String
-    Dim newFileName As String
-    Dim oldFolder As String
-    Dim newFolder As String
-    Dim oldBookToken As String
-    Dim newBookToken As String
-    Dim textWithoutNewSource As String
-
-    If sourceText = vbNullString Then Exit Function
-
-    normalizedText = NormalizeLinkText(Replace(sourceText, "'", vbNullString))
-    oldNormalized = NormalizeLinkText(Trim$(oldSource))
-    newNormalized = NormalizeLinkText(Trim$(newSource))
-
-    If oldNormalized = vbNullString Then Exit Function
-    If StrComp(oldNormalized, newNormalized, vbTextCompare) = 0 Then Exit Function
-
-    textWithoutNewSource = normalizedText
-    If newNormalized <> vbNullString Then
-        textWithoutNewSource = Replace( _
-            textWithoutNewSource, newNormalized, vbNullString, _
-            1, -1, vbTextCompare)
-    End If
-
-    If InStr(1, textWithoutNewSource, oldNormalized, vbTextCompare) > 0 Then
-        TextContainsResidualOldLink = True
-        Exit Function
-    End If
-
-    oldFileName = LinkSourceFileName(oldSource)
-    newFileName = LinkSourceFileName(newSource)
-    oldFolder = GetLinkFolderPathSafe(oldSource)
-    newFolder = GetLinkFolderPathSafe(newSource)
-
-    If oldFolder <> vbNullString And oldFileName <> vbNullString Then
-        oldBookToken = NormalizeLinkText( _
-            RemoveTrailingSlash(oldFolder) & "\[" & oldFileName & "]")
-        newBookToken = NormalizeLinkText( _
-            RemoveTrailingSlash(newFolder) & "\[" & newFileName & "]")
-
-        If StrComp(oldBookToken, newBookToken, vbTextCompare) <> 0 Then
-            If InStr(1, normalizedText, oldBookToken, vbTextCompare) > 0 Then
-                TextContainsResidualOldLink = True
-                Exit Function
-            End If
-        End If
-    End If
-
-    If oldFileName <> vbNullString And _
-       StrComp(oldFileName, newFileName, vbTextCompare) <> 0 Then
-
-        If InStr(1, normalizedText, _
-            LCase$("[" & oldFileName & "]"), vbTextCompare) > 0 Then
-
+    Dim token As Variant
+    For Each token In ExcelWorkbookReferenceTokens(sourceText)
+        If ResidualSourceMatches(CStr(token(2)), oldSource, newSource) Then
             TextContainsResidualOldLink = True
+            Exit Function
         End If
-    End If
+    Next token
 End Function
 
 Private Function GetLinkFolderPathSafe(ByVal fullPath As String) As String
@@ -17048,45 +17129,88 @@ Private Function ReplaceExcelLinkText( _
     ByVal oldSource As String, _
     ByVal newSource As String) As String
 
+    Dim tokens As Collection
+    Dim token As Variant
+    Dim index As Long
     Dim resultText As String
-    Dim oldFileName As String
-    Dim newFileName As String
-    Dim oldFolder As String
+    Dim replacement As String
     Dim newFolder As String
-    Dim oldBookToken As String
-    Dim newBookToken As String
-    Dim oldUriToken As String
-    Dim newUriToken As String
 
+    Set tokens = ExcelWorkbookReferenceTokens(sourceText)
     resultText = sourceText
-    oldFileName = LinkSourceFileName(oldSource)
-    newFileName = LinkSourceFileName(newSource)
-    oldFolder = GetFolderPath(oldSource)
-    newFolder = GetFolderPath(newSource)
+    newFolder = GetLinkFolderPathSafe(newSource)
+    For index = tokens.Count To 1 Step -1
+        token = tokens(index)
+        If StrComp(LinkSourceFileName(CStr(token(2))), _
+            LinkSourceFileName(oldSource), vbTextCompare) = 0 Then
 
-    If oldFolder <> vbNullString And oldFileName <> vbNullString Then
-        oldBookToken = RemoveTrailingSlash(oldFolder) & "\[" & oldFileName & "]"
-        newBookToken = RemoveTrailingSlash(newFolder) & "\[" & newFileName & "]"
-        resultText = Replace(resultText, oldBookToken, newBookToken, _
-            1, -1, vbTextCompare)
-
-        oldUriToken = Replace(oldBookToken, "\", "/")
-        newUriToken = Replace(newBookToken, "\", "/")
-        resultText = Replace(resultText, oldUriToken, newUriToken, _
-            1, -1, vbTextCompare)
-    End If
-
-    resultText = Replace(resultText, oldSource, newSource, _
-        1, -1, vbTextCompare)
-    resultText = Replace(resultText, Replace(oldSource, "\", "/"), _
-        Replace(newSource, "\", "/"), 1, -1, vbTextCompare)
-
-    If oldFileName <> vbNullString And newFileName <> vbNullString Then
-        resultText = Replace(resultText, "[" & oldFileName & "]", _
-            "[" & newFileName & "]", 1, -1, vbTextCompare)
-    End If
-
+            If GetLinkFolderPathSafe(CStr(token(2))) = vbNullString Or _
+               GetLinkFolderPathSafe(oldSource) = vbNullString Then
+                Err.Raise vbObjectError + 1740, "ReplaceExcelLinkText", _
+                    U("5916,94FE,6765,6E90,8DEF,5F84,4E0D,660E,786E,FF0C,8BF7,5173,95ED,6E90,5DE5,4F5C,7C3F,540E,91CD,8BD5,FF1A") & oldSource
+            End If
+            If NormalizeLinkText(CStr(token(2))) = NormalizeLinkText(oldSource) Then
+                If newFolder = vbNullString Then
+                    Err.Raise vbObjectError + 1741, "ReplaceExcelLinkText", _
+                        U("65B0,5916,94FE,9700,8981,5B8C,6574,8DEF,5F84,FF1A") & newSource
+                End If
+                If CBool(token(4)) Then
+                    replacement = newFolder & "\[" & LinkSourceFileName(newSource) & "]" & CStr(token(3))
+                Else
+                    replacement = newSource
+                End If
+                replacement = "'" & Replace(replacement, "'", "''") & "'!"
+                resultText = Left$(resultText, CLng(token(0))) & replacement & _
+                    Mid$(resultText, CLng(token(0)) + CLng(token(1)) + 1)
+            End If
+        End If
+    Next index
     ReplaceExcelLinkText = resultText
+End Function
+
+' Each item holds the zero-based span, exact source and worksheet suffix.
+' Quoted Excel identifiers escape apostrophes by doubling them; string literals
+' are not references and must never be rewritten or counted as dependencies.
+Private Function ExcelWorkbookReferenceTokens(ByVal formulaText As String) As Collection
+    Dim tokens As New Collection
+    Dim matcher As Object, matches As Object, match As Object
+    Dim identifier As String, source As String, suffix As String
+    Dim opening As Long, closing As Long, characterIndex As Long
+    Dim inString As Boolean, bracketed As Boolean
+
+    Set matcher = CreateObject("VBScript.RegExp")
+    matcher.Global = True
+    matcher.Pattern = "'(?:[^']|'')*'!|\[[^\[\]]+\][^'!\s+\-*/^&=(),;<>""\[\]]+!"
+    Set matches = matcher.Execute(formulaText)
+    For Each match In matches
+        inString = False
+        For characterIndex = 1 To CLng(match.FirstIndex)
+            If Mid$(formulaText, characterIndex, 1) = Chr$(34) Then inString = Not inString
+        Next characterIndex
+        If Not inString Then
+            identifier = Left$(CStr(match.Value), Len(CStr(match.Value)) - 1)
+            If Left$(identifier, 1) = "'" Then
+                identifier = Replace(Mid$(identifier, 2, Len(identifier) - 2), "''", "'")
+            End If
+            opening = InStrRev(identifier, "[")
+            closing = InStr(opening + 1, identifier, "]")
+            bracketed = (opening > 0 And closing > opening)
+            source = vbNullString
+            suffix = vbNullString
+            If bracketed Then
+                If IsExcelWorkbookFileName(Mid$(identifier, opening + 1, closing - opening - 1)) Then
+                    source = Left$(identifier, opening - 1) & Mid$(identifier, opening + 1, closing - opening - 1)
+                    suffix = Mid$(identifier, closing + 1)
+                End If
+            ElseIf IsExcelWorkbookFileName(identifier) Then
+                source = identifier
+            End If
+            If source <> vbNullString Then
+                tokens.Add Array(CLng(match.FirstIndex), CLng(match.Length), source, suffix, bracketed)
+            End If
+        End If
+    Next match
+    Set ExcelWorkbookReferenceTokens = tokens
 End Function
 
 Private Function ReplaceOleLinkSources( _
@@ -17448,50 +17572,15 @@ End Sub
 Private Function ExtractExternalWorkbookSources( _
     ByVal formulaText As String) As Collection
 
-    Dim sourceItems As Collection
-    Dim openBracket As Long
-    Dim closeBracket As Long
-    Dim searchPosition As Long
-    Dim workbookFileName As String
-    Dim sourceStart As Long
-    Dim sourceText As String
-    Dim sourceKey As String
-
-    Set sourceItems = New Collection
-    searchPosition = 1
-
-    Do
-        openBracket = InStr(searchPosition, formulaText, "[")
-        If openBracket = 0 Then Exit Do
-
-        closeBracket = InStr(openBracket + 1, formulaText, "]")
-        If closeBracket = 0 Then Exit Do
-
-        workbookFileName = Mid$( _
-            formulaText, openBracket + 1, closeBracket - openBracket - 1)
-        If IsExcelWorkbookFileName(workbookFileName) And _
-           InStr(closeBracket + 1, formulaText, "!") > 0 Then
-
-            sourceStart = InStrRev( _
-                Left$(formulaText, openBracket - 1), "'")
-            If sourceStart > 0 Then
-                sourceText = Mid$( _
-                    formulaText, sourceStart + 1, _
-                    openBracket - sourceStart - 1) & workbookFileName
-            Else
-                sourceText = workbookFileName
-            End If
-
-            sourceText = Replace(sourceText, "/", "\")
-            sourceKey = NormalizeLinkText(sourceText)
-            On Error Resume Next
-            sourceItems.Add sourceText, sourceKey
-            On Error GoTo 0
-        End If
-
-        searchPosition = closeBracket + 1
-    Loop
-
+    Dim sourceItems As New Collection
+    Dim token As Variant
+    Dim source As String
+    For Each token In ExcelWorkbookReferenceTokens(formulaText)
+        source = Replace(CStr(token(2)), "/", "\")
+        On Error Resume Next
+        sourceItems.Add source, NormalizeLinkText(source)
+        On Error GoTo 0
+    Next token
     Set ExtractExternalWorkbookSources = sourceItems
 End Function
 
@@ -17630,28 +17719,14 @@ Private Function FormulaReferencesLink( _
     ByVal linkSource As String, _
     ByVal linkIndex As Long) As Boolean
 
-    Dim sourceFileName As String
-    Dim normalizedFormula As String
-
-    If formulaText = vbNullString Then Exit Function
-
-    sourceFileName = LinkSourceFileName(linkSource)
-    normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
-
-    If sourceFileName <> vbNullString Then
-        If InStr(1, normalizedFormula, _
-            LCase$("[" & sourceFileName & "]"), vbTextCompare) > 0 Then
-
+    Dim token As Variant
+    If GetLinkFolderPathSafe(linkSource) = vbNullString Then Exit Function
+    For Each token In ExcelWorkbookReferenceTokens(formulaText)
+        If NormalizeLinkText(CStr(token(2))) = NormalizeLinkText(linkSource) Then
             FormulaReferencesLink = True
             Exit Function
         End If
-    End If
-
-    If InStr(1, normalizedFormula, _
-        "[" & CStr(linkIndex) & "]", vbTextCompare) > 0 Then
-
-        FormulaReferencesLink = True
-    End If
+    Next token
 End Function
 
 Private Function LinkMappingKey( _

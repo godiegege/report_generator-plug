@@ -88,6 +88,28 @@ Public Sub MarkReportPackageBlocked( _
         problemCode & ": " & detailText, vbNullString
 End Sub
 
+Public Sub AttachReportPackageWorkbook( _
+    ByVal packageResult As Object, ByVal workbook As Workbook)
+
+    If workbook Is Nothing Then Err.Raise vbObjectError + 3303, _
+        "AttachReportPackageWorkbook", modEmissionReportCore.DecodeUnicodeText( _
+            "62A5,544A,5305,5DE5,4F5C,7C3F,4E0D,53EF,7528,3002")
+    If IsReportPackageTerminal(packageResult) Then Exit Sub
+
+    Set packageResult("Workbook") = workbook
+    packageResult("PersistLog") = True
+    AppendReportPackageLog workbook, packageResult
+    PersistReportPackageLog packageResult
+End Sub
+
+Private Sub PersistReportPackageLog(ByVal packageResult As Object)
+    Dim workbook As Workbook
+    If Not packageResult.Exists("PersistLog") Then Exit Sub
+    If Not CBool(packageResult("PersistLog")) Then Exit Sub
+    Set workbook = packageResult("Workbook")
+    modEmissionReportCore.SaveWorkbookOrRaise workbook
+End Sub
+
 Public Sub MarkReportPackageCompleted( _
     ByVal packageResult As Object, _
     ByVal artifactSummary As String)
@@ -133,6 +155,7 @@ Public Sub RecordReportPackageArtifact( _
 
     Set workbook = packageResult("Workbook")
     AppendReportPackageLog workbook, packageResult
+    PersistReportPackageLog packageResult
 End Sub
 
 Public Sub SetReportPackageValidation( _
@@ -217,10 +240,14 @@ Private Sub SetReportPackageStatus( _
     ByVal artifactSummary As String)
 
     Dim workbook As Workbook
+    Dim logRow As Long
+    Dim failureNumber As Long
+    Dim failureText As String
 
     If packageResult Is Nothing Then Exit Sub
     If IsReportPackageTerminal(packageResult) Then Exit Sub
 
+    On Error GoTo LogFailed
     Set workbook = packageResult("Workbook")
     packageResult("Status") = statusText
     packageResult("FinishedAt") = Now
@@ -228,12 +255,31 @@ Private Sub SetReportPackageStatus( _
     If artifactSummary <> vbNullString Then _
         packageResult("ArtifactSummary") = artifactSummary
 
-    AppendReportPackageLog workbook, packageResult
+    logRow = AppendReportPackageLog(workbook, packageResult)
+    PersistReportPackageLog packageResult
+    Exit Sub
+
+LogFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    ' A completed result is not valid if its durable execution record failed.
+    ' Preserve the primary error for failed packages and append the save error.
+    packageResult("Status") = STATUS_FAILED_RECOVERABLE
+    packageResult("Detail") = detailText & "; LOG_PERSISTENCE_FAILURE: " & failureText
+    On Error Resume Next
+    If logRow > 0 Then
+        With GetReportPackageLogSheet(workbook, False)
+            .Cells(logRow, "D").Value = STATUS_FAILED_RECOVERABLE
+            .Cells(logRow, "G").Value = packageResult("Detail")
+        End With
+    End If
+    On Error GoTo 0
+    Err.Raise failureNumber, "SetReportPackageStatus", failureText
 End Sub
 
-Private Sub AppendReportPackageLog( _
+Private Function AppendReportPackageLog( _
     ByVal workbook As Workbook, _
-    ByVal packageResult As Object)
+    ByVal packageResult As Object) As Long
 
     Dim logSheet As Worksheet
     Dim outputRow As Long
@@ -249,7 +295,8 @@ Private Sub AppendReportPackageLog( _
     logSheet.Cells(outputRow, "F").Value = packageResult("ArtifactSummary")
     logSheet.Cells(outputRow, "G").Value = packageResult("Detail")
     logSheet.Columns("A:G").AutoFit
-End Sub
+    AppendReportPackageLog = outputRow
+End Function
 
 Private Function GetReportPackageLogSheet( _
     ByVal workbook As Workbook, _

@@ -386,6 +386,8 @@ Public Function RunReportPackageSeamSelfTests() As String
     calibrationExpiryWorkbook.Close SaveChanges:=False
     Set calibrationExpiryWorkbook = Nothing
 
+    RunDeviceCalibrationRefreshSelfTests
+
     fixtureWorkbook.Close SaveChanges:=False
     RunReportPackageSeamSelfTests = "PASS"
     Exit Function
@@ -546,6 +548,234 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
 
     Set CreateCalibrationExpiryFixture = workbook
 End Function
+
+' 03 号票据：单设备校对更新闭环。
+' 在隔离工作簿与受控计量响应下验证查询、回填、重判、更新记录与阻断保持。
+' 受控响应不等于真实计量验证。
+Private Sub RunDeviceCalibrationRefreshSelfTests()
+
+    Dim recordWorkbook As Workbook
+    Dim resultWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim queryStub As Object
+    Dim reportTestEnd As Date
+    Dim reparsedDate As Date
+    Dim outputRow As Long
+    Dim issueCount As Long
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo RefreshTestFailed
+
+    reportTestEnd = DateSerial(2026, 6, 1)
+    Set recordWorkbook = CreateDeviceCalibrationRefreshFixture
+    Set recordSheet = recordWorkbook.Worksheets(1)
+    Set resultWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set resultSheet = resultWorkbook.Worksheets(1)
+
+    ' 编号读取是本次新增能力：名称列之外还要能按编号定位。
+    AssertEqual "JL-001", modEmissionReportCore.GetCalibrationExpiryRowEquipmentNumber( _
+        recordSheet, recordSheet.Range("R1"), recordSheet.Range("R2")), _
+        "The equipment number column must be resolved for an expiry candidate row."
+    AssertEqual "JL-002", modEmissionReportCore.GetCalibrationExpiryRowEquipmentNumber( _
+        recordSheet, recordSheet.Range("R1"), recordSheet.Range("R3")), _
+        "Each candidate row must resolve its own equipment number."
+
+    ' 场景一：未注入查询组件时不发起查询，沿用原有过期阻断。
+    modDeviceCalibrationRefresh.ClearDeviceValidityQueryProvider
+    AssertTrue modDeviceCalibrationRefresh.QueryDeviceValidity("JL-001") Is Nothing, _
+        "Without a configured provider no device query may be issued."
+
+    ResetDeviceCalibrationRefreshFixture recordSheet
+    modDeviceCalibrationRefresh.BeginDeviceValidityRound
+    outputRow = 5
+    issueCount = modEmissionReportCore.RunRecordCalibrationValidityCheckForTest( _
+        recordSheet, 1, 10, "Report", "R-1", reportTestEnd, resultSheet, outputRow)
+    AssertEqual "4", CStr(issueCount), _
+        "Without a provider every expired calibration cell must stay blocking."
+    AssertEqual "2025-01-31", Format$(recordSheet.Range("R2").Value, "yyyy-mm-dd"), _
+        "Without a provider an expired calibration cell must keep its original date."
+    AssertTrue recordWorkbook.Saved, _
+        "A proofreading round without a provider must not modify the record workbook."
+
+    ' 场景二：唯一匹配且日期不同，覆盖后该项通过；同轮同编号只查询一次；
+    ' 公式单元格不被覆盖，其过期阻断保留。
+    Set queryStub = New clsDeviceValidityQueryStub
+    queryStub.SetResponse "JL-001", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2027, 6, 30)
+    queryStub.SetResponse "JL-005", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2027, 6, 30)
+    queryStub.SetResponse "JL-007", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2027, 6, 30)
+    modDeviceCalibrationRefresh.SetDeviceValidityQueryProvider queryStub
+
+    ResetDeviceCalibrationRefreshFixture recordSheet
+    modDeviceCalibrationRefresh.BeginDeviceValidityRound
+    queryStub.ResetCallCount
+    outputRow = 5
+    issueCount = modEmissionReportCore.RunRecordCalibrationValidityCheckForTest( _
+        recordSheet, 1, 10, "Report", "R-1", reportTestEnd, resultSheet, outputRow)
+
+    AssertEqual "2027-06-30", Format$(recordSheet.Range("R2").Value, "yyyy-mm-dd"), _
+        "A differing remote validity date must overwrite the expired cell."
+    AssertEqual "2027-06-30", Format$(recordSheet.Range("R4").Value, "yyyy-mm-dd"), _
+        "Every expired cell of the same device must use the same query result."
+    AssertEqual "yyyy/mm/dd", CStr(recordSheet.Range("R2").NumberFormat), _
+        "Writing back a calibration date must preserve the original cell format."
+    AssertEqual "3", CStr(queryStub.CallCount), _
+        "A device number must be queried once per round regardless of its cell count."
+    AssertTrue recordSheet.Range("R6").HasFormula, _
+        "A formula calibration cell must not be replaced by a written date."
+
+    ' 文本型有效期单元格：保持文本，且写入的日期必须仍可被后续轮次解析，
+    ' 否则该设备会在下一轮悄悄脱离有效期校验。
+    AssertEqual "2027-06-30", CStr(recordSheet.Range("R7").Value2), _
+        "A text expiry cell must be refreshed with a year-first date string."
+    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        recordSheet, recordSheet.Range("R1"), recordSheet.Range("R7"), _
+        reparsedDate), _
+        "A refreshed text expiry cell must still be recognised as a date."
+    AssertEqual "2027-06-30", Format$(reparsedDate, "yyyy-mm-dd"), _
+        "A refreshed text expiry cell must re-parse to the written date."
+    AssertEqual "2", CStr(issueCount), _
+        "A formula cell that cannot be written must stay blocking with its reason."
+    AssertTrue Not recordWorkbook.Saved, _
+        "A calibration write-back must not save the workbook on the proofreading path."
+
+    ' 场景三：远端日期与原日期相同时不写回，过期仍阻断。
+    ResetDeviceCalibrationRefreshFixture recordSheet
+    recordWorkbook.Saved = True
+    Set queryStub = New clsDeviceValidityQueryStub
+    queryStub.SetResponse "JL-001", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2025, 1, 31)
+    queryStub.SetResponse "JL-005", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2025, 2, 28)
+    queryStub.SetResponse "JL-007", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2025, 1, 31)
+    modDeviceCalibrationRefresh.SetDeviceValidityQueryProvider queryStub
+    modDeviceCalibrationRefresh.BeginDeviceValidityRound
+    outputRow = 5
+    issueCount = modEmissionReportCore.RunRecordCalibrationValidityCheckForTest( _
+        recordSheet, 1, 10, "Report", "R-1", reportTestEnd, resultSheet, outputRow)
+
+    AssertEqual "2025-01-31", Format$(recordSheet.Range("R2").Value, "yyyy-mm-dd"), _
+        "An identical remote date must not be written back."
+    AssertTrue recordWorkbook.Saved, _
+        "An identical remote date must leave the record workbook untouched."
+    AssertTrue issueCount >= 3, _
+        "Cells left expired after an identical remote date must stay blocking."
+
+    ' 场景四：远端日期更早但仍过期时按差异覆盖，并继续阻断。
+    ResetDeviceCalibrationRefreshFixture recordSheet
+    Set queryStub = New clsDeviceValidityQueryStub
+    queryStub.SetResponse "JL-001", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE, _
+        DateSerial(2025, 6, 30)
+    modDeviceCalibrationRefresh.SetDeviceValidityQueryProvider queryStub
+    modDeviceCalibrationRefresh.BeginDeviceValidityRound
+    outputRow = 5
+    issueCount = modEmissionReportCore.RunRecordCalibrationValidityCheckForTest( _
+        recordSheet, 1, 10, "Report", "R-1", reportTestEnd, resultSheet, outputRow)
+
+    AssertEqual "2025-06-30", Format$(recordSheet.Range("R2").Value, "yyyy-mm-dd"), _
+        "A remote date that is different but still expired must still be written."
+    AssertTrue issueCount >= 2, _
+        "A still expired device must keep blocking after a successful query."
+
+    ' 场景五：匹配不唯一时不猜测、不覆盖，保留原值与阻断。
+    ResetDeviceCalibrationRefreshFixture recordSheet
+    recordWorkbook.Saved = True
+    Set queryStub = New clsDeviceValidityQueryStub
+    queryStub.SetResponse "JL-001", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_MULTIPLE_MATCH, Empty
+    queryStub.SetResponse "JL-005", _
+        modDeviceCalibrationRefresh.DEVICE_VALIDITY_QUERY_FAILED, Empty
+    modDeviceCalibrationRefresh.SetDeviceValidityQueryProvider queryStub
+    modDeviceCalibrationRefresh.BeginDeviceValidityRound
+    outputRow = 5
+    issueCount = modEmissionReportCore.RunRecordCalibrationValidityCheckForTest( _
+        recordSheet, 1, 10, "Report", "R-1", reportTestEnd, resultSheet, outputRow)
+
+    AssertEqual "2025-01-31", Format$(recordSheet.Range("R2").Value, "yyyy-mm-dd"), _
+        "An ambiguous device match must not overwrite the local expiry date."
+    AssertTrue recordWorkbook.Saved, _
+        "A failed or ambiguous query must leave the record workbook untouched."
+    AssertTrue issueCount >= 3, _
+        "A failed or ambiguous query must keep the original blocking result."
+
+    modDeviceCalibrationRefresh.ClearDeviceValidityQueryProvider
+    modDeviceCalibrationRefresh.EndDeviceValidityRound
+    resultWorkbook.Close SaveChanges:=False
+    recordWorkbook.Close SaveChanges:=False
+    Exit Sub
+
+RefreshTestFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    modDeviceCalibrationRefresh.ClearDeviceValidityQueryProvider
+    modDeviceCalibrationRefresh.EndDeviceValidityRound
+    On Error Resume Next
+    If Not resultWorkbook Is Nothing Then resultWorkbook.Close SaveChanges:=False
+    If Not recordWorkbook Is Nothing Then recordWorkbook.Close SaveChanges:=False
+    On Error GoTo 0
+    Err.Raise failureNumber, "RunDeviceCalibrationRefreshSelfTests", failureText
+End Sub
+
+' 记录单夹具：名称列之外增加编号列，并提供同编号多处、有效设备与公式有效期。
+Private Function CreateDeviceCalibrationRefreshFixture() As Workbook
+
+    Dim workbook As Workbook
+    Dim recordSheet As Worksheet
+
+    Set workbook = Workbooks.Add(xlWBATWorksheet)
+    Set recordSheet = workbook.Worksheets(1)
+    recordSheet.Name = RecordSheetName()
+
+    recordSheet.Range("C1").Value2 = ChrW$(&H7F16) & ChrW$(&H53F7)
+    recordSheet.Range("D1").Value2 = ChrW$(&H540D) & ChrW$(&H79F0)
+    recordSheet.Range("R1").Value2 = ChrW$(&H6821) & ChrW$(&H51C6) & _
+        ChrW$(&H6709) & ChrW$(&H6548) & ChrW$(&H65E5) & ChrW$(&H671F)
+
+    recordSheet.Range("C2").Value2 = "JL-001"
+    recordSheet.Range("D2").Value2 = ChrW$(&H8BBE) & ChrW$(&H5907) & "A"
+    recordSheet.Range("C3").Value2 = "JL-002"
+    recordSheet.Range("D3").Value2 = ChrW$(&H8BBE) & ChrW$(&H5907) & "B"
+    recordSheet.Range("C4").Value2 = "JL-001"
+    recordSheet.Range("D4").Value2 = ChrW$(&H8BBE) & ChrW$(&H5907) & "A"
+    recordSheet.Range("C6").Value2 = "JL-005"
+    recordSheet.Range("D6").Value2 = ChrW$(&H8BBE) & ChrW$(&H5907) & "E"
+    recordSheet.Range("C7").Value2 = "JL-007"
+    recordSheet.Range("D7").Value2 = ChrW$(&H8BBE) & ChrW$(&H5907) & "F"
+
+    ResetDeviceCalibrationRefreshFixture recordSheet
+    workbook.Saved = True
+
+    Set CreateDeviceCalibrationRefreshFixture = workbook
+End Function
+
+' 每个场景前恢复有效期原值，使各场景互不影响。
+Private Sub ResetDeviceCalibrationRefreshFixture(ByVal recordSheet As Worksheet)
+
+    recordSheet.Range("R2").Value = DateSerial(2025, 1, 31)
+    recordSheet.Range("R2").NumberFormat = "yyyy/mm/dd"
+    recordSheet.Range("R3").Value = DateSerial(2027, 12, 31)
+    recordSheet.Range("R3").NumberFormat = "yyyy/mm/dd"
+    recordSheet.Range("R4").Value = DateSerial(2025, 1, 31)
+    recordSheet.Range("R4").NumberFormat = "yyyy/mm/dd"
+    recordSheet.Range("R6").Formula = "=DATE(2025,2,28)"
+    recordSheet.Range("R6").NumberFormat = "yyyy/mm/dd"
+    ' 文本型有效期：回填后必须仍能在后续轮次被识别为日期。
+    recordSheet.Range("R7").NumberFormat = "@"
+    recordSheet.Range("R7").Value2 = "2025-01-31"
+    recordSheet.Parent.Saved = True
+End Sub
 
 Private Function CreateConsistencyFixture() As Workbook
 

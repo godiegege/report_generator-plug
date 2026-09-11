@@ -4319,6 +4319,9 @@ Private Sub RunReportProofreading( _
     sharedRecordTitles.CompareMode = vbTextCompare
     Set checkedRecordSections = CreateObject("Scripting.Dictionary")
     checkedRecordSections.CompareMode = vbTextCompare
+    ' 一次校对执行即一轮：本轮内同编号设备只查询一次，
+    ' 失败或仍过期的结果不跨轮复用。
+    modDeviceCalibrationRefresh.BeginDeviceValidityRound
     Set recordWs = FindRecordFormWorksheet(wb)
     If Not recordWs Is Nothing Then
         Set recordTitleCells = CollectRecordFormTitleCells(recordWs)
@@ -4434,12 +4437,14 @@ NextConfigRow:
     FormatProofreadingSheet wsResult, outputRow - 1, issueCount, activeReportCount
  
 CleanExit:
+    modDeviceCalibrationRefresh.EndDeviceValidityRound
     mWritingProofreadingResults = False
     Exit Sub
 
 ProofreadingFailed:
     failureNumber = Err.Number
     failureDescription = Err.Description
+    modDeviceCalibrationRefresh.EndDeviceValidityRound
     mWritingProofreadingResults = False
     Err.Raise failureNumber, "RunReportProofreading", failureDescription
 End Sub
@@ -5141,6 +5146,16 @@ Private Sub EvaluateCalibrationExpiryCell( _
     End If
 
     If expiryDate < referenceDate Then
+        ' 过期设备先尝试按设备编号查询计量系统并回填，再按写回后的实际单元格
+        ' 日期重新判断；未配置查询组件时该调用不发起查询，行为与原先一致。
+        If TryRefreshCalibrationExpiryCell( _
+            ws, expiryHeaderCell, valueCell, referenceDate, reportName, _
+            reportNumber, wsResult, outputRow, issueLog, issueCount, _
+            expiryDate) Then Exit Sub
+
+        ' 回填可能已改变单元格内容，登记阻断前重新取一次显示文本。
+        valueText = SafeRecordCalibrationCellText(valueCell)
+
         expiredCount = expiredCount + 1
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
@@ -5157,6 +5172,287 @@ Private Sub EvaluateCalibrationExpiryCell( _
             issueLog, issueCount
     End If
 End Sub
+
+' 单设备校对更新闭环：按设备编号查询计量系统、回填与原日期不同的有效期，
+' 并按写回后的实际单元格日期重新判断有效性。
+'
+' 返回 True 仅表示回填后该单元格已不早于基准日期，本项设备校验通过；
+' 查询失败、无有效日期、匹配不唯一、日期相同或无法写回时一律返回 False，
+' 由调用方保留原有过期阻断。本过程不保存工作簿。
+Private Function TryRefreshCalibrationExpiryCell( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal valueCell As Range, _
+    ByVal referenceDate As Date, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long, _
+    ByRef expiryDate As Date) As Boolean
+
+    Dim deviceNumber As String
+    Dim queryResult As Object
+    Dim originalDate As Date
+    Dim newDate As Date
+    Dim refreshedDate As Date
+    Dim failureReason As String
+    Dim queriedAtText As String
+    Dim nowValid As Boolean
+
+    ' 未注入查询组件时不发起查询，完全沿用原有过期阻断行为。
+    If Not modDeviceCalibrationRefresh.HasDeviceValidityQueryProvider Then Exit Function
+
+    originalDate = expiryDate
+
+    deviceNumber = GetCalibrationExpiryRowEquipmentNumber( _
+        ws, expiryHeaderCell, valueCell)
+    If deviceNumber = vbNullString Then
+        AddCalibrationRefreshResult wsResult, outputRow, reportName, reportNumber, _
+            ws, valueCell, vbNullString, 1, _
+            U("672A,66F4,65B0,FF0C,4FDD,7559,539F,503C,3002") & _
+            U("FF1B,539F,56E0,FF1A") & _
+            U("8BBE,5907,7F16,53F7,7F3A,5931,FF0C,65E0,6CD5,6309,7F16,53F7,7CBE,786E,67E5,8BE2,3002"), _
+            issueLog, issueCount
+        Exit Function
+    End If
+
+    Set queryResult = modDeviceCalibrationRefresh.QueryDeviceValidity(deviceNumber)
+    If queryResult Is Nothing Then Exit Function
+
+    ' 响应不可解析时按"查询失败"处理并继续其他校对，
+    ' 不让异常中断整轮报告校对。
+    On Error GoTo RefreshFailed
+
+    queriedAtText = Format$(queryResult("QueriedAt"), "yyyy-mm-dd hh:nn:ss")
+
+    ' 五类查询语义必须可区分，不得统一显示为更新成功。
+    Select Case CStr(queryResult("Status"))
+        Case modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_WITH_DATE
+            failureReason = vbNullString
+        Case modDeviceCalibrationRefresh.DEVICE_VALIDITY_UNIQUE_NO_DATE
+            failureReason = U("552F,4E00,5339,914D,4F46,672A,53D6,5F97,53EF,89E3,6790,7684,6709,6548,65E5,671F,3002")
+        Case modDeviceCalibrationRefresh.DEVICE_VALIDITY_NOT_FOUND
+            failureReason = U("6309,7F16,53F7,672A,627E,5230,8BBE,5907,8BB0,5F55,3002")
+        Case modDeviceCalibrationRefresh.DEVICE_VALIDITY_MULTIPLE_MATCH
+            failureReason = U("6309,7F16,53F7,5339,914D,5230,591A,6761,8BBE,5907,8BB0,5F55,FF0C,5B58,5728,6B67,4E49,3002")
+        Case Else
+            failureReason = U("67E5,8BE2,5931,8D25,3002") & _
+                CStr(queryResult("FailureReason"))
+    End Select
+
+    If failureReason = vbNullString Then
+        If Not CBool(queryResult("HasValidUntil")) Then
+            failureReason = U("552F,4E00,5339,914D,4F46,672A,53D6,5F97,53EF,89E3,6790,7684,6709,6548,65E5,671F,3002")
+        End If
+    End If
+
+    If failureReason <> vbNullString Then
+        AddCalibrationRefreshResult wsResult, outputRow, reportName, reportNumber, _
+            ws, valueCell, deviceNumber, 1, _
+            U("672A,66F4,65B0,FF0C,4FDD,7559,539F,503C,3002") & _
+            U("FF1B,67E5,8BE2,65F6,95F4,FF1A") & queriedAtText & _
+            U("FF1B,539F,56E0,FF1A") & failureReason, _
+            issueLog, issueCount
+        Exit Function
+    End If
+
+    newDate = CDate(queryResult("ValidUntil"))
+    On Error GoTo 0
+
+    ' 按实际日期比较，显示格式不同不构成日期变化，相同日期不写回。
+    If DateValue(newDate) = DateValue(originalDate) Then
+        AddCalibrationRefreshResult wsResult, outputRow, reportName, reportNumber, _
+            ws, valueCell, deviceNumber, 1, _
+            U("672A,66F4,65B0,FF0C,4FDD,7559,539F,503C,3002") & _
+            U("FF1B,67E5,8BE2,65F6,95F4,FF1A") & queriedAtText & _
+            U("FF1B,539F,56E0,FF1A") & _
+            U("8FDC,7AEF,6709,6548,671F,4E0E,539F,65E5,671F,76F8,540C,FF0C,672A,5199,56DE,3002"), _
+            issueLog, issueCount
+        Exit Function
+    End If
+
+    ' 日期不同即覆盖，包括更早或仍过期的日期。
+    If Not TryWriteCalibrationExpiryDate(valueCell, newDate, failureReason) Then
+        AddCalibrationRefreshResult wsResult, outputRow, reportName, reportNumber, _
+            ws, valueCell, deviceNumber, 1, _
+            U("672A,66F4,65B0,FF0C,4FDD,7559,539F,503C,3002") & _
+            U("FF1B,67E5,8BE2,65F6,95F4,FF1A") & queriedAtText & _
+            U("FF1B,539F,56E0,FF1A") & failureReason, _
+            issueLog, issueCount
+        Exit Function
+    End If
+
+    ' 按写回后的实际单元格日期重判，不复用覆盖前的过期结论，
+    ' 也不因查询成功直接放行。
+    If Not TryGetCalibrationExpiryDateForValidation( _
+        ws, expiryHeaderCell, valueCell, refreshedDate) Then
+        refreshedDate = newDate
+    End If
+
+    expiryDate = refreshedDate
+    nowValid = Not (refreshedDate < referenceDate)
+
+    AddCalibrationRefreshResult wsResult, outputRow, reportName, reportNumber, _
+        ws, valueCell, deviceNumber, IIf(nowValid, 0, 1), _
+        U("5DF2,6309,8BA1,91CF,7CFB,7EDF,6709,6548,671F,66F4,65B0,3002") & _
+        U("FF1B,539F,65E5,671F,FF1A") & Format$(originalDate, "yyyy-mm-dd") & _
+        U("FF1B,65B0,65E5,671F,FF1A") & Format$(refreshedDate, "yyyy-mm-dd") & _
+        U("FF1B,67E5,8BE2,65F6,95F4,FF1A") & queriedAtText & _
+        IIf(nowValid, _
+            U("FF1B,66F4,65B0,540E,6709,6548,3002"), _
+            U("FF1B,66F4,65B0,540E,4ECD,8FC7,671F,FF0C,4ECD,963B,65AD,6B63,5F0F,51FA,5177,3002")), _
+        issueLog, issueCount
+
+    TryRefreshCalibrationExpiryCell = nowValid
+    Exit Function
+
+RefreshFailed:
+    ' 响应字段缺失或类型不符时保留原值并提示原因，
+    ' 由调用方保留原有过期阻断，其他校对继续执行。
+    AddCalibrationRefreshResult wsResult, outputRow, reportName, reportNumber, _
+        ws, valueCell, deviceNumber, 1, _
+        U("672A,66F4,65B0,FF0C,4FDD,7559,539F,503C,3002") & _
+        U("FF1B,539F,56E0,FF1A") & _
+        U("67E5,8BE2,5931,8D25,3002") & Err.Description, _
+        issueLog, issueCount
+End Function
+
+' 更新记录统一落在既有校对结果的八列内：位置列给出单元格地址，
+' 当前内容列给出写回后的实际显示值，结果列给出编号、日期、查询时间与有效性。
+Private Sub AddCalibrationRefreshResult( _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal ws As Worksheet, _
+    ByVal valueCell As Range, _
+    ByVal deviceNumber As String, _
+    ByVal severity As Long, _
+    ByVal messageText As String, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim numberText As String
+
+    If deviceNumber <> vbNullString Then
+        numberText = U("8BBE,5907,7F16,53F7,FF1A") & deviceNumber
+    End If
+
+    AddProofResult wsResult, outputRow, reportName, reportNumber, _
+        U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0"), _
+        ws.Name & "!" & valueCell.Address(False, False), _
+        SafeRecordCalibrationCellText(valueCell), severity, _
+        numberText & messageText, issueLog, issueCount
+End Sub
+
+' 写回有效期并保留原单元格格式。
+' 公式、只读工作簿与受保护单元格一律不强行写入，只记录原因。
+Private Function TryWriteCalibrationExpiryDate( _
+    ByVal valueCell As Range, _
+    ByVal newDate As Date, _
+    ByRef failureReason As String) As Boolean
+
+    Dim originalFormat As String
+    Dim originalIsText As Boolean
+
+    failureReason = vbNullString
+    If valueCell Is Nothing Then Exit Function
+
+    If valueCell.HasFormula Then
+        failureReason = U("6709,6548,671F,4E3A,516C,5F0F,FF0C,672A,8986,76D6,3002")
+        Exit Function
+    End If
+
+    If valueCell.Worksheet.Parent.ReadOnly Then
+        failureReason = U("5DE5,4F5C,7C3F,4E3A,53EA,8BFB,FF0C,672A,5199,56DE,3002")
+        Exit Function
+    End If
+
+    If valueCell.Worksheet.ProtectContents And valueCell.Locked Then
+        failureReason = U("5355,5143,683C,53D7,4FDD,62A4,FF0C,672A,5199,56DE,3002")
+        Exit Function
+    End If
+
+    On Error GoTo WriteFailed
+    originalFormat = valueCell.NumberFormat
+    originalIsText = (VarType(valueCell.Value2) = vbString)
+
+    If originalIsText Then
+        ' 文本型有效期单元格保持文本，并按年在前的格式写入：
+        ' 直接写入日期会让 Excel 按系统短日期格式存成文本，
+        ' 在非"年月日"顺序的区域设置下后续轮次将无法再识别为日期。
+        valueCell.Value = Format$(newDate, "yyyy-mm-dd")
+    Else
+        valueCell.Value = newDate
+    End If
+
+    valueCell.NumberFormat = originalFormat
+    On Error GoTo 0
+
+    TryWriteCalibrationExpiryDate = True
+    Exit Function
+
+WriteFailed:
+    failureReason = U("5199,56DE,5931,8D25,3002") & Err.Description
+End Function
+
+' 从有效期表头列向左回溯设备编号列，取候选行在该列的编号。
+'
+' 假设待核验：编号列表头的匹配规则按与设备名称列同构的方式实现，
+' 尚未用真实记录单样本核验（见 02 号票据缺失证据清单第 1 项）。
+' 精确匹配"编号"是为了避开"报告编号""任务单编号"等非设备编号表头。
+Public Function GetCalibrationExpiryRowEquipmentNumber( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range) As String
+
+    Dim headerCell As Range
+    Dim numberCell As Range
+    Dim firstHeaderColumn As Long
+    Dim candidateColumn As Long
+    Dim headerText As String
+    Dim equipmentNumber As String
+
+    If ws Is Nothing Then Exit Function
+    If expiryHeaderCell Is Nothing Then Exit Function
+    If candidateCell Is Nothing Then Exit Function
+    If candidateCell.Row <= expiryHeaderCell.Row Then Exit Function
+
+    Set headerCell = expiryHeaderCell
+    If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
+    firstHeaderColumn = headerCell.Column
+
+    For candidateColumn = firstHeaderColumn - 1 To 1 Step -1
+        headerText = NormalizeRecordTitleText( _
+            SafeRecordCalibrationCellText( _
+                ws.Cells(headerCell.Row, candidateColumn)))
+
+        If IsEquipmentNumberHeaderText(headerText) Then
+            Set numberCell = ws.Cells(candidateCell.Row, candidateColumn)
+            If numberCell.MergeCells Then Set numberCell = numberCell.MergeArea.Cells(1, 1)
+            equipmentNumber = Trim$(SafeRecordCalibrationCellText(numberCell))
+            If equipmentNumber <> vbNullString Then
+                GetCalibrationExpiryRowEquipmentNumber = equipmentNumber
+                Exit Function
+            End If
+        End If
+    Next candidateColumn
+End Function
+
+Private Function IsEquipmentNumberHeaderText( _
+    ByVal normalizedHeaderText As String) As Boolean
+
+    IsEquipmentNumberHeaderText = _
+        (normalizedHeaderText = NormalizeRecordTitleText(U("7F16,53F7"))) Or _
+        (InStr(1, normalizedHeaderText, _
+            NormalizeRecordTitleText(U("8BBE,5907,7F16,53F7")), _
+            vbTextCompare) > 0) Or _
+        (InStr(1, normalizedHeaderText, _
+            NormalizeRecordTitleText(U("4EEA,5668,7F16,53F7")), _
+            vbTextCompare) > 0)
+End Function
 
 Private Function FindEquipmentUseDateForCalibrationCell( _
     ByVal ws As Worksheet, _
@@ -5530,6 +5826,31 @@ Private Function TryGetRecordDateFromCell( _
             TryGetRecordDateFromCell = True
         End If
     End If
+End Function
+
+' 校对边界的受控入口：在隔离工作簿中执行一次记录单区段的设备有效期校对。
+'
+' 提供这一个区段级入口是为了按对外可观察行为（单元格内容、校对结果行、
+' 阻断计数）验收自动更新闭环，而不是为扫描、缓存或写回分别开放内部步骤。
+' 返回本次区段校对登记的问题数量。
+Public Function RunRecordCalibrationValidityCheckForTest( _
+    ByVal recordWs As Worksheet, _
+    ByVal startRow As Long, _
+    ByVal endRow As Long, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal reportTestEnd As Date, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long) As Long
+
+    Dim issueLog As String
+    Dim issueCount As Long
+
+    ScanCalibrationValidityInRecordSection recordWs, startRow, endRow, _
+        reportName, reportNumber, True, reportTestEnd, _
+        wsResult, outputRow, issueLog, issueCount
+
+    RunRecordCalibrationValidityCheckForTest = issueCount
 End Function
 
 Public Function TryGetCalibrationExpiryDateForValidation( _

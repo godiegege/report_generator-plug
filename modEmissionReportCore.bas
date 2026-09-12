@@ -138,6 +138,12 @@ Private Const PROOF_MIN_YEAR As Long = 2000
 Private Const PROOF_MILEAGE_WARN As Double = 500000#
 Private Const PROOF_MILEAGE_MAX As Double = 1000000#
 Private Const PROOF_VISUAL_LIMIT As Long = 25
+
+' 校对缓存签名的扫描上限：区域块数与单次签名读取的单元格总数。
+' 超限时只记录截断标记，避免异常庞大的已用区域拖慢每次缓存判定。
+Private Const PROOF_SCOPE_MAX_AREAS As Long = 4096
+Private Const PROOF_SCOPE_MAX_CELLS As Double = 200000#
+
 Private Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
 Private Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
 Private Const RECORD_USE_DATE_HEADER_LOOKUP_ROWS As Long = 12
@@ -3852,6 +3858,12 @@ Private Function IsReportProofreadingRequired( _
     Dim cachedFormulaSignature As String
     Dim currentFormulaSignature As String
 
+    ' 阻断结果不可跳过下一轮查询，允许计量服务恢复后自动重试。
+    If CountProofreadingErrors(wb) > 0 Then
+        IsReportProofreadingRequired = True
+        Exit Function
+    End If
+
     If IsProofreadingSessionRefreshRequired(wb) Then
         IsReportProofreadingRequired = True
         Exit Function
@@ -3968,6 +3980,7 @@ Private Function BuildReportProofreadingFormulaSignature( _
     Dim oneCell As Range
     Dim signatureValue As Double
     Dim cellCount As Long
+    Dim scannedCells As Double
 
     If wb Is Nothing Then Exit Function
 
@@ -3976,6 +3989,11 @@ Private Function BuildReportProofreadingFormulaSignature( _
 
     For Each ws In wb.Worksheets
         If ShouldTrackReportProofreadingSheet(ws) Then
+            ' 显隐变化不会触发单元格变更事件，但会改变设备校对范围。
+            signatureValue = HashReportProofreadingText(signatureValue, ws.Name)
+            signatureValue = HashReportProofreadingText(signatureValue, CStr(ws.Visible))
+            signatureValue = HashReportProofreadingScopeState( _
+                ws, signatureValue, scannedCells)
             Set formulaCells = Nothing
             On Error Resume Next
             Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
@@ -4005,6 +4023,144 @@ Private Function BuildReportProofreadingFormulaSignature( _
 
 SignatureUnavailable:
     BuildReportProofreadingFormulaSignature = vbNullString
+End Function
+
+' 校对范围只覆盖打印区域内的可见单元格，日期识别还依赖单元格数字格式。
+' 打印区域调整、行列显隐（含筛选）和纯格式修改都不会触发单元格修改事件，
+' 因此必须由缓存签名自己纳入这些状态：否则取消隐藏过期设备行之后，
+' 上一次"零错误"的结论会被继续复用，新纳入范围的设备不再复查。
+Private Function HashReportProofreadingScopeState( _
+    ByVal ws As Worksheet, _
+    ByVal currentValue As Double, _
+    ByRef scannedCells As Double) As Double
+
+    Dim outputRange As Range
+    Dim visibleCells As Range
+    Dim oneArea As Range
+    Dim areaIndex As Long
+
+    HashReportProofreadingScopeState = currentValue
+    If ws Is Nothing Then Exit Function
+
+    On Error GoTo ScopeUnavailable
+
+    ' 打印区域即校对的输出范围；未设置打印区域时退化为已用区域
+    Set outputRange = GetEffectiveReportOutputRange(ws)
+    If outputRange Is Nothing Then
+        HashReportProofreadingScopeState = _
+            HashReportProofreadingText(currentValue, "NOSCOPE")
+        Exit Function
+    End If
+
+    currentValue = HashReportProofreadingText( _
+        currentValue, outputRange.Address(False, False))
+
+    ' 单个单元格调用 SpecialCells 会被 Excel 扩大到整张表，这里直接按单元格处理。
+    ' 行列数相乘按 Double 计算，避免整表区域的单元格数超出 Long 范围。
+    If CDbl(outputRange.Rows.Count) * CDbl(outputRange.Columns.Count) = 1# Then
+        HashReportProofreadingScopeState = HashReportProofreadingScopeCellTypes( _
+            outputRange, currentValue, scannedCells)
+        Exit Function
+    End If
+
+    On Error Resume Next
+    Set visibleCells = outputRange.SpecialCells(xlCellTypeVisible)
+    If Err.Number <> 0 Then Err.Clear
+    On Error GoTo ScopeUnavailable
+
+    If visibleCells Is Nothing Then
+        HashReportProofreadingScopeState = _
+            HashReportProofreadingText(currentValue, "NOVISIBLE")
+        Exit Function
+    End If
+
+    ' 可见区域的块数与几何形状随行列显隐变化，取消隐藏一行即改变签名
+    currentValue = HashReportProofreadingText( _
+        currentValue, "V" & CStr(visibleCells.Areas.Count))
+
+    For areaIndex = 1 To visibleCells.Areas.Count
+        If areaIndex > PROOF_SCOPE_MAX_AREAS Then
+            currentValue = HashReportProofreadingText(currentValue, "AREACAP")
+            Exit For
+        End If
+
+        Set oneArea = visibleCells.Areas(areaIndex)
+        currentValue = HashReportProofreadingText(currentValue, _
+            CStr(oneArea.Row) & ":" & CStr(oneArea.Column) & ":" & _
+            CStr(oneArea.Rows.Count) & ":" & CStr(oneArea.Columns.Count))
+        currentValue = HashReportProofreadingScopeCellTypes( _
+            oneArea, currentValue, scannedCells)
+    Next areaIndex
+
+    HashReportProofreadingScopeState = currentValue
+    Exit Function
+
+ScopeUnavailable:
+    HashReportProofreadingScopeState = _
+        HashReportProofreadingText(currentValue, "SCOPEERROR")
+End Function
+
+' Range.Value 按单元格数字格式返回值，日期格式的数值会以 Date 类型返回，
+' 因此登记日期类型单元格的位置就能覆盖"只改格式不改值"造成的日期语义变化。
+' 单次签名的扫描量设上限，异常大的已用区域只记录一个截断标记。
+Private Function HashReportProofreadingScopeCellTypes( _
+    ByVal targetArea As Range, _
+    ByVal currentValue As Double, _
+    ByRef scannedCells As Double) As Double
+
+    Dim areaValues As Variant
+    Dim areaCellCount As Double
+    Dim rowIndex As Long
+    Dim columnIndex As Long
+
+    HashReportProofreadingScopeCellTypes = currentValue
+    If targetArea Is Nothing Then Exit Function
+
+    On Error GoTo CellTypesUnavailable
+
+    areaCellCount = CDbl(targetArea.Rows.Count) * CDbl(targetArea.Columns.Count)
+    If scannedCells + areaCellCount > PROOF_SCOPE_MAX_CELLS Then
+        HashReportProofreadingScopeCellTypes = _
+            HashReportProofreadingText(currentValue, "FMTCAP")
+        Exit Function
+    End If
+    scannedCells = scannedCells + areaCellCount
+
+    areaValues = targetArea.Value
+    If Not IsArray(areaValues) Then
+        If VarType(areaValues) = vbDate Then
+            HashReportProofreadingScopeCellTypes = _
+                HashReportProofreadingNumber(currentValue, 1#)
+        End If
+        Exit Function
+    End If
+
+    For rowIndex = LBound(areaValues, 1) To UBound(areaValues, 1)
+        For columnIndex = LBound(areaValues, 2) To UBound(areaValues, 2)
+            If VarType(areaValues(rowIndex, columnIndex)) = vbDate Then
+                currentValue = HashReportProofreadingNumber( _
+                    currentValue, CDbl(rowIndex) * 16384# + CDbl(columnIndex))
+            End If
+        Next columnIndex
+    Next rowIndex
+
+    HashReportProofreadingScopeCellTypes = currentValue
+    Exit Function
+
+CellTypesUnavailable:
+    HashReportProofreadingScopeCellTypes = _
+        HashReportProofreadingText(currentValue, "FMTERROR")
+End Function
+
+Private Function HashReportProofreadingNumber( _
+    ByVal currentValue As Double, _
+    ByVal numberValue As Double) As Double
+
+    currentValue = currentValue * 257# + numberValue
+    currentValue = currentValue - _
+        Fix(currentValue / 2147483629#) * 2147483629#
+
+    HashReportProofreadingNumber = currentValue
 End Function
 
 Private Function ReportProofreadingFormulaValueText( _
@@ -4211,6 +4367,55 @@ Public Function RunReportProofreadingCacheSelfTests() As String
         "A manual proofreading-result edit must invalidate its cache."
 
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.Visible = xlSheetHidden
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "隐藏报告后必须重新确定校对范围。"
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.Visible = xlSheetVisible
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "取消隐藏后必须重新校对新增报告。"
+
+    ' 行列显隐、打印区域和数字格式都不触发单元格修改事件，只能由缓存签名兜住：
+    ' 取消隐藏过期设备行后若继续复用上一次结果，新纳入范围的设备就不再复查。
+    fixtureSheet.Range("A5").Value2 = 44927
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.Rows(5).Hidden = True
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "隐藏设备行后必须重新确定校对范围。"
+
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.Rows(5).Hidden = False
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "取消隐藏设备行后必须重新校对新纳入范围的设备。"
+
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.PageSetup.PrintArea = "$A$1:$A$3"
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "缩小打印区域后必须重新确定校对范围。"
+
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.PageSetup.PrintArea = vbNullString
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    fixtureSheet.Range("A5").NumberFormat = "yyyy-mm-dd"
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "数值改成日期格式后必须重新识别有效期。"
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+
+    proofSheet.Range("D5").Value2 = U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0")
+    proofSheet.Range("G5").Value2 = U("9519,8BEF")
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        "设备更新失败后必须允许下一轮重新查询。"
+    proofSheet.Range("D5:G5").ClearContents
+
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
     originalEnableEvents = Application.EnableEvents
     originalCalculation = Application.Calculation
     Application.EnableEvents = False
@@ -4237,6 +4442,83 @@ TestFailed:
     On Error GoTo 0
     RunReportProofreadingCacheSelfTests = "FAIL: " & _
         CStr(failureNumber) & " - " & failureDescription
+End Function
+
+Public Function RunDeviceRefreshWorkflowSelfTests() As String
+
+    Dim fixture As Workbook
+    Dim reportWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim failureText As String
+
+    On Error GoTo TestFailed
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set reportWs = fixture.Worksheets(1)
+    reportWs.Name = "RDE"
+    reportWs.Range("B1").Value2 = "TEST-001"
+    reportWs.Range("A2:B2").Value = Array("VIN", "LS5A2DME5TA200024")
+    reportWs.Range("C113").NumberFormat = "yyyy-mm-dd"
+    reportWs.Range("C113").Value = DateSerial(2024, 6, 15)
+    Set recordWs = fixture.Worksheets.Add(After:=reportWs)
+    recordWs.Name = U("65B0,8BB0,5F55,5355")
+    recordWs.Range("A1").Value2 = "RDE" & U("8BB0,5F55,5355")
+    recordWs.Range("A2:B2").Value = reportWs.Range("A2:B2").Value
+    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
+    recordWs.Range("A4:B4").Value = Array("DEV-001", "底盘测功机")
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = SETTINGS_SHEET
+    settingsWs.Range("A13").Value2 = "RDE"
+    settingsWs.Range("D13").Value2 = "'RDE'!B1"
+
+    modQueryAdapter.EnableControlledAdapters
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    AssertProofreadingCacheCondition _
+        CDate(recordWs.Range("C4").Value) = DateAdd("yyyy", 1, Date), _
+        "正式校对入口必须更新过期设备。"
+    AssertProofreadingCacheCondition _
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 1, "每轮只查询一次。"
+
+    recordWs.Range("A4").Value2 = "DEV-SAME-EXPIRED"
+    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    MarkReportContentChanged fixture, recordWs
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount, "RDE"
+    AssertProofreadingCacheCondition CountProofreadingErrors(fixture) > 0, _
+        "单份范围内仍过期设备必须阻断。"
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount, "RDE"
+    AssertProofreadingCacheCondition _
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "没有内容修改时仍须在下一轮重查，不能跨轮复用失败结果。"
+
+    reportWs.Visible = xlSheetHidden
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    AssertProofreadingCacheCondition _
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 0, "隐藏报告不得触发查询。"
+    reportWs.Visible = xlSheetVisible
+    reportWs.Range("C113").ClearContents
+    MarkReportContentChanged fixture, reportWs
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    AssertProofreadingCacheCondition _
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 0, "缺少试验日期不得查询。"
+    AssertProofreadingCacheCondition CountProofreadingErrors(fixture) > 0, _
+        "缺少试验日期必须保持阻断。"
+
+    fixture.Close SaveChanges:=False
+    modQueryAdapter.EnableRealAdapters
+    RunDeviceRefreshWorkflowSelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunDeviceRefreshWorkflowSelfTests = "FAIL: " & failureText
 End Function
 
 Private Sub AssertProofreadingCacheCondition( _
@@ -4310,6 +4592,8 @@ Private Sub RunReportProofreading( _
     issueCount = 0
 
     Set wsResult = PrepareProofreadingSheet(wb)
+    ' 每轮只初始化一次，全部报告区段共享去重缓存和查询预算。
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     Set crossRecords = New Collection
     Set seenSheets = CreateObject("Scripting.Dictionary")
     seenSheets.CompareMode = vbTextCompare
@@ -4787,10 +5071,54 @@ Private Sub CheckRecordCalibrationValidityForReport( _
     If checkedSections.Exists(sectionKey) Then Exit Sub
     checkedSections.Add sectionKey, True
 
+    If reportTestEndFound Then
+        RefreshRecordDevicesForProofreading recordWs, matchedTitle.Row, sectionEndRow, _
+            reportSheetName, reportNumber, testEnd, wsResult, outputRow, issueLog, issueCount
+    End If
+
+    ' 始终按实际单元格重新检查；缺失试验日期仍由原检查阻断。
     ScanCalibrationValidityInRecordSection recordWs, matchedTitle.Row, _
         sectionEndRow, reportSheetName, reportNumber, reportTestEndFound, testEnd, _
         wsResult, outputRow, issueLog, issueCount
 End Sub
+
+Public Function RefreshRecordDevicesForProofreading( _
+    ByVal recordWs As Worksheet, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByVal reportSheetName As String, _
+    ByVal reportNumber As String, _
+    ByVal reportTestEnd As Date, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long) As Boolean
+
+    Dim refreshIssues As Collection
+    Dim refreshIssue As Variant
+    Dim failureText As String
+
+    On Error GoTo RefreshFailed
+    Set refreshIssues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
+        recordWs, sectionStartRow, sectionEndRow, reportSheetName, reportNumber, reportTestEnd)
+    For Each refreshIssue In refreshIssues
+        AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+            CStr(refreshIssue("Code")), CStr(refreshIssue("Location")), _
+            CStr(refreshIssue("Actual")), CLng(refreshIssue("Severity")), _
+            CStr(refreshIssue("Summary")), issueLog, issueCount
+        If CLng(refreshIssue("Severity")) = 2 Then
+            RefreshRecordDevicesForProofreading = True
+        End If
+    Next refreshIssue
+    Exit Function
+
+RefreshFailed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    RefreshRecordDevicesForProofreading = True
+    AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+        U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0"), recordWs.Name, _
+        vbNullString, 2, failureText, issueLog, issueCount
+End Function
 
 Private Function FindRecordCalibrationSectionEndRow( _
     ByVal ws As Worksheet, _

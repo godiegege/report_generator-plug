@@ -10,3 +10,12 @@ Desktop.ini
 *.xlsx
 *.xlsm
 *.xlsb
+
+# 计量系统查询账号：明文保存在内网部署目录，绝不入库
+calibration_bridge/credential.ini
+
+# 本地凭据模块：明文保存查询账号，随工作簿导入，绝不入库
+modQueryCredentialLocal.bas
+
+# Python 缓存（复审脚本运行产物）
+__pycache__/

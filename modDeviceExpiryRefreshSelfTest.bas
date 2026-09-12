@@ -1,0 +1,1138 @@
+Attribute VB_Name = "modDeviceExpiryRefreshSelfTest"
+Option Explicit
+
+' 受控自测试——设备有效期自动更新模块（票据 02-07 离线验证）
+'   02/03: 编号读取、单设备更新闭环
+'   04:    同轮多设备去重与范围保护
+'   05:    查询或写回失败时保留原值与阻断
+'   06:    连续校对重试与缓存一致性
+'   07:    适配器框架、时间预算、凭据接口
+'
+' 受控模拟必须由本模块显式开启（EnableControlledAdapters），
+' 结束时恢复默认的真实适配器模式，避免模拟结果流入正式校对。
+
+Private Const FIXTURE_NUMBER_COL As String = "A"   ' 设备编号
+Private Const FIXTURE_NAME_COL As String = "B"     ' 设备名称
+Private Const FIXTURE_EXPIRY_COL As String = "C"   ' 有效期
+
+' 并排设备表夹具：左表 A/B/C，右表 E/F/G，两张表共用同一表头行
+Private Const SIDE_LEFT_NUMBER_COL As String = "A"
+Private Const SIDE_LEFT_NAME_COL As String = "B"
+Private Const SIDE_LEFT_EXPIRY_COL As String = "C"
+Private Const SIDE_RIGHT_NUMBER_COL As String = "E"
+Private Const SIDE_RIGHT_NAME_COL As String = "F"
+Private Const SIDE_RIGHT_EXPIRY_COL As String = "G"
+
+' 缺列并排夹具：左表 A/B/C 齐全，右表只有 E=名称、F=有效期，没有编号列
+Private Const PARTIAL_LEFT_NUMBER_COL As String = "A"
+Private Const PARTIAL_LEFT_NAME_COL As String = "B"
+Private Const PARTIAL_LEFT_EXPIRY_COL As String = "C"
+Private Const PARTIAL_RIGHT_NAME_COL As String = "E"
+Private Const PARTIAL_RIGHT_EXPIRY_COL As String = "F"
+
+' 并列双有效期夹具：同一张表 A=设备编号，B=设备名称，C=检定有效期，D=校准有效期
+Private Const DUAL_NUMBER_COL As String = "A"
+Private Const DUAL_NAME_COL As String = "B"
+Private Const DUAL_INSPECT_COL As String = "C"
+Private Const DUAL_CALIBRATE_COL As String = "D"
+
+' 国环编号夹具：A=国环设备编号（不得用于查询），B=名称，C=设备编号，D=有效期
+Private Const NAT_NATIONAL_COL As String = "A"
+Private Const NAT_NAME_COL As String = "B"
+Private Const NAT_NUMBER_COL As String = "C"
+Private Const NAT_EXPIRY_COL As String = "D"
+
+' ============ 统一入口 ============
+
+' 全部离线自测
+Public Function RunAllDeviceExpiryTests() As String
+    Dim workbookResult As String
+    Dim ticketResult As String
+    Dim workflowResult As String
+
+    workflowResult = modEmissionReportCore.RunDeviceRefreshWorkflowSelfTests()
+    workbookResult = RunDeviceExpiryRefreshSelfTests()
+    ticketResult = RunTicket07Tests()
+
+    RunAllDeviceExpiryTests = _
+        "工作簿级校对验证: " & workbookResult & vbCrLf & vbCrLf & _
+        "适配器与预算验证: " & ticketResult & vbCrLf & vbCrLf & _
+        "正式校对流程验证: " & workflowResult
+End Function
+
+' 票据 07 测试统一入口
+Public Function RunTicket07Tests() As String
+    Dim adapterResult As String
+    Dim budgetResult As String
+    Dim credResult As String
+    Dim infoResult As String
+    Dim allPass As Boolean
+
+    allPass = True
+
+    adapterResult = RunAdapterControlledTests()
+    If Left$(adapterResult, 4) <> "PASS" Then allPass = False
+
+    budgetResult = RunBudgetControlledTests()
+    If Left$(budgetResult, 4) <> "PASS" Then allPass = False
+
+    credResult = RunCredentialTests()
+    If Left$(credResult, 4) <> "PASS" Then allPass = False
+
+    infoResult = RunAdapterInfoTests()
+    If Left$(infoResult, 4) <> "PASS" Then allPass = False
+
+    RunTicket07Tests = IIf(allPass, "PASS", "FAIL") & vbCrLf & _
+        "  A. 受控适配器场景: " & adapterResult & vbCrLf & _
+        "  B. 时间预算验证: " & budgetResult & vbCrLf & _
+        "  C. 凭据接口验证: " & credResult & vbCrLf & _
+        "  D. 未就绪分支文档: " & infoResult
+End Function
+
+' ============ 工作簿级校对验证 ============
+
+Public Function RunDeviceExpiryRefreshSelfTests() As String
+
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim deviceRefreshResult As Boolean
+    Dim secondRoundRow As Long
+    Dim secondRoundLog As String
+    Dim secondRoundCount As Long
+    Dim secondRoundResult As Boolean
+    Dim testEndDate As Date
+    Dim expectedNewDate As Date
+    Dim failureNumber As Long
+    Dim failureText As String
+    Dim summaryText As String
+
+    On Error GoTo TestFailed
+
+    testEndDate = DateSerial(2024, 6, 15)
+    expectedNewDate = DateAdd("yyyy", 1, Date)
+
+    ' ------- 测试 1：编号缺失保留阻断 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        vbNullString, "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-001", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest deviceRefreshResult, "编号缺失时必须保留阻断"
+    AssertTest issueCount > 0, "编号缺失时必须计入阻断计数"
+    AssertTest outputRow > 5, "编号缺失时必须输出结果行"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "编号缺失时原值必须保留"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "编号缺失时不应发起查询"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 2：公式不被替换 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Formula = "=DATE(2023,1,1)"
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-002", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Left$(recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Formula, 1) = "=", _
+        "公式单元格不得被替换"
+    AssertTest deviceRefreshResult, "公式不替换时仍须阻断"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 3：受保护单元格不强行写入 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Protect Password:="test"
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-003", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2023, 1, 1), _
+        "受保护单元格不得被写入"
+    AssertTest deviceRefreshResult, "受保护单元格不写入时仍须阻断"
+    recordSheet.Unprotect Password:="test"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 4：查询失败保留原值和阻断 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-QUERY-FAIL", "底盘测功机", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-004", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2023, 1, 1), _
+        "查询失败时原值必须保留"
+    AssertTest deviceRefreshResult, "查询失败时须保留阻断"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 5：日期相同不写回但仍阻断 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-SAME-EXPIRED", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-005", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "日期相同时不得写回"
+    AssertTest deviceRefreshResult, "日期相同但过期时仍须阻断"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 6：一台失败不影响另一台成功 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-QUERY-FAIL", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "NORMAL-DEVICE", "排放分析仪", DateSerial(2020, 6, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-006", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest outputRow >= 7, _
+        "多台设备时每台都应有结果行，当前 outputRow=" & CStr(outputRow)
+    AssertTest deviceRefreshResult, "单台失败时整体仍须阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "失败设备必须保留原值"
+    AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, _
+        "成功设备必须写回新日期"
+    AssertTest issueCount = 1, _
+        "只应有失败设备计入阻断计数，当前 issueCount=" & CStr(issueCount)
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 7：同轮同编号只查询一次，多处都更新 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DUP-DEVICE", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "DUP-DEVICE", "底盘测功机", DateSerial(2021, 3, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-007", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "同轮同编号只应查询一次，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    AssertTest outputRow >= 7, "同编号的每处位置都应有结果行"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "同编号第一处应更新"
+    AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, _
+        "同编号第二处应使用同一查询结果更新"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 8：跨轮——首轮查询失败、次轮重新查询 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-QUERY-FAIL", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-008", _
+        testEndDate, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "跨轮测试8：首轮查询失败必须阻断"
+
+    PrepareControlledRound secondRoundRow, secondRoundLog, secondRoundCount
+    secondRoundRow = outputRow
+    secondRoundResult = RunRefresh(recordSheet, resultSheet, "R-008", _
+        testEndDate, secondRoundRow, secondRoundLog, secondRoundCount)
+
+    AssertTest secondRoundResult, "跨轮测试8：第二轮仍须阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "跨轮测试8：失败设备在下一轮必须重新查询"
+    AssertTest secondRoundRow > outputRow, "跨轮测试8：第二轮必须有新结果行"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "跨轮测试8：第二轮后原值仍必须保留"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 9：首轮更新有效后，次轮不再查询 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-RENEWED", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-009", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not deviceRefreshResult, "跨轮测试9：首轮更新成功后不应阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "跨轮测试9：首轮必须写回查询到的新日期"
+    AssertTest issueCount = 0, "跨轮测试9：更新成功后不应计入阻断计数"
+
+    PrepareControlledRound secondRoundRow, secondRoundLog, secondRoundCount
+    secondRoundRow = outputRow
+    secondRoundResult = RunRefresh(recordSheet, resultSheet, "R-009", _
+        testEndDate, secondRoundRow, secondRoundLog, secondRoundCount)
+
+    AssertTest Not secondRoundResult, "跨轮测试9：设备已有效时第二轮不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "跨轮测试9：设备已有效时第二轮不应查询"
+    AssertTest secondRoundRow = outputRow, _
+        "跨轮测试9：设备已有效时第二轮不应新增结果行"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 10：相同日期仍过期时次轮仍可重新查询 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-SAME-EXPIRED", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-010", _
+        testEndDate, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "跨轮测试10：首轮相同日期过期必须阻断"
+
+    PrepareControlledRound secondRoundRow, secondRoundLog, secondRoundCount
+    secondRoundRow = outputRow
+    secondRoundResult = RunRefresh(recordSheet, resultSheet, "R-010", _
+        testEndDate, secondRoundRow, secondRoundLog, secondRoundCount)
+
+    AssertTest secondRoundResult, "跨轮测试10：第二轮相同日期过期仍须阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "跨轮测试10：仍过期的设备下一轮必须重新查询"
+    AssertTest secondRoundRow > outputRow, "跨轮测试10：第二轮必须有新结果行"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 11：非日期数字不得被当作有效期 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "电子天平", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    ' 称重次数等普通数字：无日期格式
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").ClearContents
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").NumberFormat = "General"
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Value = 3
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-011", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not deviceRefreshResult, "普通数字不得被判为过期设备"
+    AssertTest outputRow = 5, "普通数字不得产生更新记录"
+    AssertTest recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Value = 3, _
+        "普通数字不得被覆盖"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "普通数字不得触发查询"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 12：无设备名称的行不纳入 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", vbNullString, DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-012", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not deviceRefreshResult, "无设备名称的行不得被判为过期设备"
+    AssertTest outputRow = 5, "无设备名称的行不得产生更新记录"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "无设备名称的行不得被覆盖"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 13：隐藏行不纳入 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Rows(2).Hidden = True
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-013", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not deviceRefreshResult, "隐藏行不得纳入更新范围"
+    AssertTest outputRow = 5, "隐藏行不得产生更新记录"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "隐藏行不得被覆盖"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 14：未开启受控模拟时不得出现模拟成功 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+
+    ' 默认真实适配器模式：认证与查询未就绪
+    modQueryAdapter.EnableRealAdapters
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    outputRow = 5
+    issueLog = vbNullString
+    issueCount = 0
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-014", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest deviceRefreshResult, "真实适配器未就绪时必须保留阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "真实适配器未就绪时不得写入任何日期"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "真实适配器模式下不得调用受控模拟查询"
+    ' 未就绪的具体原因取决于本机环境：没部署桥接=适配器未就绪，
+    ' 部署了没配账号=缺凭据，配了账号但连不上内网=网络超时。
+    ' 本测试断言的是不变式：记录里必须写明原因并保留阻断，不能只丢一个空结论。
+    ' 注意：本机已配置真实账号时，这一步会真的发起一次查询，耗时取决于网络。
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "适配器未就绪", vbTextCompare) > 0 Or _
+        InStr(1, summaryText, "查询失败", vbTextCompare) > 0, _
+        "正式校对结果应记录未就绪原因，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "阻断", vbTextCompare) > 0, _
+        "未就绪时必须保留阻断结论，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 15：并排设备表各取各的编号 ----------------
+    Set fixtureWorkbook = CreateSideBySideFixture( _
+        "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1), _
+        "DEV-QUERY-FAIL", "排放分析仪", DateSerial(2020, 3, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-015", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest CDate(recordSheet.Range(SIDE_LEFT_EXPIRY_COL & "2").Value) = expectedNewDate, _
+        "并排设备表：左表应按本表编号查询并更新"
+    AssertTest CDate(recordSheet.Range(SIDE_RIGHT_EXPIRY_COL & "2").Value) = DateSerial(2020, 3, 1), _
+        "并排设备表：右表必须按本表编号查询，查询失败时保留原值"
+    AssertTest deviceRefreshResult, "并排设备表：右表查询失败时须保留阻断"
+    AssertTest issueCount = 1, _
+        "并排设备表：只应右表计入阻断计数，当前 issueCount=" & CStr(issueCount)
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 16：预算耗尽不得丢弃同轮已查到的结果 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DUP-DEVICE", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "DUP-DEVICE", "底盘测功机", DateSerial(2021, 3, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    ' 先只处理第 2 行，让本轮缓存里存下 DUP-DEVICE 的成功结果
+    deviceRefreshResult = RunRefreshSection(recordSheet, resultSheet, "R-016", _
+        testEndDate, 1, 2, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "预算测试16：首个区段必须写回查询到的新日期"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "预算测试16：首个区段应发起一次查询"
+
+    ' 同一轮内预算耗尽：不得再发起新查询，但缓存里已有的成功结果必须继续使用
+    modQueryAdapter.StartRoundBudget 0
+    deviceRefreshResult = RunRefreshSection(recordSheet, resultSheet, "R-016", _
+        testEndDate, 1, 20, outputRow, issueLog, issueCount)
+
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "预算测试16：预算耗尽后不得发起新查询"
+    AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, _
+        "预算测试16：预算耗尽也必须复用同轮已查到的结果"
+    AssertTest Not deviceRefreshResult, _
+        "预算测试16：复用同轮成功结果后不应阻断"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 17：更新记录必须登记查询时间 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "DEV-QUERY-FAIL", "排放分析仪", DateSerial(2020, 6, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-017", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "查询时间：", vbTextCompare) > 0, _
+        "更新成功的记录必须登记查询时间，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "查询时间：", vbTextCompare) > 0, _
+        "查询失败的记录同样必须登记查询时间，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 18：国环设备编号不得用于查询 ----------------
+    Set fixtureWorkbook = CreateNationalNumberFixture( _
+        "NORMAL-DEVICE", "底盘测功机", "DEV-QUERY-FAIL", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-018", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "DEV-QUERY-FAIL", vbTextCompare) > 0, _
+        "取号必须使用设备编号列，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "NORMAL-DEVICE", vbTextCompare) = 0, _
+        "取号不得使用国环设备编号列，当前=" & summaryText
+    AssertTest CDate(recordSheet.Range(NAT_EXPIRY_COL & "2").Value) = DateSerial(2020, 1, 1), _
+        "按设备编号查询失败时必须保留原值"
+    AssertTest deviceRefreshResult, "按设备编号查询失败时须保留阻断"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 19：只有 RDE 车载排放部件编号取前缀主编号 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "VMJ9GFUB-GS/" & vbLf & "200702CL/" & vbLf & "8060HT2286/" & vbLf & "AA19093838", _
+        "车载颗粒物排放测试系统", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "VMJ9GFUB-PN", "车载式排放PN测试仪", DateSerial(2020, 2, 1)
+    ' 非 RDE 编号一律原样送查：数字结尾的是独立设备，斜杠是编号本身的一部分
+    AppendDeviceRow recordSheet, 4, "12100051-2", "电子天平", DateSerial(2020, 3, 1)
+    AppendDeviceRow recordSheet, 5, "51527065/0221", "轮胎气压表", DateSerial(2020, 4, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-019", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB;", vbTextCompare) > 0, _
+        "多段编号必须只取前缀主编号，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB;", vbTextCompare) > 0, _
+        "部件后缀编号必须归一化到前缀主编号，当前=" & summaryText
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 3, _
+        "归一化后同一台设备同轮只查一次，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    summaryText = CStr(resultSheet.Cells(7, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：12100051-2;", vbTextCompare) > 0, _
+        "以数字结尾的编号必须原样保留，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(8, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：51527065/0221;", vbTextCompare) > 0, _
+        "非 RDE 编号含斜杠时必须原样保留，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 20：并排表右表缺编号列时不得借用左表编号 ----------------
+    Set fixtureWorkbook = CreatePartialSideBySideFixture( _
+        "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1), _
+        "排放分析仪", DateSerial(2020, 3, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-020", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest CDate(recordSheet.Range(PARTIAL_LEFT_EXPIRY_COL & "2").Value) = _
+        expectedNewDate, "缺列并排表：左表应按本表编号查询并更新"
+    AssertTest CDate(recordSheet.Range(PARTIAL_RIGHT_EXPIRY_COL & "2").Value) = _
+        DateSerial(2020, 3, 1), _
+        "缺列并排表：右表没有编号列时必须保留原值，不得写入左表设备的日期"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "缺列并排表：右表不得借左表编号发起查询，当前查询次数=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    AssertTest deviceRefreshResult, "缺列并排表：右表缺编号必须保留阻断"
+    AssertTest issueCount = 1, _
+        "缺列并排表：右表缺编号应计入一条阻断，当前 issueCount=" & CStr(issueCount)
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "未填设备编号", vbTextCompare) > 0, _
+        "缺列并排表：右表应登记未填设备编号，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 21：同一张表并列两个有效期列仍按本表编号查询 ----------------
+    Set fixtureWorkbook = CreateDualExpiryFixture( _
+        "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1), DateSerial(2020, 2, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-021", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest CDate(recordSheet.Range(DUAL_INSPECT_COL & "2").Value) = expectedNewDate, _
+        "并列双有效期：检定有效期应按本表编号更新"
+    AssertTest CDate(recordSheet.Range(DUAL_CALIBRATE_COL & "2").Value) = expectedNewDate, _
+        "并列双有效期：校准有效期应按本表编号更新"
+    AssertTest Not deviceRefreshResult, _
+        "并列双有效期：编号可读且新日期有效时不应阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "NORMAL-DEVICE", vbTextCompare) > 0, _
+        "并列双有效期：第二个有效期列不得把本表编号判成跨表，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 全部通过 ----------------
+    modQueryAdapter.EnableRealAdapters
+    RunDeviceExpiryRefreshSelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    If Not fixtureWorkbook Is Nothing Then fixtureWorkbook.Close SaveChanges:=False
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunDeviceExpiryRefreshSelfTests = "FAIL: " & _
+        CStr(failureNumber) & " - " & failureText
+End Function
+
+' ============ 票据 07 适配器与时间预算验证 ============
+
+' 受控适配器场景（验收条件 6：受控成功、异常与未就绪响应）
+Public Function RunAdapterControlledTests() As String
+    Dim testInfo As Object
+    Dim queryResult As Object
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo TestFailed
+
+    ' ---- A1：适配器框架初始化，默认真实适配器 ----
+    modQueryAdapter.EnableRealAdapters
+    modQueryAdapter.InitializeQueryAdapters
+    AssertTest modQueryAdapter.IsAdapterInitialized(), "适配器初始化后应可用"
+    AssertTest modQueryAdapter.IsUsingRealAdapters(), "默认应使用真实适配器"
+    AssertTest Not modQueryAdapter.IsControlledModeEnabled(), _
+        "未显式开启时受控模拟必须关闭"
+
+    Set testInfo = CreateObject("Scripting.Dictionary")
+    testInfo("DeviceNumber") = "REAL-TEST"
+
+    ' ---- A2：真实适配器在本机拿不到真实日期时，绝不能给出成功结果 ----
+    ' 具体状态取决于本机部署：未部署桥接=ADAPTER_NOT_READY，
+    ' 已部署但没配账号=QUERY_FAILED CREDENTIAL_UNAVAILABLE。
+    ' 这里断言的是不变式本身——不回退到模拟成功。
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("REAL-TEST", testInfo)
+    AssertTest Not queryResult Is Nothing, "适配器应返回结果对象"
+    AssertTest IsRealAdapterNotReadyStatus(CStr(queryResult("Status"))), _
+        "真实适配器未就绪应返回 ADAPTER_NOT_READY 或 QUERY_FAILED，当前=" & _
+        CStr(queryResult("Status"))
+    AssertTest Not CBool(queryResult("DateAvailable")), _
+        "未就绪结果不得携带有效日期"
+
+    ' ---- A3：开启受控模拟后返回标准查询结果 ----
+    modQueryAdapter.EnableControlledAdapters
+    AssertTest modQueryAdapter.IsControlledModeEnabled(), "受控模式应已开启"
+
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("CONTROLLED-TEST", testInfo)
+    AssertTest CStr(queryResult("Status")) = modDeviceExpiryRefresh.QS_SUCCESS, _
+        "默认受控查询应返回 QUERY_SUCCESS，当前=" & CStr(queryResult("Status"))
+    AssertTest CBool(queryResult("DateAvailable")), "默认受控查询应返回有效日期"
+
+    ' ---- A4：受控 NOT_FOUND 场景 ----
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("DEV-NOT-FOUND", testInfo)
+    AssertTest CStr(queryResult("Status")) = modDeviceExpiryRefresh.QS_NOT_FOUND, _
+        "NOT-FOUND 请求应返回 DEVICE_NOT_FOUND，当前=" & CStr(queryResult("Status"))
+
+    ' ---- A5：受控 MULTI 场景 ----
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("DEV-MULTI", testInfo)
+    AssertTest CStr(queryResult("Status")) = modDeviceExpiryRefresh.QS_MULTIPLE, _
+        "MULTI 请求应返回 DEVICE_MULTIPLE_MATCHES"
+
+    ' ---- A6：受控 QUERY_FAIL 场景 ----
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("DEV-QUERY-FAIL", testInfo)
+    AssertTest CStr(queryResult("Status")) = modDeviceExpiryRefresh.QS_QUERY_FAILED, _
+        "QUERY-FAIL 请求应返回 QUERY_FAILED"
+
+    ' ---- A7：受控 NO-DATE 场景 ----
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("DEV-NO-DATE", testInfo)
+    AssertTest CStr(queryResult("Status")) = modDeviceExpiryRefresh.QS_NO_VALID_DATE, _
+        "NO-DATE 请求应返回 NO_VALID_DATE"
+
+    ' ---- A8：恢复真实适配器模式后不再提供模拟结果 ----
+    modQueryAdapter.EnableRealAdapters
+    Set queryResult = modQueryAdapter.QueryDeviceViaAdapter("CONTROLLED-TEST", testInfo)
+    AssertTest IsRealAdapterNotReadyStatus(CStr(queryResult("Status"))), _
+        "恢复真实模式后不得再返回受控模拟结果，当前=" & CStr(queryResult("Status"))
+    AssertTest Not CBool(queryResult("DateAvailable")), _
+        "恢复真实模式后不得携带有效日期"
+
+    RunAdapterControlledTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunAdapterControlledTests = "FAIL: " & CStr(failureNumber) & " - " & failureText
+End Function
+
+' 真实适配器拿不到真实日期时的合法状态：未部署桥接或缺凭据都算未就绪，
+' 但不论哪种都必须是失败态，不能是 QUERY_SUCCESS。
+Private Function IsRealAdapterNotReadyStatus(ByVal status As String) As Boolean
+    IsRealAdapterNotReadyStatus = _
+        (status = modDeviceExpiryRefresh.QS_ADAPTER_NOT_READY) Or _
+        (status = modDeviceExpiryRefresh.QS_QUERY_FAILED)
+End Function
+
+' 时间预算验证（验收条件 5：连接 3s、响应 5s、整轮 30s）
+Public Function RunBudgetControlledTests() As String
+    Dim budgetCheck As Object
+
+    On Error GoTo TestFailed
+
+    ' ---- B1：整轮 30s 预算 ----
+    modQueryAdapter.StartRoundBudget 30000
+    AssertTest modQueryAdapter.GetRoundTotalBudgetMs() = 30000, "整轮预算应为 30000ms"
+    AssertTest Not modQueryAdapter.IsRoundBudgetExpired(), "新预算不应已耗尽"
+
+    ' ---- B2：连接与响应预算在整轮预算内应充足 ----
+    AssertTest Not modQueryAdapter.IsConnectionBudgetExpired(3000), _
+        "30s 整轮预算下 3s 连接预算应充足"
+    AssertTest Not modQueryAdapter.IsResponseBudgetExpired(5000), _
+        "30s 整轮预算下 5s 响应预算应充足"
+
+    ' ---- B3：整轮剩余不足时，单次连接和响应预算判定为不可用 ----
+    modQueryAdapter.StartRoundBudget 1000
+    AssertTest modQueryAdapter.IsConnectionBudgetExpired(3000), _
+        "剩余 1s 时 3s 连接预算应判为不足"
+    AssertTest modQueryAdapter.IsResponseBudgetExpired(5000), _
+        "剩余 1s 时 5s 响应预算应判为不足"
+
+    ' ---- B4：预算耗尽后检查点返回查询失败结果 ----
+    modQueryAdapter.StartRoundBudget 0
+    Set budgetCheck = modQueryAdapter.CheckBudgetAtCheckpoint("TEST", "预算耗尽检查点")
+    AssertTest Not budgetCheck Is Nothing, "预算耗尽时检查点应返回结果"
+    AssertTest CStr(budgetCheck("Status")) = modDeviceExpiryRefresh.QS_QUERY_FAILED, _
+        "预算耗尽结果状态应为 QUERY_FAILED"
+    AssertTest modQueryAdapter.IsRoundBudgetExpired(), "0ms 预算应立即判为耗尽"
+
+    ' ---- B5：预算充足时检查点返回 Nothing ----
+    modQueryAdapter.StartRoundBudget 30000
+    Set budgetCheck = modQueryAdapter.CheckBudgetAtCheckpoint("TEST", "预算充足检查点")
+    AssertTest budgetCheck Is Nothing, "预算充足时检查点应返回 Nothing"
+
+    ' ---- B6：等待不超过剩余预算 ----
+    AssertTest modQueryAdapter.WaitWithinBudget(20), "预算充足时等待应返回 True"
+
+    RunBudgetControlledTests = "PASS"
+    Exit Function
+
+TestFailed:
+    RunBudgetControlledTests = "FAIL: " & CStr(Err.Number) & " - " & Err.Description
+End Function
+
+' 凭据接口验证（验收条件 2：凭据来自系统凭据管理器）
+' 本测试不写入真实凭据，只验证"凭据不可用即未就绪"的不变式
+Public Function RunCredentialTests() As String
+    Dim cred As Object
+    Dim encoded As String
+    Dim tempCredPath As String
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo TestFailed
+
+    ' ---- C1：Base64 往返（凭据经标准输入传递的编码基础） ----
+    encoded = modQueryAdapter.ToBase64Unicode("a'b c-测试")
+    AssertTest Len(encoded) > 0, "Base64 编码不应为空"
+    AssertTest modQueryAdapter.FromBase64Unicode(encoded) = "a'b c-测试", _
+        "Base64 往返必须还原原文"
+
+    ' ---- C2：清除缓存后仍按系统凭据管理器结果判断 ----
+    modQueryAdapter.ClearCredentialCache
+
+    ' ---- C3：凭据读取结果与适配器就绪状态一致 ----
+    Set cred = modQueryAdapter.GetQueryCredential()
+    If cred Is Nothing Then
+        AssertTest Not modQueryAdapter.IsCredentialConfigured(), _
+            "读不到凭据时 IsCredentialConfigured 应为 False"
+    Else
+        AssertTest cred.Exists("UserName") And cred.Exists("PasswordAvailable"), _
+            "凭据结果必须包含 UserName 与 PasswordAvailable"
+    End If
+
+    ' ---- C4：共享凭据文件优先于系统凭据管理器 ----
+    ' 只写临时目录，不碰真实部署目录，也不读真实凭据
+    tempCredPath = Environ$("TEMP") & "\er_cred_selftest.ini"
+    WriteTempCredentialFile tempCredPath, _
+        "; 自测临时凭据" & vbCrLf & "UserName=selftest-user" & vbCrLf & "Password=p@ss w0rd"
+    modQueryAdapter.OverrideSharedCredentialPath tempCredPath
+    modQueryAdapter.ClearCredentialCache
+
+    Set cred = modQueryAdapter.GetQueryCredential()
+    AssertTest Not cred Is Nothing, "共享凭据文件存在时必须能读到凭据"
+    AssertTest CStr(cred("UserName")) = "selftest-user", _
+        "共享凭据文件的账号必须原样读出，当前=" & CStr(cred("UserName"))
+    AssertTest CStr(cred("Password")) = "p@ss w0rd", _
+        "共享凭据文件的密码必须原样读出（含空格与符号）"
+    AssertTest CBool(cred("PasswordAvailable")), "共享凭据文件有密码时应标记为可用"
+    AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
+        "凭据来源应标记为共享凭据文件，当前=" & CStr(cred("Source"))
+    AssertTest modQueryAdapter.IsCredentialConfigured(), _
+        "共享凭据文件可用时 IsCredentialConfigured 应为 True"
+    AssertTest InStr(1, modQueryAdapter.GetCredentialSourceDescription(), _
+        "selftest-user", vbTextCompare) = 0, "凭据来源描述不得回显账号"
+    AssertTest InStr(1, modQueryAdapter.GetCredentialSourceDescription(), _
+        "p@ss w0rd", vbTextCompare) = 0, "凭据来源描述不得回显密码"
+
+    ' ---- C5：缺账号的凭据文件视为无效，回退系统凭据管理器 ----
+    WriteTempCredentialFile tempCredPath, "; 只有注释与空密码" & vbCrLf & "Password=only-pwd"
+    modQueryAdapter.ClearCredentialCache
+    Set cred = modQueryAdapter.GetQueryCredential()
+    If Not cred Is Nothing Then
+        AssertTest CStr(cred("Source")) <> "SharedCredentialFile", _
+            "缺账号的凭据文件不得被采纳"
+    End If
+
+    ' ---- C6：凭据文件不存在时不报错，回退系统凭据管理器 ----
+    DeleteTempCredentialFile tempCredPath
+    modQueryAdapter.ClearCredentialCache
+    Set cred = modQueryAdapter.GetQueryCredential()
+    If Not cred Is Nothing Then
+        AssertTest CStr(cred("Source")) <> "SharedCredentialFile", _
+            "凭据文件已删除时不得再返回文件来源"
+    End If
+
+    modQueryAdapter.OverrideSharedCredentialPath vbNullString
+    modQueryAdapter.ClearCredentialCache
+
+    RunCredentialTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    DeleteTempCredentialFile tempCredPath
+    modQueryAdapter.OverrideSharedCredentialPath vbNullString
+    modQueryAdapter.ClearCredentialCache
+    On Error GoTo 0
+    RunCredentialTests = "FAIL: " & CStr(failureNumber) & " - " & failureText
+End Function
+
+' 自测辅助：按 UTF-8 写临时凭据文件
+Private Sub WriteTempCredentialFile( _
+    ByVal filePath As String, ByVal fileText As String)
+
+    Dim stream As Object
+
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = 2
+    stream.Charset = "utf-8"
+    stream.Open
+    stream.WriteText fileText
+    stream.SaveToFile filePath, 2
+    stream.Close
+End Sub
+
+Private Sub DeleteTempCredentialFile(ByVal filePath As String)
+    Dim fileSystem As Object
+
+    If filePath = vbNullString Then Exit Sub
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    If fileSystem.FileExists(filePath) Then fileSystem.DeleteFile filePath, True
+End Sub
+
+' 未就绪分支说明（验收条件 8）
+Public Function RunAdapterInfoTests() As String
+    Dim info As String
+    Dim notReadyInfo As String
+
+    On Error GoTo TestFailed
+
+    modQueryAdapter.EnableRealAdapters
+
+    info = modQueryAdapter.GetAdapterConfigDescription()
+    AssertTest Len(info) > 0, "适配器配置描述不应为空"
+    AssertTest InStr(1, info, "受控适配器", vbTextCompare) = 0, _
+        "真实适配器模式下描述不应标注为受控适配器"
+
+    notReadyInfo = modQueryAdapter.GetNotReadyAdapterInfo()
+    AssertTest InStr(1, notReadyInfo, "CalibrationBridge.Authentication") > 0, _
+        "应列出 CalibrationBridge.Authentication"
+    AssertTest InStr(1, notReadyInfo, "CalibrationBridge.DeviceQuery") > 0, _
+        "应列出 CalibrationBridge.DeviceQuery"
+    AssertTest InStr(1, notReadyInfo, "CalibrationBridge.EffectiveExpiryDate") > 0, _
+        "应列出 CalibrationBridge.EffectiveExpiryDate"
+
+    RunAdapterInfoTests = "PASS"
+    Exit Function
+
+TestFailed:
+    RunAdapterInfoTests = "FAIL: " & CStr(Err.Number) & " - " & Err.Description
+End Function
+
+' ============ 夹具与断言 ============
+
+' 创建记录单夹具：A=设备编号，B=设备名称，C=有效期，设备行从第 2 行开始
+Private Function CreateDeviceFixture( _
+    ByVal deviceNumberValue As String, _
+    ByVal deviceNameValue As String, _
+    ByVal expiryDate As Date) As Workbook
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+    Dim reportWs As Worksheet
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range(FIXTURE_NUMBER_COL & "1").Value2 = "设备编号"
+    recordWs.Range(FIXTURE_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(FIXTURE_EXPIRY_COL & "1").Value2 = "有效期"
+
+    AppendDeviceRow recordWs, 2, deviceNumberValue, deviceNameValue, expiryDate
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+
+    Set CreateDeviceFixture = wb
+End Function
+
+' 创建并排设备表夹具：左右两张设备表共用第 1 行表头，各有独立的编号/名称/有效期列
+Private Function CreateSideBySideFixture( _
+    ByVal leftNumberValue As String, _
+    ByVal leftNameValue As String, _
+    ByVal leftExpiryDate As Date, _
+    ByVal rightNumberValue As String, _
+    ByVal rightNameValue As String, _
+    ByVal rightExpiryDate As Date) As Workbook
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+    Dim reportWs As Worksheet
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range(SIDE_LEFT_NUMBER_COL & "1").Value2 = "设备编号"
+    recordWs.Range(SIDE_LEFT_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(SIDE_LEFT_EXPIRY_COL & "1").Value2 = "有效期"
+    recordWs.Range(SIDE_RIGHT_NUMBER_COL & "1").Value2 = "设备编号"
+    recordWs.Range(SIDE_RIGHT_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(SIDE_RIGHT_EXPIRY_COL & "1").Value2 = "有效期"
+
+    AppendSideDeviceRow recordWs, 2, SIDE_LEFT_NUMBER_COL, SIDE_LEFT_NAME_COL, _
+        SIDE_LEFT_EXPIRY_COL, leftNumberValue, leftNameValue, leftExpiryDate
+    AppendSideDeviceRow recordWs, 2, SIDE_RIGHT_NUMBER_COL, SIDE_RIGHT_NAME_COL, _
+        SIDE_RIGHT_EXPIRY_COL, rightNumberValue, rightNameValue, rightExpiryDate
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+
+    Set CreateSideBySideFixture = wb
+End Function
+
+Private Sub AppendSideDeviceRow( _
+    ByVal recordWs As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal numberCol As String, _
+    ByVal nameCol As String, _
+    ByVal expiryCol As String, _
+    ByVal deviceNumberValue As String, _
+    ByVal deviceNameValue As String, _
+    ByVal expiryDate As Date)
+
+    recordWs.Range(numberCol & CStr(rowIndex)).Value2 = deviceNumberValue
+    recordWs.Range(nameCol & CStr(rowIndex)).Value2 = deviceNameValue
+    recordWs.Range(expiryCol & CStr(rowIndex)).NumberFormat = "yyyy-mm-dd"
+    recordWs.Range(expiryCol & CStr(rowIndex)).Value = expiryDate
+End Sub
+
+' 创建缺列并排夹具：右表只有设备名称和有效期，没有自己的设备编号列。
+' 右设备无号可取时必须保留原值并阻断，绝不能回退去读左表的编号列。
+Private Function CreatePartialSideBySideFixture( _
+    ByVal leftNumberValue As String, _
+    ByVal leftNameValue As String, _
+    ByVal leftExpiryDate As Date, _
+    ByVal rightNameValue As String, _
+    ByVal rightExpiryDate As Date) As Workbook
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+    Dim reportWs As Worksheet
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range(PARTIAL_LEFT_NUMBER_COL & "1").Value2 = "设备编号"
+    recordWs.Range(PARTIAL_LEFT_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(PARTIAL_LEFT_EXPIRY_COL & "1").Value2 = "有效期"
+    recordWs.Range(PARTIAL_RIGHT_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(PARTIAL_RIGHT_EXPIRY_COL & "1").Value2 = "有效期"
+
+    recordWs.Range(PARTIAL_LEFT_NUMBER_COL & "2").Value2 = leftNumberValue
+    recordWs.Range(PARTIAL_LEFT_NAME_COL & "2").Value2 = leftNameValue
+    recordWs.Range(PARTIAL_LEFT_EXPIRY_COL & "2").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range(PARTIAL_LEFT_EXPIRY_COL & "2").Value = leftExpiryDate
+    recordWs.Range(PARTIAL_RIGHT_NAME_COL & "2").Value2 = rightNameValue
+    recordWs.Range(PARTIAL_RIGHT_EXPIRY_COL & "2").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range(PARTIAL_RIGHT_EXPIRY_COL & "2").Value = rightExpiryDate
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+
+    Set CreatePartialSideBySideFixture = wb
+End Function
+
+' 创建并列双有效期夹具：同一张表有"检定有效期"和"校准有效期"两列，
+' 两列之间没有另一张表的身份列，编号仍应从本表最左侧的设备编号列读到。
+Private Function CreateDualExpiryFixture( _
+    ByVal deviceNumberValue As String, _
+    ByVal deviceNameValue As String, _
+    ByVal inspectExpiryDate As Date, _
+    ByVal calibrateExpiryDate As Date) As Workbook
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+    Dim reportWs As Worksheet
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range(DUAL_NUMBER_COL & "1").Value2 = "设备编号"
+    recordWs.Range(DUAL_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(DUAL_INSPECT_COL & "1").Value2 = "检定有效期"
+    recordWs.Range(DUAL_CALIBRATE_COL & "1").Value2 = "校准有效期"
+
+    recordWs.Range(DUAL_NUMBER_COL & "2").Value2 = deviceNumberValue
+    recordWs.Range(DUAL_NAME_COL & "2").Value2 = deviceNameValue
+    recordWs.Range(DUAL_INSPECT_COL & "2:" & DUAL_CALIBRATE_COL & "2").NumberFormat = _
+        "yyyy-mm-dd"
+    recordWs.Range(DUAL_INSPECT_COL & "2").Value = inspectExpiryDate
+    recordWs.Range(DUAL_CALIBRATE_COL & "2").Value = calibrateExpiryDate
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+
+    Set CreateDualExpiryFixture = wb
+End Function
+
+' 创建同时带"国环设备编号"和"设备编号"两列的夹具：查询只能认设备编号列
+Private Function CreateNationalNumberFixture( _
+    ByVal nationalNumberValue As String, _
+    ByVal deviceNameValue As String, _
+    ByVal deviceNumberValue As String, _
+    ByVal expiryDate As Date) As Workbook
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+    Dim reportWs As Worksheet
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range(NAT_NATIONAL_COL & "1").Value2 = "国环设备编号"
+    recordWs.Range(NAT_NAME_COL & "1").Value2 = "设备名称"
+    recordWs.Range(NAT_NUMBER_COL & "1").Value2 = "设备编号"
+    recordWs.Range(NAT_EXPIRY_COL & "1").Value2 = "校准有效日期"
+
+    recordWs.Range(NAT_NATIONAL_COL & "2").Value2 = nationalNumberValue
+    recordWs.Range(NAT_NAME_COL & "2").Value2 = deviceNameValue
+    recordWs.Range(NAT_NUMBER_COL & "2").Value2 = deviceNumberValue
+    recordWs.Range(NAT_EXPIRY_COL & "2").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range(NAT_EXPIRY_COL & "2").Value = expiryDate
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+
+    Set CreateNationalNumberFixture = wb
+End Function
+
+' 追加一行设备记录；有效期单元格显式使用日期格式，保证具备日期语义
+Private Sub AppendDeviceRow( _
+    ByVal recordWs As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal deviceNumberValue As String, _
+    ByVal deviceNameValue As String, _
+    ByVal expiryDate As Date)
+
+    recordWs.Range(FIXTURE_NUMBER_COL & CStr(rowIndex)).Value2 = deviceNumberValue
+    recordWs.Range(FIXTURE_NAME_COL & CStr(rowIndex)).Value2 = deviceNameValue
+    recordWs.Range(FIXTURE_EXPIRY_COL & CStr(rowIndex)).NumberFormat = "yyyy-mm-dd"
+    recordWs.Range(FIXTURE_EXPIRY_COL & CStr(rowIndex)).Value = expiryDate
+End Sub
+
+' 读取夹具中某行的有效期
+Private Function ExpiryValue( _
+    ByVal recordWs As Worksheet, _
+    ByVal rowIndex As Long) As Date
+
+    ExpiryValue = CDate(recordWs.Range(FIXTURE_EXPIRY_COL & CStr(rowIndex)).Value)
+End Function
+
+' 开启受控模拟并重置一轮状态
+Private Sub PrepareControlledRound( _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    modQueryAdapter.EnableControlledAdapters
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    outputRow = 5
+    issueLog = vbNullString
+    issueCount = 0
+End Sub
+
+' 统一调用被测入口：区段固定为第 1-20 行
+Private Function RunRefresh( _
+    ByVal recordWs As Worksheet, _
+    ByVal resultWs As Worksheet, _
+    ByVal reportNumber As String, _
+    ByVal reportTestEnd As Date, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long) As Boolean
+
+    RunRefresh = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordWs, 1, 20, "Report", reportNumber, reportTestEnd, _
+        resultWs, outputRow, issueLog, issueCount)
+End Function
+
+' 指定区段范围调用被测入口，用于验证同一轮内跨区段的缓存与预算行为
+Private Function RunRefreshSection( _
+    ByVal recordWs As Worksheet, _
+    ByVal resultWs As Worksheet, _
+    ByVal reportNumber As String, _
+    ByVal reportTestEnd As Date, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long) As Boolean
+
+    RunRefreshSection = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordWs, sectionStartRow, sectionEndRow, "Report", reportNumber, reportTestEnd, _
+        resultWs, outputRow, issueLog, issueCount)
+End Function
+
+Private Sub CloseFixture(ByRef fixtureWorkbook As Workbook)
+    If fixtureWorkbook Is Nothing Then Exit Sub
+    fixtureWorkbook.Close SaveChanges:=False
+    Set fixtureWorkbook = Nothing
+End Sub
+
+Private Function CreateResultSheet(ByVal wb As Workbook) As Worksheet
+    Dim ws As Worksheet
+    Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+    ws.Name = "校对结果"
+    ws.Range("A1:J1").Value = Array( _
+        "报告表", "报告编号", "项目", "位置", "设备编号", _
+        "严重程度", "说明", "原日期", "新日期", "状态详情")
+    ws.Range("A1:J1").Font.Bold = True
+    Set CreateResultSheet = ws
+End Function
+
+Private Sub AssertTest(ByVal condition As Boolean, ByVal messageText As String)
+    If Not condition Then
+        Err.Raise vbObjectError + 3501, "modDeviceExpiryRefreshSelfTest", messageText
+    End If
+End Sub

@@ -36,6 +36,54 @@ Status: ready-for-agent
 
 ## Comments
 
+### 2026-09-12：按协议验证包第三版实现真实桥接
+
+已读取用户指定补充文档，并在桌面找到完整协议验证包。
+以其中的 MessagePack envelope、认证规则、MIDAS 参考解码器实现
+`calibration_bridge/bridge.py`，新增 `modCalibrationBridge.bas` 接入生产适配器。
+真实路径不再使用原认证、查询和日期来源占位分支。
+
+实现范围：本机凭据读取、UTF-8 Base64 登录、Cookie/apicode 会话、固定参数化设备查询、
+zlib/MessagePack/MIDAS 解码、唯一编号核验、严格日期解析、失败脱敏和整轮超时控制。
+会话只存于单设备子进程；401/403 最多重新登录一次，同轮编号去重仍由原刷新模块负责。
+
+验证结果：
+
+- Python 十项测试通过，包括实际回环 HTTP 服务的认证与查询、会话续期、参数绑定、
+  数据包损坏、空值及歧义、错误脱敏。
+- 用户提供的真实响应完成离线解码，确认 83 条记录、60 个字段；原始业务响应未复制进仓库。
+- 六组既有 VBA 回归测试通过，另新增一组真实子进程调用测试并通过。
+- 子进程测试使用临时替身，测试后恢复原本机路径配置、删除临时脚本，不读取真实凭据。
+- 使用交互密码输入对已知设备执行真实登录查询尝试，结果为 NETWORK_TIMEOUT。
+  没有得到认证响应，因此没有证据证明本轮在线执行了参数化设备查询。
+
+原工作站可达服务的抓包证据成立。本次运行环境超时不等于服务不可用；仍需在可达内网
+完成参数化单设备查询及业务模板副本验收，本票不能标记全部完成。
+部署说明见 `calibration_bridge/README.md`；本次未修改业务工作簿或保存用户提供的密码。
+
+### 2026-09-12：桥接改写为 VBScript，去除 Python 依赖
+
+按用户要求将 `calibration_bridge/bridge.py`、`midas.py` 改写为单文件
+`calibration_bridge/bridge.vbs`，由 `cscript` 执行，仅依赖 Windows 自带组件
+（WinHTTP、MSXML、ADODB.Stream）。zlib 解压、MessagePack 编解码、MIDAS 解析、
+严格日期解析均为纯 VBScript 实现。Python 源码、`pyproject.toml`、`uv.lock` 与虚拟环境已移除。
+
+接口变更：
+
+- `modCalibrationBridge.ConfigureCalibrationBridge(scriptPath, host, port)` 去掉解释器路径参数；
+  新增 `ProbeCalibrationService`、`IsCalibrationBridgeReady`、`GetCalibrationBridgeScriptPath`。
+- 凭据改由 `modQueryAdapter.GetQueryCredential` 每轮读取一次并经标准输入传给子进程；
+  读取失败的结果同样按轮缓存。新增仅供自测的 `OverrideRoundCredential`。
+- 标准输入/输出中的设备编号、账号、密码改为 UTF-16LE Base64，避免控制台代码页破坏非 ASCII。
+- `RunCalibrationBridgeProcessSelfTests` 不再需要参数，改用临时 VBScript 替身。
+
+审查中发现并修正的问题：本系统日期字段实际为 `yyyymmdd` 字符串（见验证包 decoded_devices.csv），
+Python 版依赖 `date.fromisoformat` 隐式接受该格式，VBScript 版改为显式支持。
+
+验证：真实 19053 字节响应离线解码得到 83 条记录、60 个字段，约 0.1 秒；
+本机回环替身服务下 34 个场景全部通过。VBA 自测需在 Excel 中运行，本次未执行。
+在线单设备查询仍待可达内网完成。
+
 本版本根据用户“解除限制，重新生成票据”的要求修订。
 保留编号及已有链接身份；旧版内容单独保存为历史快照，不作为当前依赖或授权依据。
 本票验收条件尚未执行，分诊就绪仍须遵循列出的前置依赖。

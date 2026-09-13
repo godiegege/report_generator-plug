@@ -1,0 +1,10 @@
+[
+  {
+    "test": "ReviewMissingEmbeddedCache",
+    "result": "returnedPath=True; fileExists=False"
+  },
+  {
+    "test": "ReviewChangedEmbeddedCache",
+    "result": "sameLength=True; corruptedContentReused=True"
+  }
+]

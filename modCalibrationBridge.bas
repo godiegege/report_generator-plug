@@ -5,8 +5,15 @@ Option Private Module
 '==========================================================================
 ' 生产查询桥接（VBScript 版）
 '
-' 调用工作簿旁的 calibration_bridge\bridge.vbs，由 Windows 脚本宿主 cscript 执行，
-' 不再依赖 Python 运行环境。
+' 由 Windows 脚本宿主 cscript 执行桥接脚本，不依赖 Python 运行环境。
+'
+' 脚本按三级解析，前者不存在才用后者：
+'   1) ConfigureCalibrationBridge 写入当前用户注册表的显式路径（IT 统一部署用）
+'   2) 工作簿旁的 calibration_bridge\bridge.vbs
+'   3) modCalibrationBridgeScript 中的内嵌副本，首次使用时释放到
+'      %LOCALAPPDATA%\EmissionReport\bridge\<脚本SHA-1前16位>\bridge.vbs
+' 因此工作簿可以单独复制到任何目录使用，不必带着 calibration_bridge 文件夹。
+' 共享凭据文件 credential.ini 只在"已部署目录"里找，不跟随内嵌释放目录。
 '
 ' 凭据由 modQueryAdapter 每轮从 Windows 凭据管理器读取一次（运行时缓存），
 ' 与设备编号一起以 UTF-16LE Base64 编码经标准输入传给桥接进程；
@@ -25,6 +32,16 @@ Private Const PROBE_BUDGET_MS As Long = 8000
 Private Const BRIDGE_LAUNCH_FAILED As Long = -1
 Private Const BRIDGE_NOT_READY As Long = -2
 Private Const BRIDGE_TIMED_OUT As Long = -3
+
+' 内嵌脚本释放目录（%LOCALAPPDATA% 下），按脚本 SHA-1 分目录，脚本一变就落到新目录
+Private Const EMBEDDED_CACHE_RELATIVE As String = "\EmissionReport\bridge\"
+
+' ADODB.Stream 常量（后期绑定，不引用类型库）
+Private Const ADO_TYPE_BINARY As Long = 1
+Private Const ADO_SAVE_OVERWRITE As Long = 2
+
+' 本次 Excel 会话已释放并校验过的内嵌脚本路径，避免每台设备都重复写盘
+Private mEmbeddedScriptPath As String
 
 ' 脚本路径和服务地址保存到当前用户注册表，不随工作簿传播；不保存任何凭据。
 Public Sub ConfigureCalibrationBridge( _
@@ -45,19 +62,223 @@ Public Sub ConfigureCalibrationBridge( _
     On Error GoTo 0
 End Sub
 
-' 当前生效的脚本路径（默认工作簿旁的 calibration_bridge\bridge.vbs）
+' 已部署脚本路径：注册表显式配置优先，其次工作簿旁的 calibration_bridge\bridge.vbs。
+' 两者都不存在时返回空串——此时由内嵌副本兜底，本函数不做释放，保持无副作用。
 Public Function GetCalibrationBridgeScriptPath() As String
-    GetCalibrationBridgeScriptPath = GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Script", _
-        ThisWorkbook.Path & "\calibration_bridge\bridge.vbs")
+    Dim fileSystem As Object
+    Dim configuredPath As String
+    Dim adjacentPath As String
+
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+
+    configuredPath = GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Script", vbNullString)
+    If Len(configuredPath) > 0 Then
+        If fileSystem.FileExists(configuredPath) Then
+            GetCalibrationBridgeScriptPath = configuredPath
+            Exit Function
+        End If
+    End If
+
+    If Len(ThisWorkbook.Path) > 0 Then
+        adjacentPath = ThisWorkbook.Path & "\calibration_bridge\bridge.vbs"
+        If fileSystem.FileExists(adjacentPath) Then
+            GetCalibrationBridgeScriptPath = adjacentPath
+        End If
+    End If
+End Function
+
+' 已部署的桥接目录（不含内嵌释放目录）。共享凭据文件 credential.ini 只在这里找：
+' 内嵌副本释放到本机缓存目录，把凭据也跟过去会让共享盘部署的账号失效。
+Public Function GetDeployedBridgeFolder() As String
+    Dim deployedScript As String
+    Dim separatorPos As Long
+
+    deployedScript = GetCalibrationBridgeScriptPath()
+    If Len(deployedScript) = 0 Then
+        If Len(ThisWorkbook.Path) > 0 Then
+            GetDeployedBridgeFolder = ThisWorkbook.Path & "\calibration_bridge\"
+        End If
+        Exit Function
+    End If
+
+    separatorPos = InStrRev(deployedScript, "\")
+    If separatorPos = 0 Then Exit Function
+    GetDeployedBridgeFolder = Left$(deployedScript, separatorPos)
+End Function
+
+' 实际交给 cscript 的脚本路径：已部署副本优先，都没有时释放内嵌副本。
+' 返回空串表示脚本不可用（内嵌释放也失败）。
+Public Function ResolveBridgeScriptPath() As String
+    Dim deployedScript As String
+
+    deployedScript = GetCalibrationBridgeScriptPath()
+    If Len(deployedScript) > 0 Then
+        ResolveBridgeScriptPath = deployedScript
+        Exit Function
+    End If
+
+    ResolveBridgeScriptPath = MaterializeEmbeddedBridgeScript()
+End Function
+
+' 当前脚本来源描述（诊断与设置界面用，不含任何凭据）。
+' materializeIfNeeded = False 时不触发内嵌释放，只说明"将在首次查询时释放"，
+' 避免每次打开工作流就往磁盘写一次脚本。
+Public Function GetCalibrationBridgeSourceDescription( _
+    Optional ByVal materializeIfNeeded As Boolean = True) As String
+
+    Dim deployedScript As String
+    Dim embeddedPath As String
+
+    deployedScript = GetCalibrationBridgeScriptPath()
+    If Len(deployedScript) > 0 Then
+        If StrComp(deployedScript, _
+            GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Script", vbNullString), _
+            vbTextCompare) = 0 Then
+
+            GetCalibrationBridgeSourceDescription = "已配置路径（" & deployedScript & "）"
+        Else
+            GetCalibrationBridgeSourceDescription = "工作簿旁目录（" & deployedScript & "）"
+        End If
+        Exit Function
+    End If
+
+    ' 不允许释放时，缓存失效等同于还没释放：只说明将在首次查询时释放，不写盘
+    If Not materializeIfNeeded Then
+        If Not IsEmbeddedScriptFileUsable(mEmbeddedScriptPath) Then
+            GetCalibrationBridgeSourceDescription = "内嵌副本（首次查询时释放到本机缓存目录）"
+            Exit Function
+        End If
+    End If
+
+    embeddedPath = MaterializeEmbeddedBridgeScript()
+    If Len(embeddedPath) = 0 Then
+        GetCalibrationBridgeSourceDescription = "不可用（内嵌脚本释放失败）"
+    Else
+        GetCalibrationBridgeSourceDescription = "内嵌副本（" & embeddedPath & "）"
+    End If
 End Function
 
 ' 桥接程序与脚本宿主是否就绪
 Public Function IsCalibrationBridgeReady() As Boolean
-    Dim fileSystem As Object
-    Set fileSystem = CreateObject("Scripting.FileSystemObject")
-    IsCalibrationBridgeReady = fileSystem.FileExists(ScriptHostPath()) And _
-        fileSystem.FileExists(GetCalibrationBridgeScriptPath())
+    If Not CreateObject("Scripting.FileSystemObject").FileExists(ScriptHostPath()) Then
+        Exit Function
+    End If
+    IsCalibrationBridgeReady = (Len(ResolveBridgeScriptPath()) > 0)
 End Function
+
+' 把内嵌脚本释放到 %LOCALAPPDATA%\EmissionReport\bridge\<sha1>\bridge.vbs。
+' 目录名带脚本哈希，升级后自动落到新目录，不会复用旧副本；
+' 同一会话只释放一次，字节数不符视为释放失败，不返回半截脚本；
+' 复用前校验缓存文件，缓存被清理或截断时重新释放。
+' 仅供自测：跳过部署副本和缓存，实际执行内嵌脚本写盘。
+Public Function MaterializeEmbeddedBridgeScriptForSelfTest() As String
+    MaterializeEmbeddedBridgeScriptForSelfTest = MaterializeEmbeddedBridgeScript(True)
+End Function
+
+' 仅供自测：走正常缓存分支，用于验证缓存失效后会重新释放。
+Public Function MaterializeEmbeddedBridgeScriptCachedForSelfTest() As String
+    MaterializeEmbeddedBridgeScriptCachedForSelfTest = MaterializeEmbeddedBridgeScript()
+End Function
+
+Private Function MaterializeEmbeddedBridgeScript( _
+    Optional ByVal forceWrite As Boolean = False) As String
+    Dim fileSystem As Object
+    Dim folderPath As String
+    Dim filePath As String
+    Dim localAppData As String
+
+    ' 会话缓存只在文件仍然有效时复用：缓存目录被清理后必须重新释放，
+    ' 否则就绪检查通过但后续查询会一直失败
+    If Not forceWrite And Len(mEmbeddedScriptPath) > 0 Then
+        If IsEmbeddedScriptFileUsable(mEmbeddedScriptPath) Then
+            MaterializeEmbeddedBridgeScript = mEmbeddedScriptPath
+            Exit Function
+        End If
+        mEmbeddedScriptPath = vbNullString
+    End If
+
+    On Error GoTo MaterializeFailed
+
+    localAppData = Environ$("LOCALAPPDATA")
+    If Len(localAppData) = 0 Then Exit Function
+
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    folderPath = localAppData & EMBEDDED_CACHE_RELATIVE & _
+        Left$(modCalibrationBridgeScript.BRIDGE_SCRIPT_SHA1, 16)
+    EnsureFolderTree fileSystem, folderPath
+    filePath = folderPath & "\bridge.vbs"
+
+    ' 已释放且字节数一致就直接复用，不必每轮重写
+    If Not forceWrite Then
+        If IsEmbeddedScriptFileUsable(filePath) Then
+            mEmbeddedScriptPath = filePath
+            MaterializeEmbeddedBridgeScript = filePath
+            Exit Function
+        End If
+    End If
+
+    WriteEmbeddedScriptFile filePath
+
+    If Not fileSystem.FileExists(filePath) Then GoTo MaterializeFailed
+    If FileLen(filePath) <> modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES Then
+        GoTo MaterializeFailed
+    End If
+
+    mEmbeddedScriptPath = filePath
+    MaterializeEmbeddedBridgeScript = filePath
+    Exit Function
+
+MaterializeFailed:
+    MaterializeEmbeddedBridgeScript = vbNullString
+End Function
+
+' 缓存副本是否仍可复用：文件存在且字节数与内嵌脚本一致。
+' 自带错误处理，磁盘异常时按不可用处理，不影响调用方的错误分支。
+Private Function IsEmbeddedScriptFileUsable(ByVal filePath As String) As Boolean
+    Dim fileSystem As Object
+
+    If Len(filePath) = 0 Then Exit Function
+
+    On Error GoTo CheckFailed
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    If Not fileSystem.FileExists(filePath) Then Exit Function
+    IsEmbeddedScriptFileUsable = _
+        (FileLen(filePath) = modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES)
+    Exit Function
+
+CheckFailed:
+    IsEmbeddedScriptFileUsable = False
+End Function
+
+' 逐级创建目录：FileSystemObject.CreateFolder 不会自动建父目录
+Private Sub EnsureFolderTree(ByVal fileSystem As Object, ByVal folderPath As String)
+    Dim parentPath As String
+
+    If Len(folderPath) = 0 Then Exit Sub
+    If fileSystem.FolderExists(folderPath) Then Exit Sub
+
+    parentPath = fileSystem.GetParentFolderName(folderPath)
+    If Len(parentPath) > 0 Then EnsureFolderTree fileSystem, parentPath
+    fileSystem.CreateFolder folderPath
+End Sub
+
+' 按二进制写出内嵌脚本：Base64 解码后直接写字节，
+' 脚本内的 UTF-8 中文注释不经过任何代码页转换
+Private Sub WriteEmbeddedScriptFile(ByVal filePath As String)
+    Dim decoder As Object
+    Dim stream As Object
+
+    Set decoder = CreateObject("MSXML2.DOMDocument.6.0").createElement("b")
+    decoder.dataType = "bin.base64"
+    decoder.Text = modCalibrationBridgeScript.BridgeScriptBase64()
+
+    Set stream = CreateObject("ADODB.Stream")
+    stream.Type = ADO_TYPE_BINARY
+    stream.Open
+    stream.Write decoder.nodeTypedValue
+    stream.SaveToFile filePath, ADO_SAVE_OVERWRITE
+    stream.Close
+End Sub
 
 ' 生产查询入口：返回 modDeviceExpiryRefresh.CreateQueryResult 格式的结果
 Public Function QueryDevice(ByVal deviceNumber As String) As Object
@@ -75,9 +296,12 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
 
     On Error GoTo Failed
     If Not IsCalibrationBridgeReady() Then
+        ' 内嵌副本已随工作簿分发，走到这里通常是脚本宿主缺失或释放目录不可写
         Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
             deviceNumber, modDeviceExpiryRefresh.QS_ADAPTER_NOT_READY, , False, _
-            "请安装并配置本机计量查询脚本（calibration_bridge\bridge.vbs）。", _
+            "BRIDGE_NOT_READY 计量查询脚本不可用：请确认已启用 Windows 的 VBScript 功能" & _
+            "（cscript.exe 存在），且 %LOCALAPPDATA% 可写；也可用 ConfigureCalibrationBridge " & _
+            "指定已部署的 bridge.vbs。", _
             "BRIDGE_NOT_READY")
         Exit Function
     End If
@@ -220,8 +444,8 @@ Private Function RunBridgeProcess( _
     On Error GoTo LaunchFailed
 
     hostPath = ScriptHostPath()
-    scriptPath = GetCalibrationBridgeScriptPath()
-    If Not IsCalibrationBridgeReady() Then
+    scriptPath = ResolveBridgeScriptPath()
+    If Len(scriptPath) = 0 Or Not IsCalibrationBridgeReady() Then
         RunBridgeProcess = BRIDGE_NOT_READY
         Exit Function
     End If

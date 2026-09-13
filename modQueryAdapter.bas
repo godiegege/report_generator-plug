@@ -2,6 +2,38 @@ Attribute VB_Name = "modQueryAdapter"
 Option Explicit
 Option Private Module
 
+' Windows 原生凭据对话框：密码掩码输入，不经过工作表或公式解析。
+Private Type QueryCredentialUiInfo
+    cbSize As Long
+#If VBA7 Then
+    hwndParent As LongPtr
+    pszMessageText As LongPtr
+    pszCaptionText As LongPtr
+    hbmBanner As LongPtr
+#Else
+    hwndParent As Long
+    pszMessageText As Long
+    pszCaptionText As Long
+    hbmBanner As Long
+#End If
+End Type
+
+#If VBA7 Then
+Private Declare PtrSafe Function CredUIPromptForCredentialsW Lib "credui.dll" ( _
+    ByRef uiInfo As QueryCredentialUiInfo, ByVal targetName As LongPtr, _
+    ByVal reserved As LongPtr, ByVal authError As Long, _
+    ByVal userBuffer As LongPtr, ByVal userChars As Long, _
+    ByVal passwordBuffer As LongPtr, ByVal passwordChars As Long, _
+    ByRef saveChecked As Long, ByVal flags As Long) As Long
+#Else
+Private Declare Function CredUIPromptForCredentialsW Lib "credui.dll" ( _
+    ByRef uiInfo As QueryCredentialUiInfo, ByVal targetName As Long, _
+    ByVal reserved As Long, ByVal authError As Long, _
+    ByVal userBuffer As Long, ByVal userChars As Long, _
+    ByVal passwordBuffer As Long, ByVal passwordChars As Long, _
+    ByRef saveChecked As Long, ByVal flags As Long) As Long
+#End If
+
 '==========================================================================
 ' 本机查询适配器模块（票据 07）
 '
@@ -166,47 +198,62 @@ End Sub
 
 ' ============ 凭据管理 ============
 
+' 对话框不自行持久化凭据；调用方确认后沿用已有保存路径。
+Public Function PromptQueryCredential( _
+    ByRef userName As String, ByRef password As String) As Boolean
+
+    Dim info As QueryCredentialUiInfo
+    Dim caption As String
+    Dim message As String
+    Dim target As String
+    Dim userBuffer As String
+    Dim passwordBuffer As String
+    Dim saveChecked As Long
+    Dim result As Long
+
+    On Error GoTo Failed
+    password = vbNullString
+    caption = "计量系统凭据配置"
+    message = "请输入查询账号和密码，确认后保存到 Windows 凭据管理器。"
+    target = CRED_TARGET_NAME
+    userBuffer = Left$(userName, 512) & String$(513 - Len(Left$(userName, 512)), vbNullChar)
+    passwordBuffer = String$(256, vbNullChar)
+    info.cbSize = LenB(info)
+    info.hwndParent = Application.hwnd
+    info.pszMessageText = StrPtr(message)
+    info.pszCaptionText = StrPtr(caption)
+    ' GENERIC_CREDENTIALS | ALWAYS_SHOW_UI | DO_NOT_PERSIST
+    result = CredUIPromptForCredentialsW(info, StrPtr(target), 0, 0, _
+        StrPtr(userBuffer), 513, StrPtr(passwordBuffer), 256, saveChecked, &H40082)
+    If result = 1223 Then GoTo Cleanup
+    If result <> 0 Then
+        Err.Raise vbObjectError + 3540, , "凭据输入窗口失败：" & CStr(result)
+    End If
+    userName = Left$(userBuffer, InStr(userBuffer, vbNullChar) - 1)
+    password = Left$(passwordBuffer, InStr(passwordBuffer, vbNullChar) - 1)
+    PromptQueryCredential = (Len(Trim$(userName)) > 0 And Len(password) > 0)
+Cleanup:
+    passwordBuffer = String$(256, vbNullChar)
+    If Not PromptQueryCredential Then password = vbNullString
+    Exit Function
+Failed:
+    passwordBuffer = String$(256, vbNullChar)
+    password = vbNullString
+    Err.Raise vbObjectError + 3541, , "无法打开凭据输入窗口，请使用 Windows 凭据管理器配置。"
+End Function
+
 ' 首次配置：把凭据写入 Windows 凭据管理器
 ' 密码只经标准输入传给 PowerShell 辅助进程，不出现在命令行、工作簿、配置或日志中
 Public Sub ConfigureCredentialStore(Optional ByVal showSuccess As Boolean = True)
     Dim userName As String
     Dim password As String
-    Dim confirmedPwd As String
 
     On Error GoTo ConfigFailed
 
-    userName = InputBox( _
-        "请输入计量系统用户名：" & vbCrLf & _
-        "（凭据仅保存在 Windows 凭据管理器中，不会写入工作簿或日志）", _
-        "计量系统凭据配置")
-
-    If userName = vbNullString Then
-        If showSuccess Then MsgBox "已取消凭据配置。", vbInformation
-        Exit Sub
-    End If
-
-    password = InputBox( _
-        "请输入密码：" & vbCrLf & _
-        "（VBA 输入框无法掩码显示，请注意周围环境）", _
-        "计量系统凭据配置")
-
-    If password = vbNullString Then
-        If showSuccess Then MsgBox "密码不能为空，请重新配置。", vbExclamation
-        Exit Sub
-    End If
-
-    confirmedPwd = InputBox("请再次输入密码以确认：", "计量系统凭据配置")
-
-    If password <> confirmedPwd Then
-        password = vbNullString
-        confirmedPwd = vbNullString
-        MsgBox "两次输入的密码不一致，请重新配置。", vbExclamation
-        Exit Sub
-    End If
+    If Not PromptQueryCredential(userName, password) Then Exit Sub
 
     If WriteCredentialToWindowsManager(CRED_TARGET_NAME, userName, password) Then
         password = vbNullString
-        confirmedPwd = vbNullString
         ClearCredentialCache
 
         If showSuccess Then
@@ -217,7 +264,6 @@ Public Sub ConfigureCredentialStore(Optional ByVal showSuccess As Boolean = True
         End If
     Else
         password = vbNullString
-        confirmedPwd = vbNullString
         If showSuccess Then
             MsgBox "保存凭据失败。" & vbCrLf & _
                 "可以在 Windows 凭据管理器中手动添加通用凭据。" & vbCrLf & vbCrLf & _
@@ -229,9 +275,39 @@ Public Sub ConfigureCredentialStore(Optional ByVal showSuccess As Boolean = True
 
 ConfigFailed:
     password = vbNullString
-    confirmedPwd = vbNullString
     MsgBox "凭据配置过程出错：" & Err.Description, vbCritical
 End Sub
+
+' 供设置界面调用：把账号密码直接写入 Windows 凭据管理器，不弹输入框。
+' 密码只在本次调用的参数里出现，写入后立即清空运行时缓存以便下一轮生效；
+' 失败返回 False，由调用方提示，不在任何路径回显密码。
+Public Function SaveQueryCredential( _
+    ByVal userName As String, ByVal password As String) As Boolean
+
+    Dim saved As Boolean
+
+    If Len(Trim$(userName)) = 0 Or Len(password) = 0 Then Exit Function
+
+    saved = WriteCredentialToWindowsManager(CRED_TARGET_NAME, Trim$(userName), password)
+    password = vbNullString
+    If saved Then ClearCredentialCache
+
+    SaveQueryCredential = saved
+End Function
+
+' 系统凭据管理器中的目标名称（设置界面提示用）
+Public Function GetCredentialTargetName() As String
+    GetCredentialTargetName = CRED_TARGET_NAME
+End Function
+
+' 当前实际生效的查询账号名（设置界面回填用，永不回显密码）
+Public Function GetConfiguredQueryUserName() As String
+    Dim cred As Object
+
+    Set cred = LoadCredentialFromAnySource()
+    If cred Is Nothing Then Exit Function
+    GetConfiguredQueryUserName = CStr(cred("UserName"))
+End Function
 
 ' 检查凭据是否已配置（共享凭据文件或系统凭据管理器任一可用即算已配置）
 Public Function IsCredentialConfigured() As Boolean
@@ -312,21 +388,21 @@ LocalModuleFailed:
     Set ReadCredentialFromLocalModule = Nothing
 End Function
 
-' 共享凭据文件的完整路径：与 bridge.vbs 同目录
+' 共享凭据文件的完整路径：与"已部署"的 bridge.vbs 同目录。
+' 桥接脚本走内嵌释放时不把凭据带到本机缓存目录，否则共享盘上配好的账号会失效；
+' 此时退回工作簿旁的 calibration_bridge 目录，共享盘部署与单工作簿部署都能命中。
 Public Function GetSharedCredentialPath() As String
-    Dim scriptPath As String
-    Dim separatorPos As Long
+    Dim folderPath As String
 
     If mCredentialPathOverride <> vbNullString Then
         GetSharedCredentialPath = mCredentialPathOverride
         Exit Function
     End If
 
-    scriptPath = modCalibrationBridge.GetCalibrationBridgeScriptPath()
-    separatorPos = InStrRev(scriptPath, "\")
-    If separatorPos = 0 Then Exit Function
+    folderPath = modCalibrationBridge.GetDeployedBridgeFolder()
+    If Len(folderPath) = 0 Then Exit Function
 
-    GetSharedCredentialPath = Left$(scriptPath, separatorPos) & CRED_FILE_NAME
+    GetSharedCredentialPath = folderPath & CRED_FILE_NAME
 End Function
 
 ' 仅供自测：把共享凭据文件指到临时路径，空字符串恢复默认

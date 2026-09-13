@@ -19,3 +19,6 @@ modQueryCredentialLocal.bas
 
 # Python 缓存（复审脚本运行产物）
 __pycache__/
+
+# 复审探针的隔离缓存目录：脚本运行时释放的副本，不入库
+.scratch/**/isolated-cache/

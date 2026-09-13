@@ -8,12 +8,24 @@
 
 ## 安装
 
-在能访问计量服务的 Windows 电脑上，将 `calibration_bridge` 目录放在业务工作簿旁边即可。
-业务工作簿需导入当前版本的 `modCalibrationBridge.bas`、`modQueryAdapter.bas`、
-`modDeviceExpiryRefresh.bas` 和已接入更新逻辑的核心模块。
+只需在 VBA 编辑器里导入模块，**不必把 `calibration_bridge` 目录复制到工作簿旁边**：
+`bridge.vbs` 已经以 Base64 内嵌在 `modCalibrationBridgeScript.bas` 里，
+首次查询时自动释放到本机缓存目录再交给 `cscript` 执行。
+业务工作簿需导入当前版本的 `modCalibrationBridgeScript.bas`、`modCalibrationBridge.bas`、
+`modQueryAdapter.bas`、`modDeviceExpiryRefresh.bas` 和已接入更新逻辑的核心模块。
 
-默认使用工作簿旁的 `calibration_bridge\bridge.vbs`，服务默认地址 192.168.133.24，端口 8081。
-如果脚本安装在独立目录或服务地址不同，可在宏编辑器立即窗口执行以下调用，路径换成实际值：
+脚本路径按三级解析，前者不存在才用后者：
+
+1. `ConfigureCalibrationBridge` 写入当前用户注册表的显式路径（IT 统一部署用）；
+2. 工作簿旁的 `calibration_bridge\bridge.vbs`；
+3. 内嵌副本，释放到
+   `%LOCALAPPDATA%\EmissionReport\bridge\<脚本SHA-1前16位>\bridge.vbs`。
+
+释放目录名带脚本哈希：升级模块后会落到新目录，不会复用旧副本；同一 Excel 会话只释放一次，
+写出的字节数与源脚本不一致即判定释放失败，不会执行半截脚本。
+
+服务默认地址 192.168.133.24，端口 8081。脚本装在独立目录或服务地址不同时，
+在宏编辑器立即窗口执行以下调用，路径换成实际值：
 
 ```vb
 modCalibrationBridge.ConfigureCalibrationBridge _
@@ -21,10 +33,26 @@ modCalibrationBridge.ConfigureCalibrationBridge _
 ```
 
 路径和地址保存在当前用户注册表中，不随工作簿传播。
+`?modCalibrationBridge.GetCalibrationBridgeSourceDescription()` 可确认当前用的是哪一级。
+
+### 改动 bridge.vbs 后必须重新生成内嵌模块
+
+```powershell
+python tools/build_bridge_script_module.py          # 重新生成
+python tools/build_bridge_script_module.py --check  # 只校验是否一致
+```
+
+不重新生成，内嵌副本会停留在旧版本。提交前建议跑一次 `--check`。
 
 ## 查询账号
 
-按顺序取凭据，前者读不到才回退后者：
+在工作簿的**自动化设置**工作表点击“保存查询账号”，在系统凭据对话框中
+输入账号和密码。密码使用掩码显示，按原始文本保存到 Windows 凭据管理器，
+不进入工作表；前导零和等号等字符不会被 Excel 转换。B9 可预填账号，D9 不再用于输入密码，
+准备设置界面时会清理旧版 D9 的残留内容。
+旁边的"检查连接"按钮做一次不需要凭据的连通性检查，并显示当前生效的凭据来源与桥接脚本来源。
+
+底层按顺序取凭据，前者读不到才回退后者：
 
 1. **共享凭据文件** `calibration_bridge\credential.ini`（与 `bridge.vbs` 同目录）。
    复制 `credential.ini.example` 为 `credential.ini`，填入账号密码，**另存为 UTF-8**：
@@ -35,9 +63,11 @@ modCalibrationBridge.ConfigureCalibrationBridge _
    ```
 
    适合部署到内网共享盘：只配一处，所有工作站免配置；改密也只改这一处。
-2. **Windows 凭据管理器** 的 `EmissionReport_DeviceQuery` 通用凭据，
-   执行 `modQueryAdapter.ConfigureCredentialStore` 输入账号密码即可写入。
-   适合不想让密码落地成文件的单机。
+   注意这一级只在"已部署"的桥接目录里找（注册表配置路径或工作簿旁目录）；
+   桥接走内嵌释放时不会去本机缓存目录找凭据，共享盘上配好的账号不会因此失效。
+2. **Windows 凭据管理器** 的 `EmissionReport_DeviceQuery` 通用凭据。
+   用上面"自动化设置"里的按钮保存，或执行 `modQueryAdapter.ConfigureCredentialStore`
+   按提示输入。适合不想让密码落地成文件的单机。
 
 `?modQueryAdapter.GetCredentialSourceDescription()` 可确认当前实际用的是哪一个来源
 （只回显来源，不回显账号和密码）。
@@ -124,6 +154,11 @@ cscript //NoLogo calibration_bridge\bridge.vbs /decode:qymis_search_response.msg
 VBA 侧执行 `modCalibrationBridgeSelfTest.RunCalibrationBridgeProcessSelfTests` 可验证
 真实子进程调用、Base64 编号往返、失败状态保留、缺凭据短路和预算耗尽；
 该测试使用临时替身脚本和自测凭据覆盖，不读取真实凭据，不访问网络。
+
+`modCalibrationBridgeSelfTest.RunEmbeddedBridgeScriptSelfTests` 验证内嵌副本：
+Base64 解码字节数与声明一致、强制跳过部署副本和缓存重新释放、缓存路径正确、释放后文件完整、释放出的脚本能被 `cscript` 真正执行
+（空标准输入走本地 `CONFIG_INVALID` 分支，不联网）、已配置路径优先于内嵌副本，
+以及共享凭据文件不会被指到内嵌释放目录。
 
 内网在线的参数化单设备查询仍需在可达环境完成；代码接入与离线验证不等同于生产联调通过。
 

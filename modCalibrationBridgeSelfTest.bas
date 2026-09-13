@@ -5,7 +5,7 @@ Option Explicit
 ' 测试结束恢复本机脚本路径配置、删除临时脚本、清除自测凭据覆盖。
 Public Function RunCalibrationBridgeProcessSelfTests() As String
     Dim keys As Variant
-    Dim oldValues(0 To 2) As String
+    Dim oldValues As Variant
     Dim keyIndex As Long
     Dim fileSystem As Object
     Dim tempScript As String
@@ -19,6 +19,7 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
 
     On Error GoTo Failed
     keys = Array("Script", "Host", "Port")
+    oldValues = Array("__MISSING__", "__MISSING__", "__MISSING__")
     For keyIndex = 0 To 2
         oldValues(keyIndex) = GetSetting("EmissionReport", "CalibrationBridge", _
             CStr(keys(keyIndex)), "__MISSING__")
@@ -120,25 +121,191 @@ Failed:
     failureText = CStr(Err.Number) & " - " & Err.Description
     RunCalibrationBridgeProcessSelfTests = "FAIL: " & failureText
 Cleanup:
+    ' 同上：清理放进独立过程，失败路径上的清理错误不会升级成模态对话框
+    SafeCloseTextStream output
+    SafeDeleteFile tempScript
+    SafeDeleteFile callLog
+    If saved Then RestoreBridgeSettings keys, oldValues
+    SafeResetAdapters
+End Function
+
+Private Sub SafeResetAdapters()
     On Error Resume Next
-    If Not output Is Nothing Then output.Close
-    If tempScript <> vbNullString Then fileSystem.DeleteFile tempScript
-    If callLog <> vbNullString Then fileSystem.DeleteFile callLog
-    If saved Then
-        For keyIndex = 0 To 2
-            If oldValues(keyIndex) = "__MISSING__" Then
-                DeleteSetting "EmissionReport", "CalibrationBridge", CStr(keys(keyIndex))
-            Else
-                SaveSetting "EmissionReport", "CalibrationBridge", _
-                    CStr(keys(keyIndex)), oldValues(keyIndex)
-            End If
-        Next keyIndex
-    End If
     modQueryAdapter.ClearCredentialCache
     modQueryAdapter.EnableRealAdapters
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     On Error GoTo 0
+End Sub
+
+' 内嵌桥接脚本自测：验证 Base64 完整性、释放结果、真实可执行性和解析优先级。
+' 不访问网络，不读写真实凭据；用无效标准输入让脚本走本地 CONFIG_INVALID 分支。
+Public Function RunEmbeddedBridgeScriptSelfTests() As String
+    Dim keys As Variant
+    Dim oldValues As Variant
+    Dim keyIndex As Long
+    Dim saved As Boolean
+    Dim fileSystem As Object
+    Dim decoder As Object
+    Dim decodedBytes As Long
+    Dim scriptPath As String
+    Dim recoveredPath As String
+    Dim placeholderPath As String
+    Dim placeholderFile As Object
+    Dim shell As Object
+    Dim process As Object
+    Dim stdOutText As String
+    Dim failureText As String
+
+    On Error GoTo Failed
+
+    keys = Array("Script", "Host", "Port")
+    oldValues = Array("__MISSING__", "__MISSING__", "__MISSING__")
+    For keyIndex = 0 To 2
+        oldValues(keyIndex) = GetSetting("EmissionReport", "CalibrationBridge", _
+            CStr(keys(keyIndex)), "__MISSING__")
+    Next keyIndex
+    saved = True
+
+    ' 1. 内嵌 Base64 解码后的字节数与生成脚本声明的一致
+    Set decoder = CreateObject("MSXML2.DOMDocument.6.0").createElement("b")
+    decoder.dataType = "bin.base64"
+    decoder.Text = modCalibrationBridgeScript.BridgeScriptBase64()
+    decodedBytes = UBound(decoder.nodeTypedValue) - LBound(decoder.nodeTypedValue) + 1
+    If decodedBytes <> modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES Then
+        Err.Raise vbObjectError + 3530, , _
+            "内嵌脚本字节数不符，请重新运行 tools/build_bridge_script_module.py：" & _
+            CStr(decodedBytes) & " / " & CStr(modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES)
+    End If
+
+    ' 2. 强制写出内嵌副本，不受部署目录或既有缓存影响。
+    SafeDeleteBridgeSetting "Script"
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    scriptPath = modCalibrationBridge.MaterializeEmbeddedBridgeScriptForSelfTest()
+    If StrComp(scriptPath, Environ$("LOCALAPPDATA") & _
+        "\EmissionReport\bridge\" & _
+        Left$(modCalibrationBridgeScript.BRIDGE_SCRIPT_SHA1, 16) & "\bridge.vbs", _
+        vbTextCompare) <> 0 Then
+        Err.Raise vbObjectError + 3537, , "自测未使用内嵌缓存目录。"
+    End If
+    If Len(scriptPath) = 0 Then
+        Err.Raise vbObjectError + 3531, , "内嵌脚本释放失败，未得到可用脚本路径。"
+    End If
+    If Not fileSystem.FileExists(scriptPath) Then
+        Err.Raise vbObjectError + 3532, , "释放后的脚本文件不存在：" & scriptPath
+    End If
+    If FileLen(scriptPath) <> modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES Then
+        Err.Raise vbObjectError + 3533, , "释放后的脚本字节数不符：" & CStr(FileLen(scriptPath))
+    End If
+
+    ' 3. 释放出来的脚本必须能被 cscript 真正执行：
+    '    空标准输入会走 CONFIG_INVALID 分支，全程不联网
+    Set shell = CreateObject("WScript.Shell")
+    Set process = shell.Exec(Chr$(34) & Environ$("SystemRoot") & _
+        "\System32\cscript.exe" & Chr$(34) & " //NoLogo //E:VBScript //T:20 " & _
+        Chr$(34) & scriptPath & Chr$(34))
+    process.StdIn.Close
+    ' 直接读到流结束：子进程退出即返回，不做 Status 轮询，
+    ' 脚本自身卡住时由 cscript 的 //T:20 兜底结束，等待始终有上界。
+    stdOutText = process.StdOut.ReadAll
+    If InStr(1, stdOutText, "<result>", vbTextCompare) = 0 Or _
+       InStr(1, stdOutText, "CONFIG_INVALID", vbTextCompare) = 0 Then
+        Err.Raise vbObjectError + 3534, , _
+            "释放出的脚本未能正常执行，标准输出：" & Left$(stdOutText, 200)
+    End If
+
+    ' 4. 已部署副本优先于内嵌副本：配置一个占位脚本后必须解析到它
+    placeholderPath = fileSystem.BuildPath(fileSystem.GetSpecialFolder(2), _
+        Replace(fileSystem.GetTempName, ".tmp", ".vbs"))
+    Set placeholderFile = fileSystem.CreateTextFile(placeholderPath, True, False)
+    placeholderFile.WriteLine "' placeholder"
+    placeholderFile.Close
+    Set placeholderFile = Nothing
+
+    modCalibrationBridge.ConfigureCalibrationBridge placeholderPath, "localhost", 8081
+    If StrComp(modCalibrationBridge.ResolveBridgeScriptPath(), placeholderPath, _
+        vbTextCompare) <> 0 Then
+
+        Err.Raise vbObjectError + 3535, , "已配置路径未优先于内嵌副本。"
+    End If
+
+    ' 5. 共享凭据文件不得跟到内嵌释放目录：否则共享盘上配好的账号会静默失效
+    SafeDeleteBridgeSetting "Script"
+    If InStr(1, modQueryAdapter.GetSharedCredentialPath(), _
+        Environ$("LOCALAPPDATA") & "\EmissionReport\bridge\", vbTextCompare) > 0 Then
+
+        Err.Raise vbObjectError + 3536, , "共享凭据文件被指到了内嵌脚本释放目录。"
+    End If
+
+    ' 6. 缓存失效回归：缓存文件被清理后必须重新释放，不能返回已不存在的旧路径
+    scriptPath = modCalibrationBridge.MaterializeEmbeddedBridgeScriptForSelfTest()
+    If Len(scriptPath) = 0 Then
+        Err.Raise vbObjectError + 3538, , "缓存失效回归准备失败，未得到内嵌脚本路径。"
+    End If
+    fileSystem.DeleteFile scriptPath
+    recoveredPath = _
+        modCalibrationBridge.MaterializeEmbeddedBridgeScriptCachedForSelfTest()
+    If Len(recoveredPath) = 0 Then
+        Err.Raise vbObjectError + 3539, , "缓存文件被清理后未能重新释放内嵌脚本。"
+    End If
+    If Not fileSystem.FileExists(recoveredPath) Then
+        Err.Raise vbObjectError + 3542, , "缓存失效后仍返回不存在的脚本路径：" & _
+            recoveredPath
+    End If
+    If FileLen(recoveredPath) <> modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES Then
+        Err.Raise vbObjectError + 3543, , "重新释放后的脚本字节数不符：" & _
+            CStr(FileLen(recoveredPath))
+    End If
+
+    RunEmbeddedBridgeScriptSelfTests = "PASS"
+    GoTo Cleanup
+
+Failed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    RunEmbeddedBridgeScriptSelfTests = "FAIL: " & failureText
+Cleanup:
+    ' 清理动作全部放进独立过程：错误处理器处于活动状态时，
+    ' 本过程内的 On Error Resume Next 不生效，清理出错会变成无人应答的模态对话框。
+    SafeCloseTextStream placeholderFile
+    SafeDeleteFile placeholderPath
+    If saved Then RestoreBridgeSettings keys, oldValues
 End Function
+
+' DeleteSetting 在键或节不存在时抛运行时错误 5，这里按"不存在即已删除"处理
+Private Sub SafeDeleteBridgeSetting(ByVal keyName As String)
+    On Error Resume Next
+    DeleteSetting "EmissionReport", "CalibrationBridge", keyName
+    On Error GoTo 0
+End Sub
+
+Private Sub SafeDeleteFile(ByVal filePath As String)
+    If Len(filePath) = 0 Then Exit Sub
+    On Error Resume Next
+    CreateObject("Scripting.FileSystemObject").DeleteFile filePath
+    On Error GoTo 0
+End Sub
+
+Private Sub SafeCloseTextStream(ByVal textStream As Object)
+    If textStream Is Nothing Then Exit Sub
+    On Error Resume Next
+    textStream.Close
+    On Error GoTo 0
+End Sub
+
+' 恢复测试前的注册表配置；缺失项按"删除"恢复，删除本身不得再抛错
+Private Sub RestoreBridgeSettings(ByVal keys As Variant, ByVal oldValues As Variant)
+    Dim keyIndex As Long
+
+    For keyIndex = 0 To 2
+        If CStr(oldValues(keyIndex)) = "__MISSING__" Then
+            SafeDeleteBridgeSetting CStr(keys(keyIndex))
+        Else
+            On Error Resume Next
+            SaveSetting "EmissionReport", "CalibrationBridge", _
+                CStr(keys(keyIndex)), CStr(oldValues(keyIndex))
+            On Error GoTo 0
+        End If
+    Next keyIndex
+End Sub
 
 ' 替身脚本每启动一次就追加一行；文件不存在即从未启动过进程
 Private Function BridgeCallCount( _

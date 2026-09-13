@@ -1,0 +1,38 @@
+' 只在临时工作簿中追加；缓存根目录由运行脚本改为本次审查目录。
+Public Function ReviewMissingEmbeddedCache() As String
+    Dim firstPath As String
+    Dim nextPath As String
+    Dim fileSystem As Object
+
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    firstPath = MaterializeEmbeddedBridgeScript(True)
+    If Len(firstPath) = 0 Then Err.Raise 5, , "无法创建隔离缓存"
+    fileSystem.DeleteFile firstPath
+    nextPath = MaterializeEmbeddedBridgeScript()
+    ReviewMissingEmbeddedCache = "returnedPath=" & CStr(Len(nextPath) > 0) & _
+        "; fileExists=" & CStr(fileSystem.FileExists(nextPath))
+    firstPath = MaterializeEmbeddedBridgeScript(True)
+End Function
+
+Public Function ReviewChangedEmbeddedCache() As String
+    Dim firstPath As String
+    Dim nextPath As String
+    Dim fileSystem As Object
+    Dim output As Object
+    Dim inputFile As Object
+
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    firstPath = MaterializeEmbeddedBridgeScript(True)
+    If Len(firstPath) = 0 Then Err.Raise 5, , "无法创建隔离缓存"
+    Set output = fileSystem.CreateTextFile(firstPath, True, False)
+    output.Write String$(modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES, "x")
+    output.Close
+    mEmbeddedScriptPath = vbNullString
+    nextPath = MaterializeEmbeddedBridgeScript()
+    Set inputFile = fileSystem.OpenTextFile(nextPath, 1)
+    ReviewChangedEmbeddedCache = "sameLength=" & _
+        CStr(FileLen(nextPath) = modCalibrationBridgeScript.BRIDGE_SCRIPT_BYTES) & _
+        "; corruptedContentReused=" & CStr(inputFile.Read(1) = "x")
+    inputFile.Close
+    firstPath = MaterializeEmbeddedBridgeScript(True)
+End Function

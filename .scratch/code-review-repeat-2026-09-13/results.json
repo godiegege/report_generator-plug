@@ -1,0 +1,27 @@
+[
+  {
+    "test": "ReviewCredentialUiCleanup",
+    "result": "PASS",
+    "elapsedMs": 384
+  },
+  {
+    "test": "RunEmbeddedBridgeScriptSelfTests",
+    "result": "PASS",
+    "elapsedMs": 477
+  },
+  {
+    "test": "RunCalibrationBridgeProcessSelfTests",
+    "result": "PASS",
+    "elapsedMs": 1092
+  },
+  {
+    "test": "RunAdapterControlledTests",
+    "result": "PASS",
+    "elapsedMs": 772
+  },
+  {
+    "test": "RunBudgetControlledTests",
+    "result": "PASS",
+    "elapsedMs": 27
+  }
+]

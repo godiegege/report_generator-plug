@@ -162,6 +162,15 @@ Private Const CROSS_SEND_DATE_WARN_DAYS As Long = 7
 Private Const PHOTO_PREFIX As String = "AUTO_VEHICLE_PHOTO_"
 Private Const PHOTO_SOURCE_META_PREFIX As String = "AUTO_PHOTO_SOURCE="
 Private Const FIRST_CONFIG_ROW As Long = 13
+
+' 计量查询账号输入区：自动化设置第 9/10 行。
+' 第 8 行由 RemovePdfOutputFolderUi 清理，不能占用。
+Private Const QUERY_CRED_USER_CELL As String = "B9"
+Private Const QUERY_CRED_PASSWORD_CELL As String = "D9"
+Private Const QUERY_CRED_STATUS_CELL As String = "B10"
+Private Const QUERY_CRED_SAVE_BUTTON As String = "btnSaveQueryCredential"
+Private Const QUERY_CRED_CHECK_BUTTON As String = "btnCheckCalibrationBridge"
+
 Private Const LINK_ROW_BUTTON_PREFIX As String = "btnLinkSource_"
 Private Const LINK_ROW_CLEAR_PREFIX As String = "btnLinkClear_"
 Private Const LINK_PANEL_BUTTON_PREFIX As String = "btnLinkPanel_"
@@ -792,6 +801,7 @@ Private Sub BuildAutomationSettingsSheet()
     EnsurePrintButtonsOnEligibleSheets ThisWorkbook
     RemoveReportActionButtonsFromAutomationSheet ws
     RemovePdfOutputFolderUi ws
+    EnsureQueryCredentialUi ws
     ws.Activate
 
 End Sub
@@ -835,6 +845,7 @@ Public Sub PrepareWorkflowInteractionSheets()
         EnsureE7ReportConfiguration ThisWorkbook
         RemoveReportActionButtonsFromAutomationSheet ThisWorkbook.Worksheets(SETTINGS_SHEET)
         RemovePdfOutputFolderUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        EnsureQueryCredentialUi ThisWorkbook.Worksheets(SETTINGS_SHEET)
         EnsurePrintButtonsOnEligibleSheets ThisWorkbook
     End If
 
@@ -11487,6 +11498,195 @@ Private Sub RemovePdfOutputFolderUi(ByVal ws As Worksheet)
     ws.Range("B8:G8").UnMerge
     ws.Range("A8:G8").Clear
     On Error GoTo 0
+End Sub
+
+'====================================================================
+' 计量查询账号输入区（自动化设置第 9/10 行）
+'
+' 账号和密码通过系统凭据对话框输入，保存后写入 Windows 凭据管理器，
+' 因此密码不会留在工作簿里，也不会随报告归档外发。
+' 凭据读取顺序仍由 modQueryAdapter 决定：共享凭据文件 > 本地凭据模块 >
+' 系统凭据管理器；状态行显示当前实际生效的来源，避免这里填了却被前者遮蔽。
+'====================================================================
+Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
+
+    On Error GoTo SafeExit
+
+    ws.Rows("9:10").RowHeight = 22
+
+    ws.Range("A9").Value2 = U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+    ws.Range("C9").Value2 = U("5BC6,7801,5728,5F39,7A97,8F93,5165")
+    ws.Range("A10").Value2 = U("51ED,636E,4E0E,6865,63A5,72B6,6001")
+
+    With ws.Range("A9:A10,C9")
+        .Font.Bold = False
+        .HorizontalAlignment = xlLeft
+        .VerticalAlignment = xlCenter
+    End With
+
+    ' 清理旧版密码输入区；新版只使用系统凭据对话框。
+    With ws.Range(QUERY_CRED_PASSWORD_CELL)
+        .ClearContents
+        .NumberFormat = "@"
+        .VerticalAlignment = xlCenter
+    End With
+
+    With ws.Range(QUERY_CRED_USER_CELL)
+        .NumberFormat = "@"
+        .VerticalAlignment = xlCenter
+    End With
+
+    On Error Resume Next
+    ws.Buttons(QUERY_CRED_SAVE_BUTTON).Delete
+    ws.Buttons(QUERY_CRED_CHECK_BUTTON).Delete
+    On Error GoTo SafeExit
+
+    AddPanelButton ws, "E9:F9", QUERY_CRED_SAVE_BUTTON, _
+        U("4FDD,5B58,67E5,8BE2,8D26,53F7"), "SaveQueryCredentialFromSettings"
+    AddPanelButton ws, "G9", QUERY_CRED_CHECK_BUTTON, _
+        U("68C0,67E5,8FDE,63A5"), "CheckCalibrationBridgeStatus"
+
+    ws.Range("B10:G10").Merge
+    With ws.Range(QUERY_CRED_STATUS_CELL)
+        .HorizontalAlignment = xlLeft
+        .VerticalAlignment = xlCenter
+        .WrapText = False
+    End With
+
+    ws.Range("A9:G10").Borders.LineStyle = xlContinuous
+
+    ' 准备阶段只写静态说明：读取凭据来源要启动 PowerShell 辅助进程，
+    ' 放在这里会让每次打开工作流都多等几秒，因此改由两个按钮按需刷新。
+    If Len(Trim$(CStr(ws.Range(QUERY_CRED_STATUS_CELL).Value2))) = 0 Then
+        ws.Range(QUERY_CRED_STATUS_CELL).Value2 = _
+            U("70B9,51FB,4FDD,5B58,67E5,8BE2,8D26,53F7,FF0C,5728,7CFB,7EDF,5F39,7A97,4E2D,8F93,5165,5BC6,7801,3002")
+    End If
+
+SafeExit:
+End Sub
+
+' 刷新状态行。materializeBridge = False 时不触发内嵌脚本释放。
+' 本函数会读取凭据来源（可能启动 PowerShell 辅助进程），只由按钮调用。
+Private Sub RefreshQueryCredentialStatus( _
+    ByVal ws As Worksheet, _
+    ByVal materializeBridge As Boolean)
+
+    Dim statusText As String
+
+    On Error Resume Next
+    statusText = U("51ED,636E,6765,6E90,FF1A") & _
+        modQueryAdapter.GetCredentialSourceDescription() & _
+        U("0020,0020,007C,0020,0020,6865,63A5,811A,672C,FF1A") & _
+        modCalibrationBridge.GetCalibrationBridgeSourceDescription(materializeBridge)
+    ws.Range(QUERY_CRED_STATUS_CELL).Value2 = statusText
+    On Error GoTo 0
+End Sub
+
+' 保存查询账号按钮：通过系统掩码对话框输入凭据，密码不进入工作表。
+Public Sub SaveQueryCredentialFromSettings()
+
+    Dim ws As Worksheet
+    Dim userName As String
+    Dim password As String
+    Dim saved As Boolean
+
+    On Error GoTo SaveFailed
+
+    EnsureChineseHelperSheetNames
+    If Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+        MsgBox U("672A,627E,5230,81EA,52A8,5316,8BBE,7F6E,5DE5,4F5C,8868,3002"), _
+               vbExclamation, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+        Exit Sub
+    End If
+
+    Set ws = ThisWorkbook.Worksheets(SETTINGS_SHEET)
+    userName = Trim$(CStr(ws.Range(QUERY_CRED_USER_CELL).Value2))
+    ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
+    If Not modQueryAdapter.PromptQueryCredential(userName, password) Then Exit Sub
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = userName
+
+    If Len(userName) = 0 Or Len(password) = 0 Then
+        MsgBox U("8BF7,5148,5728,540C,4E00,884C,586B,5199,67E5,8BE2,8D26,53F7,548C,5BC6,7801,3002"), _
+               vbExclamation, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+        Exit Sub
+    End If
+
+    saved = modQueryAdapter.SaveQueryCredential(userName, password)
+    password = vbNullString
+
+    ' 无论成败都清掉密码单元格，避免明文留在工作簿里
+    ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
+    RefreshQueryCredentialStatus ws, False
+
+    If saved Then
+        MsgBox U("8D26,53F7,5DF2,4FDD,5B58,5230,0020,0057,0069,006E,0064,006F,0077,0073,0020,51ED,636E,7BA1,7406,5668,FF0C,5BC6,7801,5355,5143,683C,5DF2,6E05,7A7A,3002") & _
+               vbCrLf & vbCrLf & _
+               U("5F53,524D,751F,6548,6765,6E90,FF1A") & _
+               modQueryAdapter.GetCredentialSourceDescription(), _
+               vbInformation, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+    Else
+        MsgBox U("4FDD,5B58,5931,8D25,3002,53EF,5728,0020,0057,0069,006E,0064,006F,0077,0073,0020,51ED,636E,7BA1,7406,5668,624B,52A8,6DFB,52A0,901A,7528,51ED,636E,FF0C,76EE,6807,540D,79F0,FF1A") & _
+               vbCrLf & modQueryAdapter.GetCredentialTargetName(), _
+               vbExclamation, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+    End If
+    Exit Sub
+
+SaveFailed:
+    password = vbNullString
+    On Error Resume Next
+    If Not ws Is Nothing Then ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
+    On Error GoTo 0
+    MsgBox U("4FDD,5B58,5931,8D25,3002,53EF,5728,0020,0057,0069,006E,0064,006F,0077,0073,0020,51ED,636E,7BA1,7406,5668,624B,52A8,6DFB,52A0,901A,7528,51ED,636E,FF0C,76EE,6807,540D,79F0,FF1A") & _
+           vbCrLf & CStr(Err.Number) & " - " & Err.Description, _
+           vbCritical, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+End Sub
+
+' "检查连接"按钮：释放并运行桥接脚本做一次不需要凭据的连通性检查
+Public Sub CheckCalibrationBridgeStatus()
+
+    Dim ws As Worksheet
+    Dim probeResult As String
+    Dim oldStatusBar As Variant
+    Dim configuredUser As String
+
+    On Error GoTo CheckFailed
+
+    EnsureChineseHelperSheetNames
+    oldStatusBar = Application.StatusBar
+    Application.StatusBar = U("8BA1,91CF,670D,52A1,8FDE,63A5,68C0,67E5")
+
+    probeResult = modCalibrationBridge.ProbeCalibrationService()
+
+    Application.StatusBar = oldStatusBar
+
+    If WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+        Set ws = ThisWorkbook.Worksheets(SETTINGS_SHEET)
+        RefreshQueryCredentialStatus ws, True
+
+        ' 账号单元格为空但本机已配置过凭据时回填账号名，密码永不回显
+        If Len(Trim$(CStr(ws.Range(QUERY_CRED_USER_CELL).Value2))) = 0 Then
+            configuredUser = modQueryAdapter.GetConfiguredQueryUserName()
+            If Len(configuredUser) > 0 Then
+                ws.Range(QUERY_CRED_USER_CELL).Value2 = configuredUser
+            End If
+        End If
+    End If
+
+    MsgBox U("8FDE,63A5,68C0,67E5,7ED3,679C,FF1A") & vbCrLf & probeResult & vbCrLf & vbCrLf & _
+           U("6865,63A5,811A,672C,FF1A") & vbCrLf & _
+           modCalibrationBridge.GetCalibrationBridgeSourceDescription(True) & vbCrLf & vbCrLf & _
+           U("51ED,636E,6765,6E90,FF1A") & _
+           modQueryAdapter.GetCredentialSourceDescription(), _
+           vbInformation, U("8BA1,91CF,670D,52A1,8FDE,63A5,68C0,67E5")
+    Exit Sub
+
+CheckFailed:
+    On Error Resume Next
+    Application.StatusBar = oldStatusBar
+    On Error GoTo 0
+    MsgBox U("8FDE,63A5,68C0,67E5,7ED3,679C,FF1A") & vbCrLf & _
+           CStr(Err.Number) & " - " & Err.Description, _
+           vbCritical, U("8BA1,91CF,670D,52A1,8FDE,63A5,68C0,67E5")
 End Sub
 
 Private Function FolderExistsSafe(ByVal folderPath As String) As Boolean

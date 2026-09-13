@@ -1,0 +1,27 @@
+﻿[
+    {
+        "test":  "ReviewCredentialUiCleanup",
+        "result":  "FAIL: injected runner check",
+        "elapsedMs":  463
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  650
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "FAIL: -2147217992 - 真实进程调用没有返回成功状态：BRIDGE_FAILED",
+        "elapsedMs":  3213
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  934
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  35
+    }
+]

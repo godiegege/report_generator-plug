@@ -1,0 +1,27 @@
+[
+  {
+    "test": "ReviewCredentialUiCleanup",
+    "result": "FAIL: injected runner check",
+    "elapsedMs": 394
+  },
+  {
+    "test": "RunEmbeddedBridgeScriptSelfTests",
+    "result": "PASS",
+    "elapsedMs": 506
+  },
+  {
+    "test": "RunCalibrationBridgeProcessSelfTests",
+    "result": "PASS",
+    "elapsedMs": 1182
+  },
+  {
+    "test": "RunAdapterControlledTests",
+    "result": "PASS",
+    "elapsedMs": 732
+  },
+  {
+    "test": "RunBudgetControlledTests",
+    "result": "PASS",
+    "elapsedMs": 24
+  }
+]

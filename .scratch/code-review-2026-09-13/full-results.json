@@ -1,0 +1,47 @@
+[
+  {
+    "test": "RunReportProofreadingCacheSelfTests",
+    "result": "PASS",
+    "elapsedMs": 614
+  },
+  {
+    "test": "RunDeviceRefreshWorkflowSelfTests",
+    "result": "PASS",
+    "elapsedMs": 2205
+  },
+  {
+    "test": "RunDeviceExpiryRefreshSelfTests",
+    "result": "FAIL: -2147218003 - 预算测试16：预算耗尽也必须复用同轮已查到的结果",
+    "elapsedMs": 2280
+  },
+  {
+    "test": "RunAdapterControlledTests",
+    "result": "PASS",
+    "elapsedMs": 733
+  },
+  {
+    "test": "RunBudgetControlledTests",
+    "result": "PASS",
+    "elapsedMs": 33
+  },
+  {
+    "test": "RunReportPackageSeamSelfTests",
+    "result": "PASS",
+    "elapsedMs": 1803
+  },
+  {
+    "test": "RunCalibrationBridgeProcessSelfTests",
+    "result": "PASS",
+    "elapsedMs": 1269
+  },
+  {
+    "test": "ReviewIncompleteParallelTable",
+    "result": "right_date=2020-01-01; queries=1; blocking=2",
+    "elapsedMs": 105
+  },
+  {
+    "test": "ReviewUnhideRowCache",
+    "result": "initial_errors=0; refresh_required=True; cached_errors=2; forced_errors=2",
+    "elapsedMs": 1552
+  }
+]

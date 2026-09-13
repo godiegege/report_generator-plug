@@ -2,46 +2,46 @@
     {
         "test":  "RunReportProofreadingCacheSelfTests",
         "result":  "PASS",
-        "elapsedMs":  579
+        "elapsedMs":  1214
     },
     {
         "test":  "RunDeviceRefreshWorkflowSelfTests",
         "result":  "PASS",
-        "elapsedMs":  2092
+        "elapsedMs":  2390
     },
     {
         "test":  "RunDeviceExpiryRefreshSelfTests",
         "result":  "PASS",
-        "elapsedMs":  1780
+        "elapsedMs":  3011
     },
     {
         "test":  "RunAdapterControlledTests",
         "result":  "PASS",
-        "elapsedMs":  9
+        "elapsedMs":  719
     },
     {
         "test":  "RunBudgetControlledTests",
         "result":  "PASS",
-        "elapsedMs":  22
+        "elapsedMs":  28
     },
     {
         "test":  "RunReportPackageSeamSelfTests",
         "result":  "PASS",
-        "elapsedMs":  1713
+        "elapsedMs":  1858
     },
     {
         "test":  "RunCalibrationBridgeProcessSelfTests",
         "result":  "PASS",
-        "elapsedMs":  1287
+        "elapsedMs":  1655
     },
     {
         "test":  "ReviewIncompleteParallelTable",
         "result":  "right_date=2020-01-01; queries=1; blocking=1",
-        "elapsedMs":  143
+        "elapsedMs":  130
     },
     {
         "test":  "ReviewUnhideRowCache",
         "result":  "initial_errors=0; refresh_required=True; cached_errors=2; forced_errors=2",
-        "elapsedMs":  1744
+        "elapsedMs":  1293
     }
 ]

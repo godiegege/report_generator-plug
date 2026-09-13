@@ -154,17 +154,33 @@ End Function
 Public Sub VerifyExcelStateRoundTrip()
 
     Dim state As Object
+    Dim failureNumber As Long
+    Dim failureText As String
+    Dim restoreFailureText As String
 
     Set state = CaptureExcelState()
     On Error GoTo RestoreState
     Application.ScreenUpdating = Not CBool(state("ScreenUpdating"))
     Application.StatusBar = "Office safety test"
+    On Error GoTo 0
+    RestoreExcelState state
+    Exit Sub
 
 RestoreState:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    Err.Clear
     RestoreExcelState state
-    If Err.Number <> 0 Then
-        Err.Raise Err.Number, "VerifyExcelStateRoundTrip", Err.Description
-    End If
+    If Err.Number <> 0 Then restoreFailureText = Err.Description
+    On Error GoTo 0
+    Err.Raise vbObjectError + 3314, "VerifyExcelStateRoundTrip", _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "6062,590D,72B6,6001,5931,8D25,FF1A") & _
+        CStr(failureNumber) & " - " & failureText & _
+        IIf(restoreFailureText = vbNullString, vbNullString, _
+            modEmissionReportCore.DecodeUnicodeText( _
+                "FF1B,6062,590D,5931,8D25,FF1A") & restoreFailureText)
 End Sub
 
 Private Sub AppendRestoreFailure( _

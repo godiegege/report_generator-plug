@@ -112,6 +112,7 @@ Private mCredentialLoaded As Boolean
 ' True=真实适配器（默认；未就绪环节显式报错）
 Private mUseRealAdapters As Boolean
 Private mModeSelected As Boolean
+Private mControlledWritebackFixtureEnabled As Boolean
 
 ' ============ 初始化与配置 ============
 
@@ -145,6 +146,7 @@ End Sub
 Public Sub EnableRealAdapters()
     mUseRealAdapters = True
     mModeSelected = True
+    mControlledWritebackFixtureEnabled = False
     EnsureRegistry
     mAdapterRegistry.RemoveAll
     RegisterRealAdapters
@@ -154,6 +156,7 @@ End Sub
 Public Sub EnableControlledAdapters()
     mUseRealAdapters = False
     mModeSelected = True
+    mControlledWritebackFixtureEnabled = False
     EnsureRegistry
     mAdapterRegistry.RemoveAll
     RegisterControlledAdapters
@@ -167,6 +170,37 @@ End Function
 ' 当前是否已显式开启受控模拟
 Public Function IsControlledModeEnabled() As Boolean
     IsControlledModeEnabled = (mModeSelected And Not mUseRealAdapters)
+End Function
+
+' 受控自测写回夹具：只在显式自测作用域内允许模拟日期写回。
+' 作用域由 Begin/End 成对管理，不随 InitializeQueryAdapters 撤销——
+' 校对入口内部会重新初始化一轮适配器，撤销标记会让自测无法跨过该入口。
+' 生产始终是真实适配器模式，IsControlledWritebackFixtureEnabled 因此恒为 False；
+' 切回真实模式或重新开启受控模式都会撤销标记。
+Public Sub BeginControlledWritebackFixture()
+    If Not IsControlledModeEnabled() Then
+        Err.Raise vbObjectError + 3542, "BeginControlledWritebackFixture", _
+            DecodeU("53D7,63A7,5199,56DE,5931,8D25,FF1A,672A,5F00,542F,53D7,63A7,6A21,62DF,3002")
+    End If
+    mControlledWritebackFixtureEnabled = True
+End Sub
+
+Public Sub EndControlledWritebackFixture()
+    mControlledWritebackFixtureEnabled = False
+End Sub
+
+Public Function IsControlledWritebackFixtureEnabled() As Boolean
+    IsControlledWritebackFixtureEnabled = _
+        (IsControlledModeEnabled() And mControlledWritebackFixtureEnabled)
+End Function
+
+' 适配器来源代码写入更新记录：REAL 或 CONTROLLED。
+Public Function GetAdapterSourceCode() As String
+    If IsControlledModeEnabled() Then
+        GetAdapterSourceCode = "CONTROLLED"
+    Else
+        GetAdapterSourceCode = "REAL"
+    End If
 End Function
 
 ' 适配器注册表是否已初始化
@@ -213,8 +247,8 @@ Public Function PromptQueryCredential( _
 
     On Error GoTo Failed
     password = vbNullString
-    caption = "计量系统凭据配置"
-    message = "请输入查询账号和密码，确认后保存到 Windows 凭据管理器。"
+    caption = DecodeU("8BA1,91CF,7CFB,7EDF,51ED,636E,914D,7F6E")
+    message = DecodeU("8BF7,8F93,5165,67E5,8BE2,8D26,53F7,548C,5BC6,7801,FF0C,786E,8BA4,540E,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002")
     target = CRED_TARGET_NAME
     userBuffer = Left$(userName, 512) & String$(513 - Len(Left$(userName, 512)), vbNullChar)
     passwordBuffer = String$(256, vbNullChar)
@@ -227,7 +261,8 @@ Public Function PromptQueryCredential( _
         StrPtr(userBuffer), 513, StrPtr(passwordBuffer), 256, saveChecked, &H40082)
     If result = 1223 Then GoTo Cleanup
     If result <> 0 Then
-        Err.Raise vbObjectError + 3540, , "凭据输入窗口失败：" & CStr(result)
+        Err.Raise vbObjectError + 3540, , _
+            DecodeU("51ED,636E,8F93,5165,7A97,53E3,5931,8D25,FF1A") & CStr(result)
     End If
     userName = Left$(userBuffer, InStr(userBuffer, vbNullChar) - 1)
     password = Left$(passwordBuffer, InStr(passwordBuffer, vbNullChar) - 1)
@@ -239,7 +274,8 @@ Cleanup:
 Failed:
     passwordBuffer = String$(256, vbNullChar)
     password = vbNullString
-    Err.Raise vbObjectError + 3541, , "无法打开凭据输入窗口，请使用 Windows 凭据管理器配置。"
+    Err.Raise vbObjectError + 3541, , _
+        DecodeU("65E0,6CD5,6253,5F00,51ED,636E,8F93,5165,7A97,53E3,FF0C,8BF7,4F7F,7528,51ED,636E,7BA1,7406,5668,914D,7F6E,3002")
 End Function
 
 ' 首次配置：把凭据写入 Windows 凭据管理器
@@ -257,17 +293,17 @@ Public Sub ConfigureCredentialStore(Optional ByVal showSuccess As Boolean = True
         ClearCredentialCache
 
         If showSuccess Then
-            MsgBox "凭据已保存到 Windows 凭据管理器。" & vbCrLf & vbCrLf & _
-                "目标名称：" & CRED_TARGET_NAME & vbCrLf & _
-                "用户名：" & userName & vbCrLf & vbCrLf & _
-                "后续查询将自动读取此凭据，无需再次输入。", vbInformation
+            MsgBox DecodeU("51ED,636E,5DF2,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002") & _
+                vbCrLf & vbCrLf & DecodeU("76EE,6807,540D,79F0,FF1A") & CRED_TARGET_NAME & vbCrLf & _
+                DecodeU("7528,6237,540D,FF1A") & userName & vbCrLf & vbCrLf & _
+                DecodeU("540E,7EED,67E5,8BE2,5C06,81EA,52A8,8BFB,53D6,6B64,51ED,636E,FF0C,65E0,9700,518D,6B21,8F93,5165,3002"), vbInformation
         End If
     Else
         password = vbNullString
         If showSuccess Then
-            MsgBox "保存凭据失败。" & vbCrLf & _
-                "可以在 Windows 凭据管理器中手动添加通用凭据。" & vbCrLf & vbCrLf & _
-                "目标名称：" & CRED_TARGET_NAME, vbExclamation
+            MsgBox DecodeU("4FDD,5B58,51ED,636E,5931,8D25,3002") & vbCrLf & _
+                DecodeU("53EF,4EE5,5728,51ED,636E,7BA1,7406,5668,4E2D,624B,52A8,6DFB,52A0,901A,7528,51ED,636E,3002") & _
+                vbCrLf & vbCrLf & DecodeU("76EE,6807,540D,79F0,FF1A") & CRED_TARGET_NAME, vbExclamation
         End If
     End If
 
@@ -275,7 +311,7 @@ Public Sub ConfigureCredentialStore(Optional ByVal showSuccess As Boolean = True
 
 ConfigFailed:
     password = vbNullString
-    MsgBox "凭据配置过程出错：" & Err.Description, vbCritical
+    MsgBox DecodeU("51ED,636E,914D,7F6E,8FC7,7A0B,51FA,9519,FF1A") & Err.Description, vbCritical
 End Sub
 
 ' 供设置界面调用：把账号密码直接写入 Windows 凭据管理器，不弹输入框。
@@ -323,17 +359,20 @@ Public Function GetCredentialSourceDescription() As String
 
     Set cred = LoadCredentialFromAnySource()
     If cred Is Nothing Then
-        GetCredentialSourceDescription = "未配置"
+        GetCredentialSourceDescription = DecodeU("672A,914D,7F6E")
         Exit Function
     End If
 
     Select Case CStr(cred("Source"))
         Case "SharedCredentialFile"
-            GetCredentialSourceDescription = "共享凭据文件（" & GetSharedCredentialPath() & "）"
+            GetCredentialSourceDescription = DecodeU("5171,4EAB,51ED,636E,6587,4EF6,FF08") & _
+                GetSharedCredentialPath() & DecodeU("FF09")
         Case "LocalCredentialModule"
-            GetCredentialSourceDescription = "本地凭据模块（" & CRED_LOCAL_MODULE & "）"
+            GetCredentialSourceDescription = DecodeU("672C,5730,51ED,636E,6A21,5757,FF08") & _
+                CRED_LOCAL_MODULE & DecodeU("FF09")
         Case Else
-            GetCredentialSourceDescription = "系统凭据管理器（" & CRED_TARGET_NAME & "）"
+            GetCredentialSourceDescription = DecodeU("7CFB,7EDF,51ED,636E,7BA1,7406,5668,FF08") & _
+                CRED_TARGET_NAME & DecodeU("FF09")
     End Select
 End Function
 
@@ -794,7 +833,9 @@ Public Function QueryDeviceViaAdapter( _
 
     If mAdapterRegistry Is Nothing Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "适配器注册表未初始化，请先调用 InitializeQueryAdapters。")
+            deviceNumber, _
+            DecodeU("9002,914D,5668,6CE8,518C,8868,672A,521D,59CB,5316,FF0C,8BF7,5148,8C03,7528") & _
+            " InitializeQueryAdapters" & DecodeU("3002"))
         Exit Function
     End If
 
@@ -808,7 +849,8 @@ Public Function QueryDeviceViaAdapter( _
     Set credResult = ExecuteCredentialAdapter()
     If Not IsAdapterReady(credResult) Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "凭据适配器未就绪：" & AdapterMessageOf(credResult))
+            deviceNumber, DecodeU("51ED,636E,9002,914D,5668,672A,5C31,7EEA,FF1A") & _
+                AdapterMessageOf(credResult))
         Exit Function
     End If
 
@@ -816,7 +858,8 @@ Public Function QueryDeviceViaAdapter( _
     Set authResult = ExecuteAuthAdapter(credResult)
     If Not IsAdapterReady(authResult) Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "认证适配器未就绪：" & AdapterMessageOf(authResult))
+            deviceNumber, DecodeU("8BA4,8BC1,9002,914D,5668,672A,5C31,7EEA,FF1A") & _
+                AdapterMessageOf(authResult))
         Exit Function
     End If
 
@@ -824,7 +867,8 @@ Public Function QueryDeviceViaAdapter( _
     Set dateSourceParams = ExecuteDateSourceMapper(deviceNumber, deviceInfo)
     If Not IsAdapterReady(dateSourceParams) Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "日期来源映射器未就绪：" & AdapterMessageOf(dateSourceParams))
+            deviceNumber, DecodeU("65E5,671F,6765,6E90,6620,5C04,5668,672A,5C31,7EEA,FF1A") & _
+                AdapterMessageOf(dateSourceParams))
         Exit Function
     End If
 
@@ -832,20 +876,21 @@ Public Function QueryDeviceViaAdapter( _
     Set queryAdapterResult = ExecuteQueryAdapter(deviceNumber, deviceInfo, dateSourceParams)
     If Not IsAdapterReady(queryAdapterResult) Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "查询适配器未就绪：" & AdapterMessageOf(queryAdapterResult))
+            deviceNumber, DecodeU("67E5,8BE2,9002,914D,5668,672A,5C31,7EEA,FF1A") & _
+                AdapterMessageOf(queryAdapterResult))
         Exit Function
     End If
 
     If Not queryAdapterResult.Exists("QueryResult") Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "查询适配器未返回查询结果。")
+            deviceNumber, DecodeU("67E5,8BE2,9002,914D,5668,672A,8FD4,56DE,67E5,8BE2,7ED3,679C,3002"))
         Exit Function
     End If
 
     Set queryResult = queryAdapterResult("QueryResult")
     If queryResult Is Nothing Then
         Set QueryDeviceViaAdapter = NotReadyQueryResult( _
-            deviceNumber, "查询适配器返回空的查询结果。")
+            deviceNumber, DecodeU("67E5,8BE2,9002,914D,5668,8FD4,56DE,7A7A,7684,67E5,8BE2,7ED3,679C,3002"))
         Exit Function
     End If
 
@@ -860,7 +905,7 @@ End Function
 
 Private Function AdapterMessageOf(ByVal adapterResult As Object) As String
     If adapterResult Is Nothing Then
-        AdapterMessageOf = "适配器返回空结果。"
+        AdapterMessageOf = DecodeU("9002,914D,5668,8FD4,56DE,7A7A,7ED3,679C,3002")
         Exit Function
     End If
     If Not adapterResult.Exists("AdapterMessage") Then Exit Function
@@ -886,7 +931,7 @@ Private Function ExecuteCredentialAdapter() As Object
             Set ExecuteCredentialAdapter = ControlledCredentialAdapter()
         Case Else
             Set ExecuteCredentialAdapter = AdapterNotReadyResult( _
-                ADAPTER_TYPE_CREDENTIAL, "未知凭据适配器实现：" & implKey)
+                ADAPTER_TYPE_CREDENTIAL, DecodeU("672A,77E5,51ED,636E,9002,914D,5668,5B9E,73B0,FF1A") & implKey)
     End Select
 End Function
 
@@ -896,7 +941,7 @@ Private Function ControlledCredentialAdapter() As Object
 
     If Not IsControlledModeEnabled() Then
         Set ControlledCredentialAdapter = AdapterNotReadyResult( _
-            ADAPTER_TYPE_CREDENTIAL, "受控模拟未开启，不提供模拟凭据。")
+            ADAPTER_TYPE_CREDENTIAL, DecodeU("53D7,63A7,6A21,62DF,672A,5F00,542F,FF0C,4E0D,63D0,4F9B,6A21,62DF,51ED,636E,3002"))
         Exit Function
     End If
 
@@ -907,7 +952,7 @@ Private Function ControlledCredentialAdapter() As Object
     result("AdapterImpl") = IMPL_CONTROLLED_CREDENTIAL
     result("UserName") = "controlled_user"
     result("PasswordAvailable") = True
-    result("AdapterMessage") = "受控凭据适配器：模拟凭据已就绪。"
+    result("AdapterMessage") = DecodeU("53D7,63A7,51ED,636E,9002,914D,5668,FF1A,6A21,62DF,51ED,636E,5DF2,5C31,7EEA,3002")
     Set ControlledCredentialAdapter = result
 End Function
 
@@ -924,7 +969,7 @@ Private Function ExecuteAuthAdapter(ByVal credResult As Object) As Object
             Set ExecuteAuthAdapter = ControlledAuthAdapter(credResult)
         Case Else
             Set ExecuteAuthAdapter = AdapterNotReadyResult( _
-                ADAPTER_TYPE_AUTH, "未知认证适配器实现：" & implKey)
+                ADAPTER_TYPE_AUTH, DecodeU("672A,77E5,8BA4,8BC1,9002,914D,5668,5B9E,73B0,FF1A") & implKey)
     End Select
 End Function
 
@@ -934,7 +979,7 @@ Private Function ControlledAuthAdapter(ByVal credResult As Object) As Object
 
     If Not IsControlledModeEnabled() Then
         Set ControlledAuthAdapter = AdapterNotReadyResult( _
-            ADAPTER_TYPE_AUTH, "受控模拟未开启，不提供模拟会话。")
+            ADAPTER_TYPE_AUTH, DecodeU("53D7,63A7,6A21,62DF,672A,5F00,542F,FF0C,4E0D,63D0,4F9B,6A21,62DF,4F1A,8BDD,3002"))
         Exit Function
     End If
 
@@ -944,7 +989,7 @@ Private Function ControlledAuthAdapter(ByVal credResult As Object) As Object
     result("AdapterType") = ADAPTER_TYPE_AUTH
     result("AdapterImpl") = IMPL_CONTROLLED_AUTH
     result("SessionExpiry") = DateAdd("n", 30, Now)
-    result("AdapterMessage") = "受控认证适配器：模拟会话已建立。"
+    result("AdapterMessage") = DecodeU("53D7,63A7,8BA4,8BC1,9002,914D,5668,FF1A,6A21,62DF,4F1A,8BDD,5DF2,5EFA,7ACB,3002")
     Set ControlledAuthAdapter = result
 End Function
 
@@ -962,7 +1007,7 @@ Private Function ExecuteDateSourceMapper( _
             Set ExecuteDateSourceMapper = ControlledDateSourceMapper(deviceNumber)
         Case Else
             Set ExecuteDateSourceMapper = AdapterNotReadyResult( _
-                ADAPTER_TYPE_DATE_MAPPER, "未知日期来源映射器实现：" & implKey)
+                ADAPTER_TYPE_DATE_MAPPER, DecodeU("672A,77E5,65E5,671F,6765,6E90,6620,5C04,5668,5B9E,73B0,FF1A") & implKey)
     End Select
 End Function
 
@@ -972,7 +1017,7 @@ Private Function ControlledDateSourceMapper(ByVal deviceNumber As String) As Obj
 
     If Not IsControlledModeEnabled() Then
         Set ControlledDateSourceMapper = AdapterNotReadyResult( _
-            ADAPTER_TYPE_DATE_MAPPER, "受控模拟未开启，不提供模拟日期来源。")
+            ADAPTER_TYPE_DATE_MAPPER, DecodeU("53D7,63A7,6A21,62DF,672A,5F00,542F,FF0C,4E0D,63D0,4F9B,6A21,62DF,65E5,671F,6765,6E90,3002"))
         Exit Function
     End If
 
@@ -985,15 +1030,18 @@ Private Function ControlledDateSourceMapper(ByVal deviceNumber As String) As Obj
     ' 对应附件规则：jddw2 = 3 → bzyqb.yqrq；其他 → bzyqsyb_max_view.yxrq
     If InStr(1, deviceNumber, "-SP", vbTextCompare) > 0 Then
         result("DateSource") = "bzyqb.yqrq"
-        result("DateSourceDescription") = "特殊标志设备（jddw2=3）：取 bzyqb.yqrq"
+        result("DateSourceDescription") = DecodeU("7279,6B8A,6807,5FD7,8BBE,5907,FF08") & _
+            "jddw2=3" & DecodeU("FF09,FF1A,53D6") & " bzyqb.yqrq"
         result("IsSpecialDevice") = True
     Else
         result("DateSource") = "bzyqsyb_max_view.yxrq"
-        result("DateSourceDescription") = "普通设备（jddw2<>3）：取 bzyqsyb_max_view.yxrq"
+        result("DateSourceDescription") = DecodeU("666E,901A,8BBE,5907,FF08") & _
+            "jddw2<>3" & DecodeU("FF09,FF1A,53D6") & " bzyqsyb_max_view.yxrq"
         result("IsSpecialDevice") = False
     End If
 
-    result("AdapterMessage") = "受控日期来源映射：" & CStr(result("DateSourceDescription"))
+    result("AdapterMessage") = DecodeU("53D7,63A7,65E5,671F,6765,6E90,6620,5C04,FF1A") & _
+        CStr(result("DateSourceDescription"))
 
     Set ControlledDateSourceMapper = result
 End Function
@@ -1016,7 +1064,7 @@ Private Function ExecuteQueryAdapter( _
                 deviceNumber, deviceInfo, dateSourceParams)
         Case Else
             Set ExecuteQueryAdapter = AdapterNotReadyResult( _
-                ADAPTER_TYPE_QUERY, "未知查询适配器实现：" & implKey)
+                ADAPTER_TYPE_QUERY, DecodeU("672A,77E5,67E5,8BE2,9002,914D,5668,5B9E,73B0,FF1A") & implKey)
     End Select
 End Function
 
@@ -1031,7 +1079,7 @@ Private Function ControlledQueryAdapter( _
 
     If Not IsControlledModeEnabled() Then
         Set ControlledQueryAdapter = AdapterNotReadyResult( _
-            ADAPTER_TYPE_QUERY, "受控模拟未开启，不提供模拟查询结果。")
+            ADAPTER_TYPE_QUERY, DecodeU("53D7,63A7,6A21,62DF,672A,5F00,542F,FF0C,4E0D,63D0,4F9B,6A21,62DF,67E5,8BE2,7ED3,679C,3002"))
         Exit Function
     End If
 
@@ -1046,11 +1094,11 @@ Private Function ControlledQueryAdapter( _
     If queryResult Is Nothing Then
         Set result("QueryResult") = modDeviceExpiryRefresh.CreateQueryResult( _
             deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-            "受控查询适配器：查询结果为空。")
-        result("AdapterMessage") = "受控查询适配器：查询返回空结果。"
+            DecodeU("53D7,63A7,67E5,8BE2,9002,914D,5668,FF1A,67E5,8BE2,7ED3,679C,4E3A,7A7A,3002"))
+        result("AdapterMessage") = DecodeU("53D7,63A7,67E5,8BE2,9002,914D,5668,FF1A,67E5,8BE2,8FD4,56DE,7A7A,7ED3,679C,3002")
     Else
         Set result("QueryResult") = queryResult
-        result("AdapterMessage") = "受控查询适配器：查询已返回结果。"
+        result("AdapterMessage") = DecodeU("53D7,63A7,67E5,8BE2,9002,914D,5668,FF1A,67E5,8BE2,5DF2,8FD4,56DE,7ED3,679C,3002")
     End If
 
     If Not dateSourceParams Is Nothing Then
@@ -1131,6 +1179,28 @@ Public Function GetRoundTotalBudgetMs() As Long
     GetRoundTotalBudgetMs = mBudgetTotalMs
 End Function
 
+' 保存/恢复整轮预算状态，供不属于校对轮次的连接探测使用。
+Public Function CaptureRoundBudgetState() As Object
+    Dim state As Object
+
+    Set state = CreateObject("Scripting.Dictionary")
+    state.CompareMode = vbTextCompare
+    state("StartTime") = mBudgetStartTime
+    state("TotalMs") = mBudgetTotalMs
+    state("Expired") = mBudgetExpired
+    state("Started") = mBudgetStarted
+    Set CaptureRoundBudgetState = state
+End Function
+
+Public Sub RestoreRoundBudgetState(ByVal state As Object)
+    If state Is Nothing Then Exit Sub
+
+    mBudgetStartTime = CDbl(state("StartTime"))
+    mBudgetTotalMs = CLng(state("TotalMs"))
+    mBudgetExpired = CBool(state("Expired"))
+    mBudgetStarted = CBool(state("Started"))
+End Sub
+
 ' 单次连接预算（默认 3s）：剩余整轮预算不足以完成一次连接时返回 True
 Public Function IsConnectionBudgetExpired( _
     Optional ByVal connectionTimeoutMs As Long = 3000) As Boolean
@@ -1190,8 +1260,9 @@ Public Function CheckBudgetAtCheckpoint( _
 
     Set CheckBudgetAtCheckpoint = modDeviceExpiryRefresh.CreateQueryResult( _
         deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "整轮查询预算已耗尽（" & CStr(mBudgetTotalMs) & "ms），" & _
-        "在【" & checkpointName & "】阶段到达上限。未完成设备保留原值。")
+        DecodeU("6574,8F6E,67E5,8BE2,9884,7B97,5DF2,8017,5C3D,FF08") & _
+        CStr(mBudgetTotalMs) & "ms" & DecodeU("FF09,FF0C") & _
+        DecodeU("5728,3010") & checkpointName & DecodeU("3011,9636,6BB5,5230,8FBE,4E0A,9650,3002,672A,5B8C,6210,8BBE,5907,4FDD,7559,539F,503C,3002"))
 End Function
 
 ' ============ 描述信息 ============
@@ -1200,20 +1271,28 @@ End Function
 Public Function GetAdapterConfigDescription() As String
     Dim sb As String
 
-    sb = "查询适配器配置：" & vbCrLf
-    sb = sb & "  - 模式：" & _
-        IIf(mUseRealAdapters, "真实适配器（默认）", "受控适配器（离线自测）") & vbCrLf
+    sb = DecodeU("67E5,8BE2,9002,914D,5668,914D,7F6E,FF1A") & vbCrLf
+    sb = sb & DecodeU("0020,0020,002D,0020,6A21,5F0F,FF1A") & _
+        IIf(mUseRealAdapters, DecodeU("771F,5B9E,9002,914D,5668,FF08,9ED8,8BA4,FF09"), _
+        DecodeU("53D7,63A7,9002,914D,5668,FF08,79BB,7EBF,81EA,6D4B,FF09")) & vbCrLf
 
     If Not mAdapterRegistry Is Nothing Then
-        sb = sb & "  - 凭据适配器：" & CStr(mAdapterRegistry(ADAPTER_TYPE_CREDENTIAL)) & vbCrLf
-        sb = sb & "  - 认证适配器：" & CStr(mAdapterRegistry(ADAPTER_TYPE_AUTH)) & vbCrLf
-        sb = sb & "  - 查询适配器：" & CStr(mAdapterRegistry(ADAPTER_TYPE_QUERY)) & vbCrLf
-        sb = sb & "  - 日期映射器：" & CStr(mAdapterRegistry(ADAPTER_TYPE_DATE_MAPPER)) & vbCrLf
+        sb = sb & DecodeU("0020,0020,002D,0020,51ED,636E,9002,914D,5668,FF1A") & _
+            CStr(mAdapterRegistry(ADAPTER_TYPE_CREDENTIAL)) & vbCrLf
+        sb = sb & DecodeU("0020,0020,002D,0020,8BA4,8BC1,9002,914D,5668,FF1A") & _
+            CStr(mAdapterRegistry(ADAPTER_TYPE_AUTH)) & vbCrLf
+        sb = sb & DecodeU("0020,0020,002D,0020,67E5,8BE2,9002,914D,5668,FF1A") & _
+            CStr(mAdapterRegistry(ADAPTER_TYPE_QUERY)) & vbCrLf
+        sb = sb & DecodeU("0020,0020,002D,0020,65E5,671F,6620,5C04,5668,FF1A") & _
+            CStr(mAdapterRegistry(ADAPTER_TYPE_DATE_MAPPER)) & vbCrLf
     End If
 
-    sb = sb & "  - 凭据来源：" & GetCredentialSourceDescription() & vbCrLf
-    sb = sb & "  - 整轮预算：" & CStr(mBudgetTotalMs) & "ms" & vbCrLf
-    sb = sb & "  - 已用时间：" & CStr(GetRoundElapsedMs()) & "ms"
+    sb = sb & DecodeU("0020,0020,002D,0020,51ED,636E,6765,6E90,FF1A") & _
+        GetCredentialSourceDescription() & vbCrLf
+    sb = sb & DecodeU("0020,0020,002D,0020,6574,8F6E,9884,7B97,FF1A") & _
+        CStr(mBudgetTotalMs) & "ms" & vbCrLf
+    sb = sb & DecodeU("0020,0020,002D,0020,5DF2,7528,65F6,95F4,FF1A") & _
+        CStr(GetRoundElapsedMs()) & "ms"
 
     GetAdapterConfigDescription = sb
 End Function
@@ -1221,8 +1300,17 @@ End Function
 ' 获取未就绪适配器列表（供票据 09 参考）
 Public Function GetNotReadyAdapterInfo() As String
     GetNotReadyAdapterInfo = _
-        "生产查询由 CalibrationBridge.Authentication、CalibrationBridge.DeviceQuery" & _
-        " 和 CalibrationBridge.EffectiveExpiryDate 实现。" & vbCrLf & _
-        "需部署 calibration_bridge\bridge.vbs（Windows 脚本宿主执行，无需 Python）、" & _
-        "配置本机凭据，并在可达内网验证单设备查询。"
+        DecodeU("751F,4EA7,67E5,8BE2,7531") & _
+        " CalibrationBridge.Authentication" & DecodeU("3001") & _
+        "CalibrationBridge.DeviceQuery" & DecodeU("548C") & _
+        " CalibrationBridge.EffectiveExpiryDate " & DecodeU("5B9E,73B0,3002") & vbCrLf & _
+        DecodeU("9700,90E8,7F72") & " calibration_bridge\bridge.vbs" & _
+        DecodeU("FF08,0057,0069,006E,0064,006F,0077,0073,0020,811A,672C,5BBF,4E3B,6267,884C,FF0C,65E0,9700,0020,0050,0079,0074,0068,006F,006E,FF09,3001") & _
+        DecodeU("914D,7F6E,672C,673A,51ED,636E,FF0C,5E76,5728,53EF,8FBE,5185,7F51,9A8C,8BC1,5355,8BBE,5907,67E5,8BE2,3002")
+End Function
+
+' 本地化无关的 Unicode 文本解码。实现统一放在 modEmissionReportCore，
+' 四个模块共用同一份缓存，解码口径要改也只落一处。
+Private Function DecodeU(ByVal hexUnits As String) As String
+    DecodeU = modEmissionReportCore.DecodeUnicodeText(hexUnits)
 End Function

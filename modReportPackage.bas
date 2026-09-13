@@ -103,7 +103,7 @@ Public Sub MarkReportPackageFailed( _
     ByVal detailText As String)
 
     SetReportPackageStatus packageResult, STATUS_FAILED_RECOVERABLE, _
-        problemCode & ": " & detailText, vbNullString
+        problemCode & ": " & detailText, vbNullString, True
 End Sub
 
 Public Sub MarkReportPackageCancelled( _
@@ -214,12 +214,19 @@ Private Sub SetReportPackageStatus( _
     ByVal packageResult As Object, _
     ByVal statusText As String, _
     ByVal detailText As String, _
-    ByVal artifactSummary As String)
+    ByVal artifactSummary As String, _
+    Optional ByVal allowCompletedFailure As Boolean = False)
 
     Dim workbook As Workbook
 
     If packageResult Is Nothing Then Exit Sub
-    If IsReportPackageTerminal(packageResult) Then Exit Sub
+    If IsReportPackageTerminal(packageResult) Then
+        If Not (allowCompletedFailure And _
+                CStr(packageResult("Status")) = STATUS_COMPLETED And _
+                statusText = STATUS_FAILED_RECOVERABLE) Then
+            Exit Sub
+        End If
+    End If
 
     Set workbook = packageResult("Workbook")
     packageResult("Status") = statusText
@@ -248,7 +255,6 @@ Private Sub AppendReportPackageLog( _
     logSheet.Cells(outputRow, "E").Value = packageResult("FinishedAt")
     logSheet.Cells(outputRow, "F").Value = packageResult("ArtifactSummary")
     logSheet.Cells(outputRow, "G").Value = packageResult("Detail")
-    logSheet.Columns("A:G").AutoFit
 End Sub
 
 Private Function GetReportPackageLogSheet( _

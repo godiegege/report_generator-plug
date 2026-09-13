@@ -368,7 +368,30 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "隐藏行不得被覆盖"
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 14：未开启受控模拟时不得出现模拟成功 ----------------
+    ' ------- 测试 14：受控模式未获写回夹具时必须保留阻断 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    modQueryAdapter.EnableControlledAdapters
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    outputRow = 5
+    issueLog = vbNullString
+    issueCount = 0
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-013B", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest deviceRefreshResult, "受控模式未获写回夹具时必须阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), _
+        "受控模式未获写回夹具时不得写入模拟日期"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "受控适配器", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "不得写回", vbTextCompare) > 0, _
+        "受控模式结果必须登记来源和拒绝写回，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 15：未开启受控模拟时不得出现模拟成功 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
         "DEV-001", "底盘测功机", DateSerial(2020, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
@@ -401,7 +424,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "未就绪时必须保留阻断结论，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 15：并排设备表各取各的编号 ----------------
+    ' ------- 测试 16：并排设备表各取各的编号 ----------------
     Set fixtureWorkbook = CreateSideBySideFixture( _
         "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1), _
         "DEV-QUERY-FAIL", "排放分析仪", DateSerial(2020, 3, 1))
@@ -421,7 +444,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "并排设备表：只应右表计入阻断计数，当前 issueCount=" & CStr(issueCount)
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 16：预算耗尽不得丢弃同轮已查到的结果 ----------------
+    ' ------- 测试 17：预算耗尽不得丢弃同轮已查到的结果 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
         "DUP-DEVICE", "底盘测功机", DateSerial(2020, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
@@ -434,9 +457,9 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         testEndDate, 1, 2, outputRow, issueLog, issueCount)
 
     AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
-        "预算测试16：首个区段必须写回查询到的新日期"
+        "预算测试17：首个区段必须写回查询到的新日期"
     AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
-        "预算测试16：首个区段应发起一次查询"
+        "预算测试17：首个区段应发起一次查询"
 
     ' 同一轮内预算耗尽：不得再发起新查询，但缓存里已有的成功结果必须继续使用
     modQueryAdapter.StartRoundBudget 0
@@ -444,14 +467,14 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         testEndDate, 1, 20, outputRow, issueLog, issueCount)
 
     AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
-        "预算测试16：预算耗尽后不得发起新查询"
+        "预算测试17：预算耗尽后不得发起新查询"
     AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, _
-        "预算测试16：预算耗尽也必须复用同轮已查到的结果"
+        "预算测试17：预算耗尽也必须复用同轮已查到的结果"
     AssertTest Not deviceRefreshResult, _
-        "预算测试16：复用同轮成功结果后不应阻断"
+        "预算测试17：复用同轮成功结果后不应阻断"
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 17：更新记录必须登记查询时间 ----------------
+    ' ------- 测试 18：更新记录必须登记查询时间 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
         "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
@@ -470,7 +493,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "查询失败的记录同样必须登记查询时间，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 18：国环设备编号不得用于查询 ----------------
+    ' ------- 测试 19：国环设备编号不得用于查询 ----------------
     Set fixtureWorkbook = CreateNationalNumberFixture( _
         "NORMAL-DEVICE", "底盘测功机", "DEV-QUERY-FAIL", DateSerial(2020, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
@@ -490,7 +513,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest deviceRefreshResult, "按设备编号查询失败时须保留阻断"
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 19：只有 RDE 车载排放部件编号取前缀主编号 ----------------
+    ' ------- 测试 20：只有 RDE 车载排放部件编号取前缀主编号 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
         "VMJ9GFUB-GS/" & vbLf & "200702CL/" & vbLf & "8060HT2286/" & vbLf & "AA19093838", _
         "车载颗粒物排放测试系统", DateSerial(2020, 1, 1))
@@ -522,7 +545,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "非 RDE 编号含斜杠时必须原样保留，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 20：并排表右表缺编号列时不得借用左表编号 ----------------
+    ' ------- 测试 21：并排表右表缺编号列时不得借用左表编号 ----------------
     Set fixtureWorkbook = CreatePartialSideBySideFixture( _
         "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1), _
         "排放分析仪", DateSerial(2020, 3, 1))
@@ -549,7 +572,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "缺列并排表：右表应登记未填设备编号，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 21：同一张表并列两个有效期列仍按本表编号查询 ----------------
+    ' ------- 测试 22：同一张表并列两个有效期列仍按本表编号查询 ----------------
     Set fixtureWorkbook = CreateDualExpiryFixture( _
         "NORMAL-DEVICE", "底盘测功机", DateSerial(2020, 1, 1), DateSerial(2020, 2, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
@@ -1077,6 +1100,7 @@ Private Sub PrepareControlledRound( _
 
     modQueryAdapter.EnableControlledAdapters
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
     outputRow = 5
     issueLog = vbNullString
     issueCount = 0

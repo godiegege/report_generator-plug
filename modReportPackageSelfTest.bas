@@ -18,6 +18,7 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim hiddenRecordWorkbook As Workbook
     Dim energyParameterWorkbook As Workbook
     Dim packageResult As Object
+    Dim completedResult As Object
     Dim unsupportedResult As Object
     Dim collisionResult As Object
     Dim originalScreenUpdating As Boolean
@@ -79,6 +80,17 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertTrue Not modReportPackage.ReportPackageLogContains( _
         fixtureWorkbook, CStr(packageResult("BatchId")), "BLOCKED"), _
         "An archive copy must not retain the internal report package log."
+
+    Set completedResult = modReportPackage.StartReportPackage( _
+        fixtureWorkbook, "SINGLE")
+    modReportPackage.MarkReportPackageCompleted completedResult, "fixture.pdf"
+    modReportPackage.MarkReportPackageFailed completedResult, _
+        "POST_COMPLETION_FAILURE", "A post-completion failure must remain visible."
+    AssertEqual "FAILED_RECOVERABLE", CStr(completedResult("Status")), _
+        "A failure after completion must supersede COMPLETED status."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        fixtureWorkbook, CStr(completedResult("BatchId")), "FAILED_RECOVERABLE"), _
+        "A post-completion failure must append a failure log row."
 
     Set collisionWorkbook = Workbooks.Add(xlWBATWorksheet)
     collisionWorkbook.Worksheets(1).Name = ChrW$(&H62A5) & ChrW$(&H544A) & _

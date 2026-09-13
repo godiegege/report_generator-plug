@@ -144,8 +144,6 @@ Private Const PROOF_VISUAL_LIMIT As Long = 25
 Private Const PROOF_SCOPE_MAX_AREAS As Long = 4096
 Private Const PROOF_SCOPE_MAX_CELLS As Double = 200000#
 
-Private Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
-Private Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
 Private Const RECORD_USE_DATE_HEADER_LOOKUP_ROWS As Long = 12
 Private Const RECORD_USE_DATE_NEARBY_ROWS As Long = 12
 Private Const RECORD_USE_DATE_NEARBY_COLS As Long = 24
@@ -4381,12 +4379,12 @@ Public Function RunReportProofreadingCacheSelfTests() As String
     fixtureSheet.Visible = xlSheetHidden
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "隐藏报告后必须重新确定校对范围。"
+        U("9690,85CF,62A5,544A,540E,5FC5,987B,91CD,65B0,786E,5B9A,6821,5BF9,8303,56F4,3002")
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
     fixtureSheet.Visible = xlSheetVisible
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "取消隐藏后必须重新校对新增报告。"
+        U("53D6,6D88,9690,85CF,540E,5FC5,987B,91CD,65B0,6821,5BF9,65B0,589E,62A5,544A,3002")
 
     ' 行列显隐、打印区域和数字格式都不触发单元格修改事件，只能由缓存签名兜住：
     ' 取消隐藏过期设备行后若继续复用上一次结果，新纳入范围的设备就不再复查。
@@ -4395,19 +4393,19 @@ Public Function RunReportProofreadingCacheSelfTests() As String
     fixtureSheet.Rows(5).Hidden = True
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "隐藏设备行后必须重新确定校对范围。"
+        U("9690,85CF,8BBE,5907,884C,540E,5FC5,987B,91CD,65B0,786E,5B9A,6821,5BF9,8303,56F4,3002")
 
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
     fixtureSheet.Rows(5).Hidden = False
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "取消隐藏设备行后必须重新校对新纳入范围的设备。"
+        U("53D6,6D88,9690,85CF,8BBE,5907,884C,540E,5FC5,987B,91CD,65B0,6821,5BF9,65B0,7EB3,5165,8303,56F4,7684,8BBE,5907,3002")
 
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
     fixtureSheet.PageSetup.PrintArea = "$A$1:$A$3"
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "缩小打印区域后必须重新确定校对范围。"
+        U("7F29,5C0F,6253,5370,533A,57DF,540E,5FC5,987B,91CD,65B0,786E,5B9A,6821,5BF9,8303,56F4,3002")
 
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
     fixtureSheet.PageSetup.PrintArea = vbNullString
@@ -4415,7 +4413,7 @@ Public Function RunReportProofreadingCacheSelfTests() As String
     fixtureSheet.Range("A5").NumberFormat = "yyyy-mm-dd"
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "数值改成日期格式后必须重新识别有效期。"
+        U("6570,503C,6539,6210,65E5,671F,683C,5F0F,540E,5FC5,987B,91CD,65B0,8BC6,522B,6709,6548,671F,3002")
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
 
     proofSheet.Range("D5").Value2 = U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0")
@@ -4423,7 +4421,7 @@ Public Function RunReportProofreadingCacheSelfTests() As String
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
     AssertProofreadingCacheCondition _
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
-        "设备更新失败后必须允许下一轮重新查询。"
+        U("8BBE,5907,66F4,65B0,5931,8D25,540E,5FC5,987B,5141,8BB8,4E0B,4E00,8F6E,91CD,65B0,67E5,8BE2,3002")
     proofSheet.Range("D5:G5").ClearContents
 
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
@@ -4477,8 +4475,9 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     recordWs.Name = U("65B0,8BB0,5F55,5355")
     recordWs.Range("A1").Value2 = "RDE" & U("8BB0,5F55,5355")
     recordWs.Range("A2:B2").Value = reportWs.Range("A2:B2").Value
-    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
-    recordWs.Range("A4:B4").Value = Array("DEV-001", "底盘测功机")
+    recordWs.Range("A3:C3").Value = Array( _
+        U("8BBE,5907,7F16,53F7"), U("8BBE,5907,540D,79F0"), U("6709,6548,671F"))
+    recordWs.Range("A4:B4").Value = Array("DEV-001", U("5E95,76D8,6D4B,529F,673A"))
     recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
     recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
     Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
@@ -4487,36 +4486,47 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     settingsWs.Range("D13").Value2 = "'RDE'!B1"
 
     modQueryAdapter.EnableControlledAdapters
+
+    ' 受控写回夹具由自测自己开启：正式校对入口不接受任何"允许模拟写回"的开关，
+    ' 且每次执行结束都会关闭夹具，因此每次调用入口前都要重新开启。
+    modQueryAdapter.BeginControlledWritebackFixture
     RunReportProofreadingIfRequired fixture, issueLog, issueCount
     AssertProofreadingCacheCondition _
         CDate(recordWs.Range("C4").Value) = DateAdd("yyyy", 1, Date), _
-        "正式校对入口必须更新过期设备。"
+        U("6B63,5F0F,6821,5BF9,5165,53E3,5FC5,987B,66F4,65B0,8FC7,671F,8BBE,5907,3002")
     AssertProofreadingCacheCondition _
-        modDeviceExpiryRefresh.GetControlledQueryCount() = 1, "每轮只查询一次。"
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        U("6BCF,8F6E,53EA,67E5,8BE2,4E00,6B21,3002")
 
     recordWs.Range("A4").Value2 = "DEV-SAME-EXPIRED"
     recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
     MarkReportContentChanged fixture, recordWs
+    modQueryAdapter.BeginControlledWritebackFixture
     RunReportProofreadingIfRequired fixture, issueLog, issueCount, "RDE"
     AssertProofreadingCacheCondition CountProofreadingErrors(fixture) > 0, _
-        "单份范围内仍过期设备必须阻断。"
+        U("5355,4EFD,8303,56F4,5185,4ECD,8FC7,671F,8BBE,5907,5FC5,987B,963B,65AD,3002")
+    modQueryAdapter.BeginControlledWritebackFixture
     RunReportProofreadingIfRequired fixture, issueLog, issueCount, "RDE"
     AssertProofreadingCacheCondition _
         modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
-        "没有内容修改时仍须在下一轮重查，不能跨轮复用失败结果。"
+        U("6CA1,6709,5185,5BB9,4FEE,6539,65F6,4ECD,987B,5728,4E0B,4E00,8F6E,91CD,67E5,FF0C,4E0D,80FD,8DE8,8F6E,590D,7528,5931,8D25,7ED3,679C,3002")
 
     reportWs.Visible = xlSheetHidden
+    modQueryAdapter.BeginControlledWritebackFixture
     RunReportProofreadingIfRequired fixture, issueLog, issueCount
     AssertProofreadingCacheCondition _
-        modDeviceExpiryRefresh.GetControlledQueryCount() = 0, "隐藏报告不得触发查询。"
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        U("9690,85CF,62A5,544A,4E0D,5F97,89E6,53D1,67E5,8BE2,3002")
     reportWs.Visible = xlSheetVisible
     reportWs.Range("C113").ClearContents
     MarkReportContentChanged fixture, reportWs
+    modQueryAdapter.BeginControlledWritebackFixture
     RunReportProofreadingIfRequired fixture, issueLog, issueCount
     AssertProofreadingCacheCondition _
-        modDeviceExpiryRefresh.GetControlledQueryCount() = 0, "缺少试验日期不得查询。"
+        modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        U("7F3A,5C11,8BD5,9A8C,65E5,671F,4E0D,5F97,67E5,8BE2,3002")
     AssertProofreadingCacheCondition CountProofreadingErrors(fixture) > 0, _
-        "缺少试验日期必须保持阻断。"
+        U("7F3A,5C11,8BD5,9A8C,65E5,671F,5FC5,987B,4FDD,6301,963B,65AD,3002")
 
     fixture.Close SaveChanges:=False
     modQueryAdapter.EnableRealAdapters
@@ -4729,12 +4739,16 @@ NextConfigRow:
     FormatProofreadingSheet wsResult, outputRow - 1, issueCount, activeReportCount
  
 CleanExit:
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.ClearCredentialCache
     mWritingProofreadingResults = False
     Exit Sub
 
 ProofreadingFailed:
     failureNumber = Err.Number
     failureDescription = Err.Description
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.ClearCredentialCache
     mWritingProofreadingResults = False
     Err.Raise failureNumber, "RunReportProofreading", failureDescription
 End Sub
@@ -5111,7 +5125,8 @@ Public Function RefreshRecordDevicesForProofreading( _
 
     On Error GoTo RefreshFailed
     Set refreshIssues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
-        recordWs, sectionStartRow, sectionEndRow, reportSheetName, reportNumber, reportTestEnd)
+        recordWs, sectionStartRow, sectionEndRow, reportSheetName, reportNumber, _
+        reportTestEnd, False)
     For Each refreshIssue In refreshIssues
         AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
             CStr(refreshIssue("Code")), CStr(refreshIssue("Location")), _
@@ -5222,6 +5237,9 @@ Private Sub ScanCalibrationValidityInRecordSection( _
     Dim headerCount As Long
     Dim dateCount As Long
     Dim expiredCount As Long
+    Dim sectionLastCol As Long
+    Dim scanWindowWarningAdded As Boolean
+    Dim scanTimedOut As Boolean
 
     Set printableRange = GetPrintableSearchRange(recordWs)
     If printableRange Is Nothing Then Exit Sub
@@ -5231,13 +5249,21 @@ Private Sub ScanCalibrationValidityInRecordSection( _
         printableRange, recordWs.Rows(CStr(startRow) & ":" & CStr(endRow)))
     On Error GoTo 0
     If sectionRange Is Nothing Then Exit Sub
+    sectionLastCol = sectionRange.Column + sectionRange.Columns.Count - 1
 
     Set seenHeaders = CreateObject("Scripting.Dictionary")
     seenHeaders.CompareMode = vbTextCompare
     Set seenDateCells = CreateObject("Scripting.Dictionary")
     seenDateCells.CompareMode = vbTextCompare
 
+    ' seenHeaders 已经按合并锚点去重：未合并单元格的 key 与自身地址相同，
+    ' 合并区更是收敛到同一个锚点，再按单元格地址去重一次不会改变任何结果。
     For Each currentCell In sectionRange.Cells
+        If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+            scanTimedOut = True
+            Exit For
+        End If
+
         Set headerCell = currentCell
         If currentCell.MergeCells Then _
             Set headerCell = currentCell.MergeArea.Cells(1, 1)
@@ -5254,11 +5280,22 @@ Private Sub ScanCalibrationValidityInRecordSection( _
                     ScanCalibrationDatesFromHeader recordWs, headerCell, _
                         startRow, endRow, reportTestEndFound, reportTestEnd, _
                         reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+                        sectionLastCol, scanWindowWarningAdded, scanTimedOut, _
                         wsResult, outputRow, issueLog, issueCount
                 End If
             End If
         End If
     Next currentCell
+
+    If scanTimedOut Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            "CALIBRATION_SCAN_TIMEOUT", recordWs.Name & "!" & _
+            CStr(startRow) & ":" & CStr(endRow), _
+            "SCAN_BUDGET=" & _
+            CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_BUDGET_MS) & "ms", 2, _
+            U("8BB0,5F55,5355,6709,6548,671F,626B,63CF,672A,5B8C,6210,FF0C,5DF2,8FBE,5230,672C,8F6E,9884,7B97,4E0A,9650,FF1B,672A,626B,63CF,8303,56F4,4FDD,7559,963B,65AD,3002"), _
+            issueLog, issueCount
+    End If
 
     If headerCount = 0 Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
@@ -5383,6 +5420,9 @@ Private Sub ScanCalibrationDatesFromHeader( _
     ByVal seenDateCells As Object, _
     ByRef dateCount As Long, _
     ByRef expiredCount As Long, _
+    ByVal sectionLastCol As Long, _
+    ByRef scanWindowWarningAdded As Boolean, _
+    ByRef scanTimedOut As Boolean, _
     ByVal wsResult As Worksheet, _
     ByRef outputRow As Long, _
     ByRef issueLog As String, _
@@ -5402,25 +5442,49 @@ Private Sub ScanCalibrationDatesFromHeader( _
         lastCol = headerCell.MergeArea.Column + headerCell.MergeArea.Columns.Count - 1
     End If
 
+    If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+        scanTimedOut = True
+        Exit Sub
+    End If
     EvaluateCalibrationExpiryCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
         reportTestEndFound, reportTestEnd, reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
         wsResult, outputRow, issueLog, issueCount
 
-    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
+    scanLastCol = lastCol + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS
     If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
 
     For c = lastCol + 1 To scanLastCol
+        If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+            scanTimedOut = True
+            Exit Sub
+        End If
         EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(headerCell.Row, c), _
             sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
             reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
             wsResult, outputRow, issueLog, issueCount
     Next c
 
-    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
+    scanLastRow = headerCell.Row + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS
     If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
+
+    If Not scanWindowWarningAdded And _
+       (sectionLastCol > scanLastCol Or sectionEndRow > scanLastRow) Then
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
+            ws.Name & "!" & headerCell.Address(False, False), _
+            "DOWN_ROWS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+            "; RIGHT_COLS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS), 1, _
+            U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+            issueLog, issueCount
+        scanWindowWarningAdded = True
+    End If
 
     For r = headerCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
+            If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+                scanTimedOut = True
+                Exit Sub
+            End If
             EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(r, c), _
                 sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
                 reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
@@ -5919,9 +5983,9 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
         formatText = LCase$(CStr(candidateCell.NumberFormat))
         CalibrationExpiryCellHasDateSemantic = _
             (InStr(1, formatText, "yy", vbTextCompare) > 0 Or _
-             InStr(1, formatText, "年", vbTextCompare) > 0) And _
+             InStr(1, formatText, U("5E74"), vbTextCompare) > 0) And _
             (InStr(1, formatText, "d", vbTextCompare) > 0 Or _
-             InStr(1, formatText, "日", vbTextCompare) > 0)
+             InStr(1, formatText, U("65E5"), vbTextCompare) > 0)
         Exit Function
     End If
 

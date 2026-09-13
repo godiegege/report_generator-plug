@@ -37,9 +37,19 @@ Private Const WS_FORMULA As String = "FORMULA_NOT_REPLACED"    ' 公式不替换
 Private Const WS_PROTECTED As String = "CELL_PROTECTED"        ' 受保护/只读
 Private Const WS_WRITE_FAILED As String = "WRITE_FAILED"       ' 写回出错
 Private Const WS_NO_WRITE_NEEDED As String = "NO_WRITE_NEEDED" ' 无需写回
+Private Const WS_CONTROLLED_REJECTED As String = "CONTROLLED_WRITEBACK_REJECTED"
+
+' 记录单校准有效期扫描窗口的唯一来源；核心校对模块直接引用这些常量。
+Public Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
+Public Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
+Public Const RECORD_CALIBRATION_SCAN_BUDGET_MS As Long = 30000
 
 ' ---- 整轮默认时间预算 ----
 Public Const DEFAULT_ROUND_BUDGET_MS As Long = 30000
+
+' ---- 本轮扫描起点：整轮共用一个扫描截止时间 ----
+Private mScanRoundStartTime As Double
+Private mScanRoundStarted As Boolean
 
 ' ---- 已检查设备缓存（同轮去重） ----
 Private mRoundDeviceCache As Object
@@ -49,6 +59,25 @@ Private mSectionHeaderCache As Object
 
 ' ---- 受控查询计数（每轮清零，供自测验证同轮去重） ----
 Private mControlledQueryCount As Long
+
+' 扫描预算按"轮"计，不按"趟"计：一轮校对会对每个区段各跑一遍设备刷新扫描和
+' 有效期校验扫描，各自重新计时会让总扫描时间随区段数线性放大，预算就形同虚设。
+' 与整轮查询预算相互独立：查询预算耗尽时扫描仍须继续，否则同轮已缓存的结果用不上。
+Public Function IsCalibrationScanBudgetExpired() As Boolean
+    Dim elapsedSec As Double
+
+    EnsureScanRoundClock
+    elapsedSec = Timer - mScanRoundStartTime
+    If elapsedSec < 0 Then elapsedSec = elapsedSec + 86400#
+    IsCalibrationScanBudgetExpired = _
+        (CLng(elapsedSec * 1000) >= RECORD_CALIBRATION_SCAN_BUDGET_MS)
+End Function
+
+Private Sub EnsureScanRoundClock()
+    If mScanRoundStarted Then Exit Sub
+    mScanRoundStartTime = Timer
+    mScanRoundStarted = True
+End Sub
 
 ' ---- 有效期表头标签（与现有匹配） ----
 Private Function CalibrationHeaderLabels() As Variant
@@ -129,6 +158,8 @@ Public Sub InitializeDeviceRefreshRound( _
     mRoundDeviceCache.RemoveAll
     mSectionHeaderCache.RemoveAll
     mControlledQueryCount = 0
+    mScanRoundStarted = False
+    EnsureScanRoundClock
 
     ' 初始化查询适配器框架（票据 07）；默认真实适配器，未就绪即显式报错
     modQueryAdapter.InitializeQueryAdapters
@@ -151,6 +182,7 @@ Private Sub EnsureRoundState()
     If Not modQueryAdapter.IsRoundBudgetStarted() Then
         modQueryAdapter.StartRoundBudget DEFAULT_ROUND_BUDGET_MS
     End If
+    EnsureScanRoundClock
 End Sub
 
 ' 主入口：对记录单中指定区段执行设备有效期自动更新
@@ -162,7 +194,8 @@ Public Function ExecuteDeviceExpiryRefresh( _
     ByVal sectionEndRow As Long, _
     ByVal reportSheetName As String, _
     ByVal reportNumber As String, _
-    ByVal reportTestEnd As Date) As Collection
+    ByVal reportTestEnd As Date, _
+    Optional ByVal includeScanDiagnostics As Boolean = True) As Collection
 
     Dim issues As Collection
     Dim expiredDevices As Collection
@@ -173,6 +206,8 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Dim refreshResult As Object
     Dim budgetCheck As Object
     Dim budgetExhausted As Boolean
+    Dim scanWindowTruncated As Boolean
+    Dim scanTimedOut As Boolean
 
     Set issues = New Collection
     Set ExecuteDeviceExpiryRefresh = issues
@@ -182,7 +217,21 @@ Public Function ExecuteDeviceExpiryRefresh( _
     ' 第一步：收集本节中所有过期设备及编号
     Set expiredDevices = CollectExpiredDevicesInSection( _
         recordWs, sectionStartRow, sectionEndRow, _
-        reportSheetName, reportNumber, reportTestEnd)
+        reportSheetName, reportNumber, reportTestEnd, _
+        scanWindowTruncated, scanTimedOut)
+
+    ' 校对入口会对同一区段另跑一遍有效期校验扫描并自行登记这两条诊断，
+    ' 由调用方关掉这里的登记，避免同一区段出现两条相同的截断/超时结果。
+    If includeScanDiagnostics Then
+        If scanWindowTruncated Then
+            issues.Add BuildScanWindowWarningIssue( _
+                recordWs, sectionStartRow, sectionEndRow)
+        End If
+        If scanTimedOut Then
+            issues.Add BuildScanTimeoutIssue( _
+                recordWs, sectionStartRow, sectionEndRow)
+        End If
+    End If
 
     If expiredDevices Is Nothing Then Exit Function
     If expiredDevices.Count = 0 Then Exit Function
@@ -298,6 +347,7 @@ Private Function ResolveSectionHeaders( _
             End If
         Next currentCell
     End If
+
 
     Set headers("NumberHeaders") = numberHeaders
     Set headers("NameHeaders") = nameHeaders
@@ -599,7 +649,9 @@ Private Function CollectExpiredDevicesInSection( _
     ByVal sectionEndRow As Long, _
     ByVal reportName As String, _
     ByVal reportNumber As String, _
-    ByVal reportTestEnd As Date) As Collection
+    ByVal reportTestEnd As Date, _
+    ByRef scanWindowTruncated As Boolean, _
+    ByRef scanTimedOut As Boolean) As Collection
 
     Dim results As New Collection
     Dim printableRange As Range
@@ -631,6 +683,11 @@ Private Function CollectExpiredDevicesInSection( _
     seenDateCells.CompareMode = vbTextCompare
 
     For Each currentCell In sectionRange.Cells
+        If IsCalibrationScanBudgetExpired() Then
+            scanTimedOut = True
+            Exit For
+        End If
+
         Set headerCell = currentCell
         If currentCell.MergeCells Then _
             Set headerCell = currentCell.MergeArea.Cells(1, 1)
@@ -644,7 +701,8 @@ Private Function CollectExpiredDevicesInSection( _
                     CollectExpiredFromHeader ws, headerCell, _
                         sectionStartRow, sectionEndRow, _
                         reportName, reportNumber, reportTestEnd, _
-                        seenDateCells, results
+                        sectionRange.Column + sectionRange.Columns.Count - 1, _
+                        seenDateCells, results, scanWindowTruncated, scanTimedOut
                 End If
             End If
         End If
@@ -701,8 +759,11 @@ Private Sub CollectExpiredFromHeader( _
     ByVal reportName As String, _
     ByVal reportNumber As String, _
     ByVal reportTestEnd As Date, _
+    ByVal sectionLastCol As Long, _
     ByRef seenDateCells As Object, _
-    ByRef results As Collection)
+    ByRef results As Collection, _
+    ByRef scanWindowTruncated As Boolean, _
+    ByRef scanTimedOut As Boolean)
 
     Dim firstCol As Long
     Dim lastCol As Long
@@ -723,19 +784,29 @@ Private Sub CollectExpiredFromHeader( _
         reportName, reportNumber, reportTestEnd, seenDateCells, results
 
     ' 向右扫描
-    scanLastCol = lastCol + 8
+    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
     If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
+    If sectionLastCol > scanLastCol Then scanWindowTruncated = True
     For c = lastCol + 1 To scanLastCol
+        If IsCalibrationScanBudgetExpired() Then
+            scanTimedOut = True
+            Exit Sub
+        End If
         CollectExpiredFromCell ws, headerCell, ws.Cells(headerCell.Row, c), _
             sectionStartRow, sectionEndRow, _
             reportName, reportNumber, reportTestEnd, seenDateCells, results
     Next c
 
     ' 向下扫描
-    scanLastRow = headerCell.Row + 40
+    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
     If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
+    If sectionEndRow > scanLastRow Then scanWindowTruncated = True
     For r = headerCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
+            If IsCalibrationScanBudgetExpired() Then
+                scanTimedOut = True
+                Exit Sub
+            End If
             CollectExpiredFromCell ws, headerCell, ws.Cells(r, c), _
                 sectionStartRow, sectionEndRow, _
                 reportName, reportNumber, reportTestEnd, seenDateCells, results
@@ -1019,6 +1090,11 @@ Private Function ApplyDeviceRefreshResult( _
     result("StatusDetail") = vbNullString
     result("TimedOut") = False
     result("QueryTime") = Empty
+    result("AdapterSource") = modQueryAdapter.GetAdapterSourceCode()
+    If Not queryResult Is Nothing Then
+        If queryResult.Exists("AdapterSource") Then _
+            result("AdapterSource") = CStr(queryResult("AdapterSource"))
+    End If
 
     Set valueCell = deviceInfo("CellRef")
     Set headerCell = deviceInfo("HeaderRef")
@@ -1057,6 +1133,19 @@ Private Function ApplyDeviceRefreshResult( _
             End If
 
             newExpiryDate = CDate(queryResult("ValidDate"))
+
+            ' 受控查询即使返回成功日期，也不得在正式路径写回或解除阻断。
+            ' 必须放在日期比较之前：日期相同分支同样会解除阻断。
+            If modQueryAdapter.IsControlledModeEnabled() And _
+               Not modQueryAdapter.IsControlledWritebackFixtureEnabled() Then
+                result("NewDate") = newExpiryDate
+                result("WriteStatus") = WS_CONTROLLED_REJECTED
+                result("StatusDetail") = DecodeU( _
+                    "53D7,63A7,67E5,8BE2,7ED3,679C,88AB,62D2,7EDD,5199,56DE,FF0C,4FDD,7559,539F,503C,5E76,963B,65AD,3002")
+                result("Blocking") = True
+                Set ApplyDeviceRefreshResult = result
+                Exit Function
+            End If
 
             ' ---- 日期比较：按实际日期比较，显示格式不同不算变化 ----
             If DateDiff("d", expiryDate, newExpiryDate) = 0 Then
@@ -1261,7 +1350,9 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
         deviceNum = DecodeU("FF08,672A,77E5,7F16,53F7,FF09")
     End If
 
-    sb = DecodeU("8BBE,5907,FF1A") & deviceNum & "; "
+    sb = DecodeU("8BBE,5907,FF1A") & deviceNum & "; " & _
+        DecodeU("9002,914D,5668,6765,6E90,FF1A") & _
+        BuildAdapterSourceDescription(result) & "; "
 
     If CBool(result("TimedOut")) Then
         sb = sb & DecodeU("6574,8F6E,67E5,8BE2,9884,7B97,FF08") & _
@@ -1287,6 +1378,10 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
 
         Case WS_FORMULA
             sb = sb & DecodeU("5355,5143,683C,4E3A,516C,5F0F,FF0C,672A,66FF,6362,3002,963B,65AD,3002")
+
+        Case WS_CONTROLLED_REJECTED
+            sb = sb & DecodeU( _
+                "53D7,63A7,6A21,62DF,67E5,8BE2,7ED3,679C,4E0D,5F97,5199,56DE,FF0C,4FDD,7559,539F,503C,5E76,963B,65AD,3002")
 
         Case WS_PROTECTED
             sb = sb & DecodeU("5355,5143,683C,53D7,4FDD,62A4,6216,5DE5,4F5C,7C3F,53EA,8BFB,FF0C,65E0,6CD5,5199,56DE,3002,963B,65AD,3002")
@@ -1322,36 +1417,65 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
     BuildRefreshSummaryText = sb
 End Function
 
+Private Function BuildAdapterSourceDescription(ByVal result As Object) As String
+    Dim sourceCode As String
+
+    If result Is Nothing Then Exit Function
+    If result.Exists("AdapterSource") Then sourceCode = CStr(result("AdapterSource"))
+
+    If StrComp(sourceCode, "CONTROLLED", vbTextCompare) = 0 Then
+        BuildAdapterSourceDescription = DecodeU("53D7,63A7,9002,914D,5668,FF08,4EC5,81EA,6D4B,FF09")
+    Else
+        BuildAdapterSourceDescription = DecodeU("771F,5B9E,9002,914D,5668")
+    End If
+End Function
+
+Private Function BuildScanWindowWarningIssue( _
+    ByVal ws As Worksheet, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long) As Object
+
+    Dim issue As Object
+
+    Set issue = CreateObject("Scripting.Dictionary")
+    issue.CompareMode = vbTextCompare
+    issue("Code") = "CALIBRATION_SCAN_WINDOW_TRUNCATED"
+    issue("Location") = ws.Name & "!" & CStr(sectionStartRow) & ":" & CStr(sectionEndRow)
+    issue("Actual") = "DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+        "; RIGHT_COLS=" & CStr(RECORD_CALIBRATION_SCAN_RIGHT_COLS)
+    issue("Severity") = 1
+    issue("Summary") = DecodeU( _
+        "6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002")
+    issue("QueryTime") = Empty
+    Set BuildScanWindowWarningIssue = issue
+End Function
+
+Private Function BuildScanTimeoutIssue( _
+    ByVal ws As Worksheet, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long) As Object
+
+    Dim issue As Object
+
+    Set issue = CreateObject("Scripting.Dictionary")
+    issue.CompareMode = vbTextCompare
+    issue("Code") = "CALIBRATION_SCAN_TIMEOUT"
+    issue("Location") = ws.Name & "!" & CStr(sectionStartRow) & ":" & CStr(sectionEndRow)
+    issue("Actual") = "SCAN_BUDGET=" & _
+        CStr(RECORD_CALIBRATION_SCAN_BUDGET_MS) & "ms"
+    issue("Severity") = 2
+    issue("Summary") = DecodeU( _
+        "8BB0,5F55,5355,6709,6548,671F,626B,63CF,672A,5B8C,6210,FF0C,5DF2,8FBE,5230,672C,8F6E,9884,7B97,4E0A,9650,FF1B,672A,626B,63CF,8303,56F4,4FDD,7559,963B,65AD,3002")
+    issue("QueryTime") = Empty
+    Set BuildScanTimeoutIssue = issue
+End Function
+
 ' ============ 工具函数 ============
 
+' 本地化无关的 Unicode 文本解码。实现统一放在 modEmissionReportCore，
+' 四个模块共用同一份缓存，解码口径要改也只落一处。
 Private Function DecodeU(ByVal hexUnits As String) As String
-    Static cache As Object
-    Dim parts As Variant
-    Dim i As Long
-    Dim resultText As String
-
-    If Len(hexUnits) = 0 Then
-        DecodeU = vbNullString
-        Exit Function
-    End If
-
-    If cache Is Nothing Then
-        Set cache = CreateObject("Scripting.Dictionary")
-        cache.CompareMode = vbBinaryCompare
-    End If
-
-    If cache.Exists(hexUnits) Then
-        DecodeU = CStr(cache(hexUnits))
-        Exit Function
-    End If
-
-    parts = Split(hexUnits, ",")
-    For i = LBound(parts) To UBound(parts)
-        resultText = resultText & ChrW$(CLng("&H" & CStr(parts(i))))
-    Next i
-
-    cache.Add hexUnits, resultText
-    DecodeU = resultText
+    DecodeU = modEmissionReportCore.DecodeUnicodeText(hexUnits)
 End Function
 
 Private Function SafeReadCellText(ByVal cell As Range) As String

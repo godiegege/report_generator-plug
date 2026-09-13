@@ -2,6 +2,12 @@ Attribute VB_Name = "modCalibrationBridge"
 Option Explicit
 Option Private Module
 
+#If VBA7 Then
+Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal milliseconds As LongPtr)
+#Else
+Private Declare Sub Sleep Lib "kernel32" (ByVal milliseconds As Long)
+#End If
+
 '==========================================================================
 ' 生产查询桥接（VBScript 版）
 '
@@ -48,10 +54,10 @@ Public Sub ConfigureCalibrationBridge( _
     ByVal scriptPath As String, ByVal host As String, Optional ByVal port As Long = 8081)
 
     If Not CreateObject("Scripting.FileSystemObject").FileExists(scriptPath) Then
-        Err.Raise vbObjectError + 3510, , "查询脚本路径不存在。"
+        Err.Raise vbObjectError + 3510, , DecodeU("67E5,8BE2,811A,672C,8DEF,5F84,4E0D,5B58,5728,3002")
     End If
     If host = vbNullString Or port < 1 Or port > 65535 Then
-        Err.Raise vbObjectError + 3511, , "计量服务器地址或端口无效。"
+        Err.Raise vbObjectError + 3511, , DecodeU("8BA1,91CF,670D,52A1,5668,5730,5740,6216,7AEF,53E3,65E0,6548,3002")
     End If
     SaveSetting SETTINGS_APP, SETTINGS_SECTION, "Script", scriptPath
     SaveSetting SETTINGS_APP, SETTINGS_SECTION, "Host", host
@@ -135,9 +141,11 @@ Public Function GetCalibrationBridgeSourceDescription( _
             GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Script", vbNullString), _
             vbTextCompare) = 0 Then
 
-            GetCalibrationBridgeSourceDescription = "已配置路径（" & deployedScript & "）"
+            GetCalibrationBridgeSourceDescription = DecodeU("5DF2,914D,7F6E,8DEF,5F84,FF08") & _
+                deployedScript & DecodeU("FF09")
         Else
-            GetCalibrationBridgeSourceDescription = "工作簿旁目录（" & deployedScript & "）"
+            GetCalibrationBridgeSourceDescription = DecodeU("5DE5,4F5C,7C3F,65C1,76EE,5F55,FF08") & _
+                deployedScript & DecodeU("FF09")
         End If
         Exit Function
     End If
@@ -145,16 +153,17 @@ Public Function GetCalibrationBridgeSourceDescription( _
     ' 不允许释放时，缓存失效等同于还没释放：只说明将在首次查询时释放，不写盘
     If Not materializeIfNeeded Then
         If Not IsEmbeddedScriptFileUsable(mEmbeddedScriptPath) Then
-            GetCalibrationBridgeSourceDescription = "内嵌副本（首次查询时释放到本机缓存目录）"
+            GetCalibrationBridgeSourceDescription = DecodeU("5185,5D4C,526F,672C,FF08,9996,6B21,67E5,8BE2,65F6,91CA,653E,5230,672C,673A,7F13,5B58,76EE,5F55,FF09")
             Exit Function
         End If
     End If
 
     embeddedPath = MaterializeEmbeddedBridgeScript()
     If Len(embeddedPath) = 0 Then
-        GetCalibrationBridgeSourceDescription = "不可用（内嵌脚本释放失败）"
+        GetCalibrationBridgeSourceDescription = DecodeU("4E0D,53EF,7528,FF08,5185,5D4C,811A,672C,91CA,653E,5931,8D25,FF09")
     Else
-        GetCalibrationBridgeSourceDescription = "内嵌副本（" & embeddedPath & "）"
+        GetCalibrationBridgeSourceDescription = DecodeU("5185,5D4C,526F,672C,FF08") & _
+            embeddedPath & DecodeU("FF09")
     End If
 End Function
 
@@ -299,9 +308,13 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
         ' 内嵌副本已随工作簿分发，走到这里通常是脚本宿主缺失或释放目录不可写
         Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
             deviceNumber, modDeviceExpiryRefresh.QS_ADAPTER_NOT_READY, , False, _
-            "BRIDGE_NOT_READY 计量查询脚本不可用：请确认已启用 Windows 的 VBScript 功能" & _
-            "（cscript.exe 存在），且 %LOCALAPPDATA% 可写；也可用 ConfigureCalibrationBridge " & _
-            "指定已部署的 bridge.vbs。", _
+            "BRIDGE_NOT_READY " & _
+            DecodeU("8BA1,91CF,67E5,8BE2,811A,672C,4E0D,53EF,7528,FF1A,8BF7,786E,8BA4,5DF2,542F,7528") & _
+            " Windows " & DecodeU("7684") & " VBScript " & DecodeU("529F,80FD,FF08") & _
+            "cscript.exe " & DecodeU("5B58,5728,FF09,FF0C,4E14") & _
+            " %LOCALAPPDATA% " & DecodeU("53EF,5199,FF1B,4E5F,53EF,7528") & _
+            " ConfigureCalibrationBridge " & DecodeU("6307,5B9A,5DF2,90E8,7F72,7684") & _
+            " bridge.vbs" & DecodeU("3002"), _
             "BRIDGE_NOT_READY")
         Exit Function
     End If
@@ -355,9 +368,11 @@ CredentialUnavailable:
     ' 只带路径和凭据目标名，不带账号和密码。
     Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
         deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "CREDENTIAL_UNAVAILABLE 未读到查询账号，请导入 modQueryCredentialLocal 模块，" & _
-        "或填写 " & modQueryAdapter.GetSharedCredentialPath() & _
-        "，或配置 Windows 凭据管理器的 EmissionReport_DeviceQuery", _
+        "CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,67E5,8BE2,8D26,53F7,FF0C,8BF7,5BFC,5165") & _
+        " modQueryCredentialLocal " & DecodeU("6A21,5757,FF0C") & _
+        DecodeU("6216,586B,5199") & " " & modQueryAdapter.GetSharedCredentialPath() & _
+        DecodeU("FF0C,6216,914D,7F6E,0057,0069,006E,0064,006F,0077,0073,51ED,636E,7BA1,7406,5668,7684") & _
+        " EmissionReport_DeviceQuery", _
         "CREDENTIAL_UNAVAILABLE")
     Exit Function
 TimedOut:
@@ -373,17 +388,17 @@ End Function
 
 ' 连接检查（不需要凭据）：返回 "REACHABLE HTTP_404" 一类的状态与代码文本
 Public Function ProbeCalibrationService() As String
-    Dim host As String
-    Dim port As String
     Dim exitCode As Long
     Dim stdOutText As String
     Dim stdErrText As String
     Dim response As Object
+    Dim previousBudget As Object
 
     On Error GoTo Failed
+    Set previousBudget = modQueryAdapter.CaptureRoundBudgetState()
     If Not IsCalibrationBridgeReady() Then
         ProbeCalibrationService = "BRIDGE_NOT_READY"
-        Exit Function
+        GoTo Cleanup
     End If
     modQueryAdapter.StartRoundBudget PROBE_BUDGET_MS
     exitCode = RunBridgeProcess( _
@@ -391,16 +406,20 @@ Public Function ProbeCalibrationService() As String
         PROBE_BUDGET_MS, stdOutText, stdErrText)
     If exitCode = BRIDGE_TIMED_OUT Then
         ProbeCalibrationService = "QUERY_FAILED ROUND_TIMEOUT"
-        Exit Function
+        GoTo Cleanup
     End If
     If exitCode <> 0 Then GoTo Failed
     Set response = ParseResultXml(stdOutText)
     If response Is Nothing Then GoTo Failed
     ProbeCalibrationService = Trim$(NodeText(response, "status") & " " & NodeText(response, "message"))
-    Exit Function
+    GoTo Cleanup
 
 Failed:
     ProbeCalibrationService = "QUERY_FAILED " & BridgeFailureMessage(stdErrText)
+Cleanup:
+    On Error Resume Next
+    modQueryAdapter.RestoreRoundBudgetState previousBudget
+    On Error GoTo 0
 End Function
 
 ' ---- 内部辅助 ----
@@ -436,6 +455,11 @@ Private Function RunBridgeProcess( _
     Dim hostPath As String
     Dim scriptPath As String
     Dim process As Object
+    Dim fileSystem As Object
+    Dim stdOutPath As String
+    Dim stdErrPath As String
+    Dim commandLine As String
+    Dim processId As Long
     Dim hostTimeoutSec As Long
 
     stdOutText = vbNullString
@@ -443,9 +467,17 @@ Private Function RunBridgeProcess( _
     RunBridgeProcess = BRIDGE_LAUNCH_FAILED
     On Error GoTo LaunchFailed
 
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
     hostPath = ScriptHostPath()
     scriptPath = ResolveBridgeScriptPath()
-    If Len(scriptPath) = 0 Or Not IsCalibrationBridgeReady() Then
+
+    ' 就绪判定就地完成：IsCalibrationBridgeReady 会再解析一次脚本路径，
+    ' 首次调用还会触发内嵌副本写盘，同一次查询没必要重复解析三遍。
+    If Len(scriptPath) = 0 Or Len(hostPath) = 0 Then
+        RunBridgeProcess = BRIDGE_NOT_READY
+        Exit Function
+    End If
+    If Not fileSystem.FileExists(hostPath) Then
         RunBridgeProcess = BRIDGE_NOT_READY
         Exit Function
     End If
@@ -453,32 +485,126 @@ Private Function RunBridgeProcess( _
 
     ' //T 作为脚本宿主自身的兜底超时，防止 Excel 异常退出后子进程残留
     hostTimeoutSec = budgetMs \ 1000 + 5
+    stdOutPath = fileSystem.BuildPath( _
+        fileSystem.GetSpecialFolder(2), fileSystem.GetTempName & ".out")
+    stdErrPath = fileSystem.BuildPath( _
+        fileSystem.GetSpecialFolder(2), fileSystem.GetTempName & ".err")
+    CreateEmptyBridgeTempFile fileSystem, stdOutPath
+    CreateEmptyBridgeTempFile fileSystem, stdErrPath
+
+    ' 让 cmd 重定向子进程输出到临时文件；请求正文仍从当前进程的 stdin 传入。
+    commandLine = Chr$(34) & Environ$("ComSpec") & Chr$(34) & " /d /s /c " & _
+        Chr$(34) & Chr$(34) & hostPath & Chr$(34) & _
+        " //NoLogo //E:VBScript //T:" & CStr(hostTimeoutSec) & " " & _
+        Chr$(34) & scriptPath & Chr$(34) & " >" & Chr$(34) & stdOutPath & Chr$(34) & _
+        " 2>" & Chr$(34) & stdErrPath & Chr$(34) & Chr$(34)
     Set process = CreateObject("WScript.Shell").Exec( _
-        Chr$(34) & hostPath & Chr$(34) & " //NoLogo //E:VBScript //T:" & CStr(hostTimeoutSec) & _
-        " " & Chr$(34) & scriptPath & Chr$(34))
+        commandLine)
+    processId = process.ProcessID
     process.StdIn.Write stdInText
     process.StdIn.Close
     Do While process.Status = 0
-        DoEvents
         If modQueryAdapter.IsRoundBudgetExpired() Then
-            process.Terminate
+            TerminateBridgeProcessTree process, processId
+            stdOutText = ReadBridgeTempText(fileSystem, stdOutPath)
+            stdErrText = ReadBridgeTempText(fileSystem, stdErrPath)
             RunBridgeProcess = BRIDGE_TIMED_OUT
-            Exit Function
+            GoTo Cleanup
         End If
+        DoEvents
+        Sleep 15
     Loop
-    stdOutText = process.StdOut.ReadAll
-    stdErrText = process.StdErr.ReadAll
+
+    stdOutText = ReadBridgeTempText(fileSystem, stdOutPath)
+    stdErrText = ReadBridgeTempText(fileSystem, stdErrPath)
     RunBridgeProcess = process.exitCode
-    Exit Function
+    GoTo Cleanup
 
 LaunchFailed:
     On Error Resume Next
     If Not process Is Nothing Then
-        If process.Status = 0 Then process.Terminate
+        If process.Status = 0 Then TerminateBridgeProcessTree process, processId
     End If
+    SafeDeleteBridgeTempFile fileSystem, stdOutPath
+    SafeDeleteBridgeTempFile fileSystem, stdErrPath
     On Error GoTo 0
     RunBridgeProcess = BRIDGE_LAUNCH_FAILED
+    Exit Function
+
+Cleanup:
+    SafeDeleteBridgeTempFile fileSystem, stdOutPath
+    SafeDeleteBridgeTempFile fileSystem, stdErrPath
 End Function
+
+' Exec 拿到的是 cmd.exe，Terminate 只杀这一层，重定向输出的 cscript 会变成孤儿进程：
+' 它继续持有临时文件句柄，导致读到半截 XML、临时文件也删不掉。
+' 因此先按进程树终止，taskkill 不可用时再退回单进程 Terminate。
+Private Sub TerminateBridgeProcessTree( _
+    ByVal process As Object, _
+    ByVal processId As Long)
+
+    Dim shell As Object
+
+    On Error Resume Next
+    If processId > 0 Then
+        Set shell = CreateObject("WScript.Shell")
+        shell.Run "taskkill /F /T /PID " & CStr(processId), 0, True
+    End If
+    If process.Status = 0 Then process.Terminate
+    On Error GoTo 0
+
+    ' 给句柄释放留一点时间，否则紧接着的读取和删除仍会撞上占用
+    Sleep 50
+End Sub
+
+Private Sub CreateEmptyBridgeTempFile( _
+    ByVal fileSystem As Object, _
+    ByVal filePath As String)
+
+    Dim outputFile As Object
+
+    Set outputFile = fileSystem.CreateTextFile(filePath, True, False)
+    outputFile.Close
+End Sub
+
+Private Function ReadBridgeTempText( _
+    ByVal fileSystem As Object, _
+    ByVal filePath As String) As String
+
+    Dim inputFile As Object
+
+    On Error GoTo Done
+    If fileSystem Is Nothing Then Exit Function
+    If Len(filePath) = 0 Or Not fileSystem.FileExists(filePath) Then Exit Function
+    Set inputFile = fileSystem.OpenTextFile(filePath, 1, False, -2)
+    ReadBridgeTempText = inputFile.ReadAll
+    inputFile.Close
+
+Done:
+    On Error Resume Next
+    If Not inputFile Is Nothing Then inputFile.Close
+    On Error GoTo 0
+End Function
+
+' 删除临时文件；句柄可能还没完全释放，重试几次再放弃，避免每次超时都往 %TEMP% 里漏文件
+Private Sub SafeDeleteBridgeTempFile( _
+    ByVal fileSystem As Object, _
+    ByVal filePath As String)
+
+    Dim attempt As Long
+
+    If fileSystem Is Nothing Then Exit Sub
+    If Len(filePath) = 0 Then Exit Sub
+
+    On Error Resume Next
+    For attempt = 1 To 3
+        If Not fileSystem.FileExists(filePath) Then Exit For
+        fileSystem.DeleteFile filePath, True
+        If Not fileSystem.FileExists(filePath) Then Exit For
+        Sleep 40
+    Next attempt
+    On Error GoTo 0
+End Sub
 
 ' 解析桥接输出；格式不符返回 Nothing
 Private Function ParseResultXml(ByVal xmlText As String) As Object
@@ -516,3 +642,9 @@ Private Sub AppendValue(ByVal document As Object, ByVal key As String, ByVal val
     element.Text = value
     document.documentElement.appendChild element
 End Sub
+
+' 本地化无关的 Unicode 文本解码。实现统一放在 modEmissionReportCore，
+' 四个模块共用同一份缓存，解码口径要改也只落一处。
+Private Function DecodeU(ByVal hexUnits As String) As String
+    DecodeU = modEmissionReportCore.DecodeUnicodeText(hexUnits)
+End Function

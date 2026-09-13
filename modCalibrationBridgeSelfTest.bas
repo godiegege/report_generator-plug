@@ -51,7 +51,7 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
         "msg = ""CREDENTIAL_UNAVAILABLE"""
     output.WriteLine "WScript.StdOut.Write ""<result><device>"" & d & ""</device><status>"" & " & _
         "status & ""</status><date>"" & dt & ""</date><message>"" & msg & " & _
-        """</message></result>"""
+        """</message><padding>"" & String(8192, ""x"") & ""</padding></result>"""
     output.Close
 
     modCalibrationBridge.ConfigureCalibrationBridge tempScript, "localhost", 8081
@@ -81,7 +81,9 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     Set result = modQueryAdapter.QueryDeviceViaAdapter("FAIL", Nothing)
     If CStr(result("Status")) <> modDeviceExpiryRefresh.QS_QUERY_FAILED Or _
        CStr(result("ErrorCode")) <> "AUTH_REJECTED" Then
-        Err.Raise vbObjectError + 3514, , "进程认证失败未保留失败状态。"
+        Err.Raise vbObjectError + 3514, , "进程认证失败未保留失败状态：" & _
+            CStr(result("Status")) & "/" & CStr(result("ErrorCode")) & "/" & _
+            CStr(result("ErrorMessage"))
     End If
 
     ' 4. 凭据不可用时 VBA 直接返回 CREDENTIAL_UNAVAILABLE，不启动子进程。

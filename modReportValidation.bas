@@ -143,7 +143,7 @@ Public Function ValidateRecordReportConsistency( _
                     "62A5,544A,548C,8BB0,5F55,5355,5747,987B,586B,5199,8BE5,5B57,6BB5,3002"), _
                 modEmissionReportCore.DecodeUnicodeText( _
                     "8BB0,5F55,5355,4E0E,62A5,544A,4E00,81F4,6027,5B57,6BB5,7F3A,5931,FF1A") & CStr(fieldName))
-        ElseIf Not FieldValuesMatch(CStr(fieldName), reportValue, recordValue) Then
+        ElseIf Not FieldValuesMatch(reportValue, recordValue) Then
             issues.Add CreateIssue("RECORD_REPORT_FIELD_MISMATCH", SEVERITY_BLOCKING, _
                 reportNumber, CStr(fieldName), _
                 modEmissionReportCore.DecodeUnicodeText("62A5,544A,003D") & _
@@ -306,7 +306,7 @@ Private Function FindFieldValue( _
             Do
                 If IsVisibleRecordCell(foundCell) Then
                     Set candidate = FirstUsableSameRowValueCell( _
-                        CStr(fieldName), foundCell)
+                        foundCell)
                     If Not candidate Is Nothing Then
                         If Not IsError(candidate.Value2) Then
                             FindFieldValue = Trim$(CStr(candidate.Value2))
@@ -330,21 +330,18 @@ End Function
 Private Function FieldLabels(ByVal fieldName As String) As Variant
     Select Case fieldName
         Case "VIN"
-            FieldLabels = Array("VIN", "VIN:", "VIN：", "车辆识别代号", _
-                "车辆识别代号:", "车辆识别代号：", "样车VIN号", "样车 VIN 号", "车架号")
-        Case "VEHICLE_MODEL"
-            FieldLabels = Array("车辆型号", "样品型号")
-        Case "ROAD_LOAD_A"
-            FieldLabels = Array("道路载荷系数A", "道路行驶阻力A", "道路阻力A", "Road load A")
-        Case "ROAD_LOAD_B"
-            FieldLabels = Array("道路载荷系数B", "道路行驶阻力B", "道路阻力B", "Road load B")
-        Case "ROAD_LOAD_C"
-            FieldLabels = Array("道路载荷系数C", "道路行驶阻力C", "道路阻力C", "Road load C")
+            FieldLabels = Array( _
+                "VIN", "VIN:", "VIN" & DecodeU("FF1A"), _
+                DecodeU("8F66,8F86,8BC6,522B,4EE3,53F7"), _
+                DecodeU("8F66,8F86,8BC6,522B,4EE3,53F7") & ":", _
+                DecodeU("8F66,8F86,8BC6,522B,4EE3,53F7") & DecodeU("FF1A"), _
+                DecodeU("6837,8F66") & "VIN" & DecodeU("53F7"), _
+                DecodeU("6837,8F66") & " VIN " & DecodeU("53F7"), _
+                DecodeU("8F66,67B6,53F7"))
     End Select
 End Function
 
 Private Function FirstUsableSameRowValueCell( _
-    ByVal fieldName As String, _
     ByVal labelCell As Range) As Range
 
     Dim candidate As Range
@@ -363,10 +360,10 @@ Private Function FirstUsableSameRowValueCell( _
             labelCell.Row, firstValueColumn + columnOffset)
         If IsVisibleRecordCell(candidate) Then
             If Not IsError(candidate.Value2) Then
-            If IsAcceptedFieldValue(fieldName, CStr(candidate.Value2)) Then
-                Set FirstUsableSameRowValueCell = candidate
-                Exit Function
-            End If
+                If IsLikelyVin(CStr(candidate.Value2)) Then
+                    Set FirstUsableSameRowValueCell = candidate
+                    Exit Function
+                End If
             End If
         End If
     Next columnOffset
@@ -391,18 +388,6 @@ Private Function IsVisibleRecordCell(ByVal candidate As Range) As Boolean
     IsVisibleRecordCell = True
 End Function
 
-Private Function IsAcceptedFieldValue( _
-    ByVal fieldName As String, _
-    ByVal valueText As String) As Boolean
-
-    Select Case fieldName
-        Case "VIN"
-            IsAcceptedFieldValue = IsLikelyVin(valueText)
-        Case Else
-            IsAcceptedFieldValue = (Trim$(valueText) <> vbNullString)
-    End Select
-End Function
-
 Private Function IsLikelyVin(ByVal valueText As String) As Boolean
 
     Static matcher As Object
@@ -422,26 +407,10 @@ Private Function IsLikelyVin(ByVal valueText As String) As Boolean
 End Function
 
 Private Function FieldValuesMatch( _
-    ByVal fieldName As String, _
     ByVal reportValue As String, _
     ByVal recordValue As String) As Boolean
 
-    Dim normalizedReportValue As String
-    Dim normalizedRecordValue As String
-
-    Select Case fieldName
-        Case "VIN"
-            FieldValuesMatch = (NormalizeVin(reportValue) = NormalizeVin(recordValue))
-        Case "VEHICLE_MODEL"
-            FieldValuesMatch = (Trim$(reportValue) = Trim$(recordValue))
-        Case Else
-            normalizedReportValue = NormalizeRoadLoad(fieldName, reportValue)
-            normalizedRecordValue = NormalizeRoadLoad(fieldName, recordValue)
-            If normalizedReportValue = vbNullString Or _
-               normalizedRecordValue = vbNullString Then Exit Function
-
-            FieldValuesMatch = (normalizedReportValue = normalizedRecordValue)
-    End Select
+    FieldValuesMatch = (NormalizeVin(reportValue) = NormalizeVin(recordValue))
 End Function
 
 Private Function NormalizeVin(ByVal valueText As String) As String
@@ -454,119 +423,6 @@ Private Function NormalizeVin(ByVal valueText As String) As String
     valueText = Replace(valueText, vbCr, vbNullString)
     valueText = Replace(valueText, vbLf, vbNullString)
     NormalizeVin = UCase$(valueText)
-End Function
-
-Private Function NormalizeRoadLoad( _
-    ByVal fieldName As String, _
-    ByVal valueText As String) As String
-
-    Dim matcher As Object
-    Dim oneMatch As Object
-    Dim numericText As String
-    Dim decimalSeparator As String
-    Dim unitScale As Double
-    Dim numericValue As Double
-
-    Set matcher = CreateObject("VBScript.RegExp")
-    matcher.Global = False
-    matcher.Pattern = "[-+]?(?:\d+(?:[\.,]\d*)?|[\.,]\d+)(?:[Ee][-+]?\d+)?"
-    If Not matcher.Test(valueText) Then Exit Function
-
-    Set oneMatch = matcher.Execute(valueText)(0)
-    If Not TryGetRoadLoadUnitScale(fieldName, valueText, oneMatch, unitScale) Then Exit Function
-
-    numericText = CStr(oneMatch.Value)
-    decimalSeparator = Application.International(xlDecimalSeparator)
-    If decimalSeparator = "." Then
-        numericText = Replace(numericText, ",", ".")
-    Else
-        numericText = Replace(numericText, ".", decimalSeparator)
-        numericText = Replace(numericText, ",", decimalSeparator)
-    End If
-
-    On Error GoTo InvalidValue
-    numericValue = CDbl(numericText) * unitScale
-    NormalizeRoadLoad = Format$(numericValue, "0.###############")
-    Exit Function
-
-InvalidValue:
-    NormalizeRoadLoad = vbNullString
-End Function
-
-Private Function TryGetRoadLoadUnitScale( _
-    ByVal fieldName As String, _
-    ByVal valueText As String, _
-    ByVal numericMatch As Object, _
-    ByRef unitScale As Double) As Boolean
-
-    Dim unitText As String
-    Dim numeratorScale As Double
-    Dim hasKilometresPerHour As Boolean
-    Dim hasMetresPerSecond As Boolean
-    Dim hasSquaredSpeed As Boolean
-
-    unitText = Left$(valueText, CLng(numericMatch.FirstIndex)) & _
-        Mid$(valueText, CLng(numericMatch.FirstIndex) + CLng(numericMatch.Length) + 1)
-    unitText = LCase$(Trim$(unitText))
-    unitText = Replace(unitText, " ", vbNullString)
-    unitText = Replace(unitText, vbTab, vbNullString)
-    unitText = Replace(unitText, Chr$(160), vbNullString)
-    unitText = Replace(unitText, ChrW$(&HFF08), "(")
-    unitText = Replace(unitText, ChrW$(&HFF09), ")")
-
-    If unitText = vbNullString Then
-        unitScale = 1#
-        TryGetRoadLoadUnitScale = True
-        Exit Function
-    End If
-
-    If InStr(1, unitText, "kn", vbTextCompare) > 0 Then
-        numeratorScale = 1000#
-    ElseIf InStr(1, unitText, "n", vbTextCompare) > 0 Then
-        numeratorScale = 1#
-    Else
-        Exit Function
-    End If
-
-    hasKilometresPerHour = _
-        (InStr(1, unitText, "km/h", vbTextCompare) > 0)
-    hasMetresPerSecond = _
-        (InStr(1, unitText, "m/s", vbTextCompare) > 0 Or _
-         InStr(1, unitText, "s/m", vbTextCompare) > 0)
-    hasSquaredSpeed = _
-        (InStr(1, unitText, "^2", vbTextCompare) > 0 Or _
-         InStr(1, unitText, ChrW$(&HB2), vbTextCompare) > 0)
-
-    Select Case fieldName
-        Case "ROAD_LOAD_A"
-            If hasKilometresPerHour Or hasMetresPerSecond Then Exit Function
-            unitScale = numeratorScale
-
-        Case "ROAD_LOAD_B"
-            If hasSquaredSpeed Then Exit Function
-            If hasMetresPerSecond And Not hasKilometresPerHour Then
-                unitScale = numeratorScale / 3.6
-            ElseIf hasKilometresPerHour Then
-                unitScale = numeratorScale
-            Else
-                Exit Function
-            End If
-
-        Case "ROAD_LOAD_C"
-            If Not hasSquaredSpeed Then Exit Function
-            If hasMetresPerSecond And Not hasKilometresPerHour Then
-                unitScale = numeratorScale / 12.96
-            ElseIf hasKilometresPerHour Then
-                unitScale = numeratorScale
-            Else
-                Exit Function
-            End If
-
-        Case Else
-            Exit Function
-    End Select
-
-    TryGetRoadLoadUnitScale = True
 End Function
 
 Private Function WorksheetExists( _
@@ -582,4 +438,10 @@ Private Function WorksheetExists( _
     Set worksheet = workbook.Worksheets(sheetName)
     WorksheetExists = Not worksheet Is Nothing
     On Error GoTo 0
+End Function
+
+' 本地化无关的 Unicode 文本解码。实现统一放在 modEmissionReportCore，
+' 四个模块共用同一份缓存，解码口径要改也只落一处。
+Private Function DecodeU(ByVal hexUnits As String) As String
+    DecodeU = modEmissionReportCore.DecodeUnicodeText(hexUnits)
 End Function

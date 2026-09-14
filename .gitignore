@@ -22,3 +22,7 @@ __pycache__/
 
 # 复审探针的隔离缓存目录：脚本运行时释放的副本，不入库
 .scratch/**/isolated-cache/
+
+# 弹窗看门狗与运行脚本之间的运行期握手文件：进程号与停止标记，不入库
+.scratch/**/excel-pid.txt
+.scratch/**/watchdog-stop.txt

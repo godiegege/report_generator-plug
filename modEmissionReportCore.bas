@@ -161,11 +161,15 @@ Private Const PHOTO_PREFIX As String = "AUTO_VEHICLE_PHOTO_"
 Private Const PHOTO_SOURCE_META_PREFIX As String = "AUTO_PHOTO_SOURCE="
 Private Const FIRST_CONFIG_ROW As Long = 13
 
-' 计量查询账号输入区：自动化设置第 9/10 行。
+' 计量账号输入区：自动化设置第 9 行填业务查询账号，第 10 行填接入账号。
 ' 第 8 行由 RemovePdfOutputFolderUi 清理，不能占用。
+' 这四格的取值由 modQueryAdapter 按同样的单元格地址读取，改地址要一起改。
 Private Const QUERY_CRED_USER_CELL As String = "B9"
 Private Const QUERY_CRED_PASSWORD_CELL As String = "D9"
-Private Const QUERY_CRED_STATUS_CELL As String = "B10"
+Private Const QUERY_CRED_BOOTSTRAP_USER_CELL As String = "B10"
+Private Const QUERY_CRED_BOOTSTRAP_PASSWORD_CELL As String = "D10"
+Private Const QUERY_CRED_STATUS_CELL As String = "E10"
+Private Const QUERY_CRED_STATUS_RANGE As String = "E10:G10"
 Private Const QUERY_CRED_SAVE_BUTTON As String = "btnSaveQueryCredential"
 Private Const QUERY_CRED_CHECK_BUTTON As String = "btnCheckCalibrationBridge"
 
@@ -461,6 +465,7 @@ Public Sub GenerateEmissionReportLegacy()
     Dim appStateChanged As Boolean
     Dim finalWorkingCreated As Boolean
     Dim archiveCreated As Boolean
+    Dim capturedCredentials As Variant
 
     On Error GoTo ErrorHandler
 
@@ -519,10 +524,19 @@ Public Sub GenerateEmissionReportLegacy()
 
     tempWorkingPath = BuildUniqueTemporaryPath( _
         outputFolder, U("007E,6392,653E,62A5,544A,81EA,52A8,751F,6210,005F"), ".xlsm")
+
+    ' 先清后复制：临时副本在输出目录里要存在整个出具过程，不能带着明文凭据
+    capturedCredentials = CaptureQueryCredentialCells(wbTemplate)
+    ScrubQueryCredentialCells wbTemplate
     SaveWorkbookCopyOrRaise wbTemplate, tempWorkingPath
+    RestoreQueryCredentialCells wbTemplate, capturedCredentials
 
     Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
         tempWorkingPath, 0, False, True, False, False)
+
+    ' 副本已经是干净的，这里再清一次作兜底：将来改了复制方式也不会把凭据带进产物
+    ScrubQueryCredentialCells wbReport
+    VerifyNoQueryCredentialCells wbReport
 
     ' locale-safe
     Application.StatusBar = U("6B63,5728,66F4,6362,5382,5BB6,53C2,6570,94FE,63A5,2026,2026")
@@ -666,6 +680,10 @@ Public Sub GenerateEmissionReportLegacy()
 UserCancelled:
     On Error Resume Next
 
+    ' 取消或出错都可能落在"清掉凭据"和"写回凭据"之间，这里必须再写回一次，
+    ' 否则本工作簿里配好的账号会停在被清空的状态
+    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+
     If Not wbReport Is Nothing Then
         wbReport.Close SaveChanges:=False
     End If
@@ -687,6 +705,10 @@ ErrorHandler:
                 Err.Number & " - " & Err.Description
 
     On Error Resume Next
+
+    ' 取消或出错都可能落在"清掉凭据"和"写回凭据"之间，这里必须再写回一次，
+    ' 否则本工作簿里配好的账号会停在被清空的状态
+    RestoreQueryCredentialCells wbTemplate, capturedCredentials
 
     If Not wbReport Is Nothing Then
         wbReport.Close SaveChanges:=False
@@ -2549,6 +2571,7 @@ Private Sub CreateArchiveWithoutLinks( _
     BreakAllExcelLinks archiveWb
     RemoveArchiveExternalMetadata archiveWb
     VerifyArchiveWithoutExternalReferences archiveWb
+    VerifyNoQueryCredentialCells archiveWb
 
     Application.DisplayAlerts = False
     SaveWorkbookAsOrRaise archiveWb, archivePath, _
@@ -2600,6 +2623,7 @@ Private Sub RemoveArchiveExternalMetadata(ByVal wb As Workbook)
     Dim oneShape As Object
 
     modReportPackage.RemoveReportPackageLogForArchive wb
+    ScrubQueryCredentialCells wb
 
     For Each ws In wb.Worksheets
         On Error Resume Next
@@ -4541,6 +4565,160 @@ TestFailed:
     On Error GoTo 0
     RunDeviceRefreshWorkflowSelfTests = "FAIL: " & failureText
 End Function
+
+' 表内凭据不得随产物外发：验证副本清理、产物检查与"只有保存成功才清密码"三条规则。
+' 只在临时工作簿里跑，不碰本工作簿的配置，也不写任何文件。
+Public Function RunQueryCredentialSecuritySelfTests() As String
+
+    Dim fixture As Workbook
+    Dim ws As Worksheet
+    Dim raisedNumber As Long
+    Dim capturedValues As Variant
+    Dim failureText As String
+
+    On Error GoTo TestFailed
+
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set ws = fixture.Worksheets(1)
+    ws.Name = SETTINGS_SHEET
+    EnsureQueryCredentialUi ws
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = "selftest-business"
+    ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "SelfTe01"
+    ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "selftest-boot"
+    ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "SelfTe02"
+    ws.Range(QUERY_CRED_STATUS_CELL).Value2 = "selftest-status"
+
+    ' ---- 1. 副本清理必须清掉四格与状态行 ----
+    ScrubQueryCredentialCells fixture
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = vbNullString, _
+        "副本清理后业务账号格必须为空"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = vbNullString, _
+        "副本清理后业务密码格必须为空"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = vbNullString, _
+        "副本清理后接入账号格必须为空"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = vbNullString, _
+        "副本清理后接入密码格必须为空"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_STATUS_CELL).Value2 = vbNullString, _
+        "副本清理后状态行必须为空"
+
+    ' ---- 2. 清干净的副本通过检查 ----
+    VerifyNoQueryCredentialCells fixture
+
+    ' ---- 3. 漏掉任何一格都必须显式失败，不能静默发出去 ----
+    ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "SelfTe02"
+    raisedNumber = 0
+    On Error Resume Next
+    VerifyNoQueryCredentialCells fixture
+    raisedNumber = Err.Number
+    Err.Clear
+    On Error GoTo TestFailed
+    AssertQueryCredentialSecurity raisedNumber <> 0, _
+        "残留接入密码时产物检查必须报错"
+    ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).ClearContents
+
+    ' ---- 4. 取消或写入失败不清密码格：表里可能是唯一有效来源 ----
+    ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "SelfTe03"
+    ClearSheetPasswordAfterSave ws, False
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "SelfTe03", _
+        "保存未成功时必须保留表内密码"
+
+    ' ---- 5. 保存未成功不得改账号格：新账号配上表里的旧密码就是一组无效凭据 ----
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = "selftest-old-business"
+    WriteSheetUserNameAfterSave ws, False, "selftest-new-business"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_USER_CELL).Value2 = "selftest-old-business", _
+        "保存未成功时必须保留表内账号"
+
+    ' ---- 6. 写入凭据管理器成功才清掉密码格 ----
+    ClearSheetPasswordAfterSave ws, True
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = vbNullString, _
+        "保存成功后必须清空表内密码"
+
+    ' ---- 7. 写入成功才把新账号写回账号格 ----
+    WriteSheetUserNameAfterSave ws, True, "selftest-new-business"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_USER_CELL).Value2 = "selftest-new-business", _
+        "保存成功后必须写回新账号"
+
+    ' ---- 8. 取出、清理、写回的往返：临时工作副本靠这一对保证不带凭据 ----
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = "roundtrip-business"
+    ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "RoundTr1"
+    ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "roundtrip-boot"
+    ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "RoundTr2"
+    ws.Range(QUERY_CRED_STATUS_CELL).Value2 = "roundtrip-status"
+
+    capturedValues = CaptureQueryCredentialCells(fixture)
+    ScrubQueryCredentialCells fixture
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = vbNullString, _
+        "复制之前必须先清掉密码格"
+
+    RestoreQueryCredentialCells fixture, capturedValues
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "roundtrip-business", _
+        "写回后业务账号必须还原"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "RoundTr1", _
+        "写回后业务密码必须还原"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "roundtrip-boot", _
+        "写回后接入账号必须还原"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "RoundTr2", _
+        "写回后接入密码必须还原"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_STATUS_CELL).Value2 = "roundtrip-status", _
+        "写回后状态行必须还原"
+
+    ' ---- 9. 没取到过就不写回：出错路径会在没有备份时也调一次 ----
+    RestoreQueryCredentialCells fixture, Empty
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "roundtrip-business", _
+        "没有备份时写回不得改动单元格"
+
+    ' ---- 10. 旧版布局：第 10 行还是 B10:G10 合并的状态行 ----
+    ' 更新模块后不打开设置界面、直接跑出具宏就是这个状态。合并区不能局部操作，
+    ' 取出、清理、写回任何一步按单格来都会报 1004，整轮出具就地中止。
+    ws.Range(QUERY_CRED_STATUS_RANGE).UnMerge
+    ws.Range("B10:G10").ClearContents
+    ws.Range("B10:G10").Merge
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = "legacy-business"
+    ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "Legacy01"
+    ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "legacy-status"
+
+    capturedValues = CaptureQueryCredentialCells(fixture)
+    ScrubQueryCredentialCells fixture
+    VerifyNoQueryCredentialCells fixture
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = vbNullString, _
+        "旧版布局下副本清理必须整块清掉第 10 行合并区"
+
+    RestoreQueryCredentialCells fixture, capturedValues
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "legacy-business", _
+        "旧版布局下写回后业务账号必须还原"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "Legacy01", _
+        "旧版布局下写回后业务密码必须还原"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "legacy-status", _
+        "旧版布局下写回后第 10 行合并区必须还原"
+
+    fixture.Close SaveChanges:=False
+    Set fixture = Nothing
+
+    RunQueryCredentialSecuritySelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    On Error GoTo 0
+    RunQueryCredentialSecuritySelfTests = "FAIL: " & failureText
+End Function
+
+Private Sub AssertQueryCredentialSecurity( _
+    ByVal condition As Boolean, _
+    ByVal messageText As String)
+
+    If Not condition Then
+        Err.Raise vbObjectError + 1742, "RunQueryCredentialSecuritySelfTests", messageText
+    End If
+End Sub
 
 Private Sub AssertProofreadingCacheCondition( _
     ByVal condition As Boolean, _
@@ -11564,13 +11742,155 @@ Private Sub RemovePdfOutputFolderUi(ByVal ws As Worksheet)
     On Error GoTo 0
 End Sub
 
+' 四个凭据输入格的合并地址；清理、格式和检查都用这一份，避免各处各写一遍
+Private Function QueryCredentialCellsAddress() As String
+    QueryCredentialCellsAddress = _
+        QUERY_CRED_USER_CELL & "," & QUERY_CRED_PASSWORD_CELL & "," & _
+        QUERY_CRED_BOOTSTRAP_USER_CELL & "," & QUERY_CRED_BOOTSTRAP_PASSWORD_CELL
+End Function
+
+' 指定工作簿里的设置表；旧工作簿还叫 AutomationSettings，一并按旧名找一次。
+' 两个名字都没有时返回 Nothing，调用方照常继续（模板可以没有这张表）。
+Private Function QueryCredentialSheet(ByVal wb As Workbook) As Worksheet
+    If WorksheetExists(wb, SETTINGS_SHEET) Then
+        Set QueryCredentialSheet = wb.Worksheets(SETTINGS_SHEET)
+    ElseIf WorksheetExists(wb, OLD_SETTINGS_SHEET) Then
+        Set QueryCredentialSheet = wb.Worksheets(OLD_SETTINGS_SHEET)
+    End If
+End Function
+
+' 清掉副本里的两套账号和密码。
+' 表内凭据是明文，而工作版和归档版都会外发并长期留存，副本必须先清干净；
+' 只动传进来的副本，本工作簿里配好的账号不受影响。
+Private Sub ScrubQueryCredentialCells(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim addresses As Variant
+    Dim i As Long
+
+    Set ws = QueryCredentialSheet(wb)
+    If ws Is Nothing Then Exit Sub
+
+    ' 状态行是派生信息（来源名与脚本路径），一并清掉，重新打开时由按钮刷新。
+    ' 逐格清而不是一次清整个多区域：只要其中一格落在合并区里（旧版布局的
+    ' B10:G10 就是这样），整批 ClearContents 会按"合并单元格"报 1004 中止。
+    addresses = QueryCredentialCellAddresses()
+    For i = LBound(addresses) To UBound(addresses)
+        QueryCredentialCellTarget(ws, CStr(addresses(i))).ClearContents
+    Next i
+End Sub
+
+' 把单元格地址落到实际可读写的区域上。
+' 合并区只有左上角那一格存值，而且对合并区的任何局部操作都按 1004 失败——
+' 连单独清左上角那一格也不行，必须整块来。旧版把状态行放在 B10:G10 合并区，
+' 接入账号的两格正好落在里面，模块更新后先跑出具宏、还没迁移设置界面的
+' 工作簿就卡在这里，因此取出、写回和清理一律先走这一步。
+Private Function QueryCredentialCellTarget( _
+    ByVal ws As Worksheet, ByVal cellAddress As String) As Range
+
+    Dim oneCell As Range
+
+    Set oneCell = ws.Range(cellAddress)
+    If oneCell.MergeCells Then
+        Set QueryCredentialCellTarget = oneCell.MergeArea
+    Else
+        Set QueryCredentialCellTarget = oneCell
+    End If
+End Function
+
+' 取出表内凭据备用。SaveCopyAs 落盘的是内存里的当前状态，
+' 不先清掉的话，临时工作副本会带着明文账号密码在输出目录里存在整个出具过程。
+' 只动内存，本工作簿不保存，因此取出与写回之间出任何错都不会改到磁盘上的配置。
+Private Function CaptureQueryCredentialCells(ByVal wb As Workbook) As Variant
+
+    Dim ws As Worksheet
+    Dim addresses As Variant
+    Dim values As Variant
+    Dim i As Long
+
+    If wb Is Nothing Then Exit Function
+    Set ws = QueryCredentialSheet(wb)
+    If ws Is Nothing Then Exit Function
+
+    addresses = QueryCredentialCellAddresses()
+    ReDim values(LBound(addresses) To UBound(addresses))
+    For i = LBound(addresses) To UBound(addresses)
+        ' 合并区里的值只在左上角那一格，直接读成员格会读成空
+        values(i) = QueryCredentialCellTarget(ws, CStr(addresses(i))).Cells(1, 1).Value2
+        ' 错误值写回时会连同错误一起塞进单元格，按空处理即可
+        If IsError(values(i)) Then values(i) = Empty
+    Next i
+
+    CaptureQueryCredentialCells = values
+End Function
+
+' 写回 CaptureQueryCredentialCells 取出的内容；没取到过就什么都不做。
+' 正常路径、取消路径和出错路径都要调用，否则本工作簿里配好的账号
+' 会停在被清空的状态。重复写回同样的值没有副作用。
+Private Sub RestoreQueryCredentialCells( _
+    ByVal wb As Workbook, ByVal capturedValues As Variant)
+
+    Dim ws As Worksheet
+    Dim addresses As Variant
+    Dim i As Long
+
+    If wb Is Nothing Then Exit Sub
+    If IsEmpty(capturedValues) Then Exit Sub
+    If Not IsArray(capturedValues) Then Exit Sub
+
+    Set ws = QueryCredentialSheet(wb)
+    If ws Is Nothing Then Exit Sub
+
+    addresses = QueryCredentialCellAddresses()
+    For i = LBound(addresses) To UBound(addresses)
+        ' 写成员格不报错但值会落到被合并区盖住的位置上，等于悄悄丢掉；
+        ' 必须写左上角。旧版布局下几个地址会落到同一格，写回同一个值无副作用。
+        QueryCredentialCellTarget(ws, CStr(addresses(i))).Cells(1, 1).Value2 = capturedValues(i)
+    Next i
+End Sub
+
+' 四个输入格加状态行；取出和写回按同一顺序遍历
+Private Function QueryCredentialCellAddresses() As Variant
+    QueryCredentialCellAddresses = Array( _
+        QUERY_CRED_USER_CELL, QUERY_CRED_PASSWORD_CELL, _
+        QUERY_CRED_BOOTSTRAP_USER_CELL, QUERY_CRED_BOOTSTRAP_PASSWORD_CELL, _
+        QUERY_CRED_STATUS_CELL)
+End Function
+
+' 产物检查：清理漏掉任何一格都必须显式失败，不能把明文密码静默发出去。
+' 只报单元格地址，不回显账号和密码。
+Private Sub VerifyNoQueryCredentialCells(ByVal wb As Workbook)
+
+    Dim ws As Worksheet
+    Dim oneCell As Range
+
+    Set ws = QueryCredentialSheet(wb)
+    If ws Is Nothing Then Exit Sub
+
+    For Each oneCell In ws.Range(QueryCredentialCellsAddress()).Cells
+        If Not IsError(oneCell.Value2) Then
+            If Len(Trim$(CStr(oneCell.Value2))) > 0 Then
+                Err.Raise vbObjectError + 1222, "VerifyNoQueryCredentialCells", _
+                    U("526F,672C,4E2D,4ECD,5B58,5728,8BA1,91CF,8D26,53F7,6216,5BC6,7801,5355,5143,683C,FF1A") & _
+                    oneCell.Address(False, False)
+            End If
+        End If
+    Next oneCell
+End Sub
+
 '====================================================================
-' 计量查询账号输入区（自动化设置第 9/10 行）
+' 计量账号输入区（自动化设置第 9/10 行）
 '
-' 账号和密码通过系统凭据对话框输入，保存后写入 Windows 凭据管理器，
-' 因此密码不会留在工作簿里，也不会随报告归档外发。
-' 凭据读取顺序仍由 modQueryAdapter 决定：共享凭据文件 > 本地凭据模块 >
-' 系统凭据管理器；状态行显示当前实际生效的来源，避免这里填了却被前者遮蔽。
+' 第 9 行是业务查询账号，第 10 行是接入（Bootstrap）账号，两套账号各管一段。
+' 现场多个工位共用同一套账号，所以两套账号都可以直接填在表里：工作簿发下去
+' 就是配置好的，不用每台机器再配一遍。代价是密码以明文留在本工作簿内，
+' 本工作簿不得外发；工作版和归档版由 ScrubQueryCredentialCells 清掉这四格，
+' 并由 VerifyNoQueryCredentialCells 复查，产物不会带出账号密码。
+' 不接受明文的场合把密码格留空，改用"账号存入凭据管理器"按钮或共享凭据文件。
+'
+' 读取顺序由 modQueryAdapter 决定：本表 > 共享凭据文件 > 本地凭据模块 >
+' 系统凭据管理器；账号和密码同时填写才算配置，只填一半自动回退下一来源。
+' 状态行显示当前实际生效的来源，避免这里填了却被其他来源遮蔽。
 '====================================================================
 Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
 
@@ -11578,25 +11898,30 @@ Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
 
     ws.Rows("9:10").RowHeight = 22
 
-    ws.Range("A9").Value2 = U("8BA1,91CF,67E5,8BE2,8D26,53F7")
-    ws.Range("C9").Value2 = U("5BC6,7801,5728,5F39,7A97,8F93,5165")
-    ws.Range("A10").Value2 = U("51ED,636E,4E0E,6865,63A5,72B6,6001")
+    ' 旧版把状态行放在第 10 行（B10:G10 合并），这一行现在是接入账号输入区。
+    ' 必须先清残留再写本行内容，否则新写的标签会被这一步一起清掉；
+    ' 只在检测到旧版合并时清一次，无条件清会把已经填好的接入账号清掉。
+    If ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).MergeCells Then
+        ws.Range("B10:G10").UnMerge
+        ws.Range("B10:G10").ClearContents
+    End If
 
-    With ws.Range("A9:A10,C9")
+    ws.Range("A9").Value2 = U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+    ws.Range("C9").Value2 = U("5BC6,7801")
+    ws.Range("A10").Value2 = U("8BA1,91CF,63A5,5165,8D26,53F7")
+    ws.Range("C10").Value2 = U("5BC6,7801")
+
+    With ws.Range("A9:A10,C9:C10")
         .Font.Bold = False
         .HorizontalAlignment = xlLeft
         .VerticalAlignment = xlCenter
     End With
 
-    ' 清理旧版密码输入区；新版只使用系统凭据对话框。
-    With ws.Range(QUERY_CRED_PASSWORD_CELL)
-        .ClearContents
+    ' 四个输入格一律按文本保存：纯数字密码被 Excel 当成数值就会丢前导零，
+    ' 或者以科学计数法读出来，只表现为认证失败，现场很难查。
+    With ws.Range(QueryCredentialCellsAddress())
         .NumberFormat = "@"
-        .VerticalAlignment = xlCenter
-    End With
-
-    With ws.Range(QUERY_CRED_USER_CELL)
-        .NumberFormat = "@"
+        .HorizontalAlignment = xlLeft
         .VerticalAlignment = xlCenter
     End With
 
@@ -11606,11 +11931,12 @@ Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
     On Error GoTo SafeExit
 
     AddPanelButton ws, "E9:F9", QUERY_CRED_SAVE_BUTTON, _
-        U("4FDD,5B58,67E5,8BE2,8D26,53F7"), "SaveQueryCredentialFromSettings"
+        U("8D26,53F7,5B58,5165,51ED,636E,7BA1,7406,5668"), "SaveQueryCredentialFromSettings"
     AddPanelButton ws, "G9", QUERY_CRED_CHECK_BUTTON, _
         U("68C0,67E5,8FDE,63A5"), "CheckCalibrationBridgeStatus"
 
-    ws.Range("B10:G10").Merge
+    ws.Range(QUERY_CRED_STATUS_RANGE).UnMerge
+    ws.Range(QUERY_CRED_STATUS_RANGE).Merge
     With ws.Range(QUERY_CRED_STATUS_CELL)
         .HorizontalAlignment = xlLeft
         .VerticalAlignment = xlCenter
@@ -11623,7 +11949,7 @@ Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
     ' 放在这里会让每次打开工作流都多等几秒，因此改由两个按钮按需刷新。
     If Len(Trim$(CStr(ws.Range(QUERY_CRED_STATUS_CELL).Value2))) = 0 Then
         ws.Range(QUERY_CRED_STATUS_CELL).Value2 = _
-            U("70B9,51FB,4FDD,5B58,67E5,8BE2,8D26,53F7,FF0C,5728,7CFB,7EDF,5F39,7A97,4E2D,8F93,5165,5BC6,7801,3002")
+            U("70B9,68C0,67E5,8FDE,63A5,67E5,770B,6765,6E90")
     End If
 
 SafeExit:
@@ -11637,16 +11963,20 @@ Private Sub RefreshQueryCredentialStatus( _
 
     Dim statusText As String
 
+    ' 状态行只有三列宽，这里用短标签；完整路径由"检查连接"弹窗分行显示
     On Error Resume Next
-    statusText = U("51ED,636E,6765,6E90,FF1A") & _
-        modQueryAdapter.GetCredentialSourceDescription() & _
-        U("0020,0020,007C,0020,0020,6865,63A5,811A,672C,FF1A") & _
-        modCalibrationBridge.GetCalibrationBridgeSourceDescription(materializeBridge)
+    statusText = U("51ED,636E,FF1A") & _
+        modQueryAdapter.GetCredentialSourceShortText() & _
+        U("0020,0020,007C,0020,0020,63A5,5165,FF1A") & _
+        modQueryAdapter.GetBootstrapCredentialSourceShortText() & _
+        U("0020,0020,007C,0020,0020,811A,672C,FF1A") & _
+        modCalibrationBridge.GetCalibrationBridgeSourceShortText(materializeBridge)
     ws.Range(QUERY_CRED_STATUS_CELL).Value2 = statusText
     On Error GoTo 0
 End Sub
 
-' 保存查询账号按钮：通过系统掩码对话框输入凭据，密码不进入工作表。
+' "账号存入凭据管理器"按钮：通过系统掩码对话框输入凭据，写入本机凭据管理器，
+' 并清空表内密码格，把生效来源从工作表交回凭据管理器。
 Public Sub SaveQueryCredentialFromSettings()
 
     Dim ws As Worksheet
@@ -11665,11 +11995,13 @@ Public Sub SaveQueryCredentialFromSettings()
 
     Set ws = ThisWorkbook.Worksheets(SETTINGS_SHEET)
     userName = Trim$(CStr(ws.Range(QUERY_CRED_USER_CELL).Value2))
-    ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
+
+    ' 密码格不能在弹窗之前清：现在它可能是唯一有效的密码来源，
+    ' 用户在弹窗上点取消就等于配置被删掉，下一轮只表现为查询失败
     If Not modQueryAdapter.PromptQueryCredential(userName, password) Then Exit Sub
-    ws.Range(QUERY_CRED_USER_CELL).Value2 = userName
 
     If Len(userName) = 0 Or Len(password) = 0 Then
+        password = vbNullString
         MsgBox U("8BF7,5148,5728,540C,4E00,884C,586B,5199,67E5,8BE2,8D26,53F7,548C,5BC6,7801,3002"), _
                vbExclamation, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
         Exit Sub
@@ -11678,8 +12010,13 @@ Public Sub SaveQueryCredentialFromSettings()
     saved = modQueryAdapter.SaveQueryCredential(userName, password)
     password = vbNullString
 
-    ' 无论成败都清掉密码单元格，避免明文留在工作簿里
-    ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
+    ' 账号格和密码格必须成对变更，而且顺序是先清密码再写账号。
+    ' 保存失败时表内旧密码可能是唯一有效来源，这时把新账号写进去就留下
+    ' "新账号 + 旧密码"，而表内凭据的读取优先级最高，下一轮会先拿这组
+    ' 对不上的凭据去认证，只表现为查询失败，现场很难查到是这里改的。
+    ClearSheetPasswordAfterSave ws, saved
+    WriteSheetUserNameAfterSave ws, saved, userName
+
     RefreshQueryCredentialStatus ws, False
 
     If saved Then
@@ -11696,13 +12033,31 @@ Public Sub SaveQueryCredentialFromSettings()
     Exit Sub
 
 SaveFailed:
+    ' 失败路径不清密码格：写入凭据管理器没成功时，表里可能是唯一的密码来源
     password = vbNullString
-    On Error Resume Next
-    If Not ws Is Nothing Then ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
-    On Error GoTo 0
     MsgBox U("4FDD,5B58,5931,8D25,3002,53EF,5728,0020,0057,0069,006E,0064,006F,0077,0073,0020,51ED,636E,7BA1,7406,5668,624B,52A8,6DFB,52A0,901A,7528,51ED,636E,FF0C,76EE,6807,540D,79F0,FF1A") & _
            vbCrLf & CStr(Err.Number) & " - " & Err.Description, _
            vbCritical, U("8BA1,91CF,67E5,8BE2,8D26,53F7")
+End Sub
+
+' 只有写入凭据管理器成功才清空表内密码格：
+' 取消和写入失败时表里可能是唯一有效的密码来源，清掉等于把配置删了。
+Private Sub ClearSheetPasswordAfterSave( _
+    ByVal ws As Worksheet, ByVal saved As Boolean)
+
+    If Not saved Then Exit Sub
+    ws.Range(QUERY_CRED_PASSWORD_CELL).ClearContents
+End Sub
+
+' 同样只有写入成功才把新账号写回表内账号格。
+' 表内账号和密码是一组：写入失败时旧密码还留在表里，这时单独换掉账号就凑出
+' "新账号 + 旧密码"，而表内凭据的读取优先级最高（见 modQueryAdapter），
+' 下一轮会先拿这组对不上的凭据去认证，只表现为查询失败，很难查到根因。
+Private Sub WriteSheetUserNameAfterSave( _
+    ByVal ws As Worksheet, ByVal saved As Boolean, ByVal userName As String)
+
+    If Not saved Then Exit Sub
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = userName
 End Sub
 
 ' "检查连接"按钮：释放并运行桥接脚本做一次不需要凭据的连通性检查
@@ -11740,7 +12095,9 @@ Public Sub CheckCalibrationBridgeStatus()
            U("6865,63A5,811A,672C,FF1A") & vbCrLf & _
            modCalibrationBridge.GetCalibrationBridgeSourceDescription(True) & vbCrLf & vbCrLf & _
            U("51ED,636E,6765,6E90,FF1A") & _
-           modQueryAdapter.GetCredentialSourceDescription(), _
+           modQueryAdapter.GetCredentialSourceDescription() & vbCrLf & _
+           U("63A5,5165,8D26,53F7,6765,6E90,FF1A") & _
+           modQueryAdapter.GetBootstrapCredentialSourceDescription(), _
            vbInformation, U("8BA1,91CF,670D,52A1,8FDE,63A5,68C0,67E5")
     Exit Sub
 
@@ -16704,6 +17061,7 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
     Dim finalWorkingCreated As Boolean
     Dim archiveCreated As Boolean
     Dim officeState As Object
+    Dim capturedCredentials As Variant
 
     On Error GoTo ErrorHandler
 
@@ -16801,10 +17159,19 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
 
     tempWorkingPath = BuildUniqueTemporaryPath( _
         outputFolder, U("007E,81EA,5B9A,4E49,94FE,63A5,62A5,544A,005F"), ".xlsm")
+
+    ' 同上：先清后复制，临时副本从生成那一刻起就不带凭据
+    capturedCredentials = CaptureQueryCredentialCells(wbTemplate)
+    ScrubQueryCredentialCells wbTemplate
     SaveWorkbookCopyOrRaise wbTemplate, tempWorkingPath
+    RestoreQueryCredentialCells wbTemplate, capturedCredentials
 
     Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
         tempWorkingPath, 0, False, True, False, False)
+
+    ' 同上：副本已经干净，这一层是兜底
+    ScrubQueryCredentialCells wbReport
+    VerifyNoQueryCredentialCells wbReport
 
     Application.StatusBar = U("6B63,5728,6309,7528,6237,8BBE,7F6E,66FF,6362,5168,90E8,5916,90E8,94FE,63A5,2026,2026")
     ApplyConfiguredLinkMappings wbReport, importLog, issueLog
@@ -16935,6 +17302,8 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
 
 UserCancelled:
     On Error Resume Next
+    ' 同上：取消或出错都可能落在清掉与写回之间，这里补一次写回
+    RestoreQueryCredentialCells wbTemplate, capturedCredentials
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
 
@@ -16957,6 +17326,8 @@ ErrorHandler:
     errorText = U("62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & Err.Number & " - " & Err.Description
 
     On Error Resume Next
+    ' 同上：取消或出错都可能落在清掉与写回之间，这里补一次写回
+    RestoreQueryCredentialCells wbTemplate, capturedCredentials
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
 

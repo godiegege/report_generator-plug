@@ -16,6 +16,8 @@ Const MAX_REQUEST_CHARS = 65536
 Const ROUND_BUDGET_CAP_MS = 30000
 Const CONNECT_TIMEOUT_MS = 3000
 Const RESPONSE_TIMEOUT_MS = 5000
+' 单次运行内两层认证的次数上限：首次 + 会话被拒后重认证一次，禁止无限重试
+Const MAX_AUTH_ATTEMPTS = 2
 
 Dim DEVICE_SQL
 DEVICE_SQL = "select" & vbLf & _
@@ -29,6 +31,26 @@ DEVICE_SQL = "select" & vbLf & _
     "left join bzyqsyb_max_view on bzyqsyb_max_view.yqid = bzyqb.sid" & vbLf & _
     "where bzyqb.yqbh = :yqbh"
 
+' 业务用户查询（第二层）：固定语句 + 参数化登录标识，只读不写
+Dim USER_SQL
+USER_SQL = "select" & vbLf & _
+    "    rsb.ry_xh, rsb.ry_code, rsb.name, rsb.ksdm," & vbLf & _
+    "    rsb.pwd, rsb.ycwcs, rsb.canload, rjsydwb.sid" & vbLf & _
+    "from rsb" & vbLf & _
+    "left join ksdmb on rsb.ksdm = ksdmb.ksdm" & vbLf & _
+    "left join rjsydwb on ksdmb.dwbh = rjsydwb.sid" & vbLf & _
+    "where (" & vbLf & _
+    "    ry_code = :yfdm" & vbLf & _
+    "    or Name = :Name" & vbLf & _
+    "    or (ry_code + zym = :ayfdm)" & vbLf & _
+    ")" & vbLf & _
+    "and isnull(canload, '') <> '1'"
+
+' 业务密码本地编码掩码：stored(i) = password(i) XOR mask(i)。
+' 只对当前已取得实样的 8 字节 ASCII 密码验证过，其他长度一律显式拒绝。
+Dim PASSWORD_XOR_MASK
+PASSWORD_XOR_MASK = Array(8, 5, 1, 14, 7, 3, 8, 5)
+
 ' ---- 2 的幂表（位运算用） ----
 Dim gPow2(30)
 Dim gPowIndex
@@ -37,7 +59,10 @@ For gPowIndex = 0 To 30
 Next
 
 ' ---- 客户端会话状态（仅本进程内存） ----
+' gCookie + gApicode 为协议会话；gBusinessUser 为业务认证通过后的用户代码；
+' gAuthenticated 表示两层认证均已完成，可直接复用当前会话。
 Dim gHost, gPort, gCookie, gApicode, gLocalIp
+Dim gBusinessUser, gAuthenticated, gAuthAttempts
 Dim gBudgetStart, gBudgetSec
 
 ' ---- 最近一次 HTTP 响应 ----
@@ -541,20 +566,41 @@ Function MpArrayHeader(n)
     If n < 16 Then MpArrayHeader = Hex2(144 + n) Else MpArrayHeader = "DC" & Hex16BE(n)
 End Function
 
-' 与官方客户端抓包一致的 envelope 键顺序
-Function QueryEnvelopeHex(device, user, tag)
-    QueryEnvelopeHex = MpMapHeader(6) & _
+' 通用 db_query envelope，键顺序与官方客户端抓包一致。
+' __user/__usertag/__usermodule 属于可选审计元数据：user 为空时整组省略。
+Function DbQueryEnvelopeHex(sqlScript, paramCount, paramsHex, user, tag)
+    Dim hx
+    If Len(user) = 0 Then hx = MpMapHeader(3) Else hx = MpMapHeader(6)
+    hx = hx & _
         MpStr("list") & MpArrayHeader(1) & MpMapHeader(3) & _
             MpStr("__obj") & "C0" & _
             MpStr("id") & MpStr("main") & _
             MpStr("sql") & MpMapHeader(2) & _
-                MpStr("script") & MpStr(DEVICE_SQL) & _
-                MpStr("params") & MpMapHeader(1) & MpStr("yqbh") & MpStr(device) & _
+                MpStr("script") & MpStr(sqlScript) & _
+                MpStr("params") & MpMapHeader(paramCount) & paramsHex & _
         MpStr("datasource") & MpStr("xdamis") & _
-        MpStr("response") & MpStr("cds.data") & _
-        MpStr("__user") & MpStr(user) & _
-        MpStr("__usertag") & MpStr(tag) & _
-        MpStr("__usermodule") & MpStr("mizhcxjm")
+        MpStr("response") & MpStr("cds.data")
+    If Len(user) > 0 Then
+        hx = hx & _
+            MpStr("__user") & MpStr(user) & _
+            MpStr("__usertag") & MpStr(tag) & _
+            MpStr("__usermodule") & MpStr("mizhcxjm")
+    End If
+    DbQueryEnvelopeHex = hx
+End Function
+
+' 设备查询：固定 SQL + 参数化设备编号，审计字段用业务认证得到的用户代码
+Function DeviceQueryEnvelopeHex(device, user, tag)
+    DeviceQueryEnvelopeHex = DbQueryEnvelopeHex(DEVICE_SQL, 1, _
+        MpStr("yqbh") & MpStr(device), user, tag)
+End Function
+
+' 业务用户查询：登录标识同时作为三个参数；此时业务用户尚未确定，不带审计元数据
+Function UserQueryEnvelopeHex(loginName)
+    UserQueryEnvelopeHex = DbQueryEnvelopeHex(USER_SQL, 3, _
+        MpStr("yfdm") & MpStr(loginName) & _
+        MpStr("Name") & MpStr(loginName) & _
+        MpStr("ayfdm") & MpStr(loginName), "", "")
 End Function
 
 ' ==================================================================
@@ -1396,9 +1442,10 @@ Sub InitClient(host, port, budgetMs)
     If CDbl(port) < 1 Or CDbl(port) > 65535 Or CDbl(port) <> Int(CDbl(port)) Then Fail "CONFIG_INVALID"
     gHost = host
     gPort = CLng(port)
-    gCookie = ""
-    gApicode = ""
     gLocalIp = ""
+    ResetSession
+    ' 认证次数只在新建客户端时归零；ResetSession 用于重认证，不得重置该计数
+    gAuthAttempts = 0
     StartBudget budgetMs
 End Sub
 
@@ -1475,20 +1522,34 @@ Function SessionCookie()
     Next
 End Function
 
-' authentication = Base64(UTF-8(username:password))
+' ==================================================================
+' 认证：第一层 Bootstrap 握手 + 第二层业务用户本地校验
+' 业务密码只参与本地 rsb.pwd 比较，不出现在任何请求里
+' ==================================================================
+Sub ResetSession()
+    gCookie = ""
+    gApicode = ""
+    gBusinessUser = ""
+    gAuthenticated = False
+End Sub
+
+' authentication = Base64(UTF-8(bootstrapUser:bootstrapPassword))
+' 该字段只承载 Bootstrap 凭据，业务账号密码禁止出现在这里
 Function MakeAuthentication(username, password)
     MakeAuthentication = BytesToBase64(HexToBytes(Utf8Hex(username & ":" & password)))
 End Function
 
-Sub Login(username, password)
-    Dim headers, result, token, bodyText, parsed
+' 第一层：Bootstrap 握手，取得协议会话 diocp_sid + apicode
+Sub BootstrapSession(bootstrapUser, bootstrapPassword)
+    Dim headers, result, token, bodyText, parsed, resultKey
     gCookie = ""
     gApicode = ""
     Set headers = CreateObject("Scripting.Dictionary")
     headers("Content-Type") = "application/json"
     headers("Accept") = "application/json"
     HttpRequest "POST", "/api/dssAuthentication/shake", _
-        Utf8Hex("{""authentication"":""" & MakeAuthentication(username, password) & """}"), headers
+        Utf8Hex("{""authentication"":""" & _
+            MakeAuthentication(bootstrapUser, bootstrapPassword) & """}"), headers
     If gHttpStatus <> 200 Then Fail "AUTH_HTTP_REJECTED"
     On Error Resume Next
     bodyText = Utf8Decode(gHttpBody, 0, gHttpBodyLen)
@@ -1502,10 +1563,17 @@ Sub Login(username, password)
     parsed = Empty
     If Not IsObject(JsonParseHolder(bodyText, parsed)) Then Fail "AUTH_RESPONSE_INVALID"
     Set result = parsed
-    If Not result.Exists("_result") Then Fail "AUTH_RESPONSE_INVALID"
-    If IsObject(result("_result")) Then Fail "AUTH_RESPONSE_INVALID"
-    If Not IsIntegerValue(result("_result")) Then Fail "AUTH_RESPONSE_INVALID"
-    If result("_result") <> 0 Then Fail "AUTH_REJECTED"
+    ' 抓包样本与实现文档分别记为 _result 和 __result，两种写法都接受，但必须存在其一
+    resultKey = ""
+    If result.Exists("__result") Then
+        resultKey = "__result"
+    ElseIf result.Exists("_result") Then
+        resultKey = "_result"
+    End If
+    If resultKey = "" Then Fail "AUTH_RESPONSE_INVALID"
+    If IsObject(result(resultKey)) Then Fail "AUTH_RESPONSE_INVALID"
+    If Not IsIntegerValue(result(resultKey)) Then Fail "AUTH_RESPONSE_INVALID"
+    If result(resultKey) <> 0 Then Fail "AUTH_REJECTED"
     gCookie = SessionCookie()
     If gCookie = "" Then Fail "AUTH_SESSION_MISSING"
     If Not result.Exists("apicode") Then Fail "AUTH_TOKEN_INVALID"
@@ -1514,6 +1582,120 @@ Sub Login(username, password)
     If VarType(token) <> vbString Then Fail "AUTH_TOKEN_INVALID"
     If Len(token) = 0 Or InStr(token, vbCr) > 0 Or InStr(token, vbLf) > 0 Then Fail "AUTH_TOKEN_INVALID"
     gApicode = token
+End Sub
+
+' 业务密码本地编码：只支持已实样验证的 8 字节 ASCII 密码，其余长度和字符显式拒绝
+Function EncodeBusinessPassword(password)
+    Dim i, cp, s
+    If Len(password) <> UBound(PASSWORD_XOR_MASK) + 1 Then Fail "AUTH_ALGORITHM_UNCONFIRMED"
+    s = ""
+    For i = 1 To Len(password)
+        cp = AscW(Mid(password, i, 1))
+        If cp < 0 Then cp = cp + 65536
+        If cp > 127 Then Fail "AUTH_ALGORITHM_UNCONFIRMED"
+        s = s & ChrW(cp Xor PASSWORD_XOR_MASK(i - 1))
+    Next
+    EncodeBusinessPassword = s
+End Function
+
+' 定长比较：不按首个不同字符提前返回，长度不同也走完整轮循环
+Function BusinessPasswordMatches(plain, stored)
+    Dim encoded, i, diff, other
+    encoded = EncodeBusinessPassword(plain)
+    diff = 0
+    If Len(encoded) <> Len(stored) Then diff = 1
+    For i = 1 To Len(encoded)
+        If i <= Len(stored) Then other = AscW(Mid(stored, i, 1)) Else other = -1
+        diff = diff Or (AscW(Mid(encoded, i, 1)) Xor other)
+    Next
+    BusinessPasswordMatches = (diff = 0)
+End Function
+
+' 按不区分大小写取实际字段名；服务端字段大小写未固定，取不到返回空串
+Function RowKeyOf(row, name)
+    Dim key
+    RowKeyOf = ""
+    For Each key In row.Keys
+        If LCase(key) = LCase(name) Then
+            RowKeyOf = key
+            Exit Function
+        End If
+    Next
+End Function
+
+' 行内取字符串字段；缺字段、空值或非字符串一律返回空串
+Function RowText(row, name)
+    Dim key
+    RowText = ""
+    key = RowKeyOf(row, name)
+    If key = "" Then Exit Function
+    If IsObject(row(key)) Then Exit Function
+    If IsNull(row(key)) Then Exit Function
+    If VarType(row(key)) <> vbString Then Exit Function
+    RowText = Trim(row(key))
+End Function
+
+' 第二层：查询 rsb 业务用户记录，并在本地比对业务密码。
+' 返回 False 表示协议会话被明确拒绝（401/403），由调用方按上限决定是否重认证；
+' 其他失败一律直接以固定错误代码结束。
+Function AuthenticateBusinessUser(loginName, password)
+    Dim headers, wanted, rows, row, key, stored, code
+    AuthenticateBusinessUser = False
+    If Len(loginName) = 0 Or Len(loginName) > 256 Then Fail "BUSINESS_USER_RECORD_INVALID"
+    Set wanted = CreateObject("Scripting.Dictionary")
+    wanted.CompareMode = vbTextCompare
+    wanted("ry_xh") = True
+    wanted("ry_code") = True
+    wanted("name") = True
+    wanted("ksdm") = True
+    wanted("pwd") = True
+    wanted("ycwcs") = True
+    wanted("canload") = True
+    wanted("sid") = True
+    Set headers = CreateObject("Scripting.Dictionary")
+    headers("Cookie") = gCookie
+    headers("apicode") = gApicode
+    headers("Content-Type") = "application/msgpack"
+    headers("Accept") = "application/msgpack"
+    headers("Accept-Encoding") = "zlib"
+    HttpRequest "POST", "/api/db_query", UserQueryEnvelopeHex(loginName), headers
+    If gHttpStatus = 401 Or gHttpStatus = 403 Then Exit Function
+    If gHttpStatus <> 200 Then Fail "BUSINESS_USER_QUERY_REJECTED"
+    Set rows = DecodeBody(gHttpBody, gHttpBodyLen, HeaderValue("Content-Encoding"), wanted)
+    If rows.Count = 0 Then Fail "BUSINESS_USER_NOT_FOUND"
+    If rows.Count > 1 Then Fail "BUSINESS_USER_AMBIGUOUS"
+    Set row = rows(0)
+    key = RowKeyOf(row, "pwd")
+    If key = "" Then Fail "BUSINESS_USER_RECORD_INVALID"
+    If IsObject(row(key)) Then Fail "BUSINESS_USER_RECORD_INVALID"
+    If IsNull(row(key)) Then Fail "BUSINESS_AUTH_REJECTED"
+    If VarType(row(key)) <> vbString Then Fail "BUSINESS_USER_RECORD_INVALID"
+    stored = row(key)
+    If Not BusinessPasswordMatches(password, stored) Then Fail "BUSINESS_AUTH_REJECTED"
+    stored = ""
+    ' 设备查询的审计字段必须来自业务用户记录本身。
+    ' 字段缺失、为空或不是字符串都说明记录不可用，按记录无效处理，
+    ' 不用登录标识顶替，避免把不同的身份写进服务端审计字段。
+    code = RowText(row, "ry_code")
+    If code = "" Then Fail "BUSINESS_USER_RECORD_INVALID"
+    gBusinessUser = code
+    AuthenticateBusinessUser = True
+End Function
+
+' EnsureAuthenticatedSession：会话可用就复用，否则重新完成两层认证。
+' 业务用户查询被会话层拒绝时清空会话重来，累计认证次数受 MAX_AUTH_ATTEMPTS 限制。
+Sub EnsureAuthenticatedSession(bootstrapUser, bootstrapPassword, loginName, password)
+    If gAuthenticated And Len(gCookie) > 0 And Len(gApicode) > 0 Then Exit Sub
+    Do
+        If gAuthAttempts >= MAX_AUTH_ATTEMPTS Then Fail "AUTH_SESSION_EXPIRED"
+        ResetSession
+        gAuthAttempts = gAuthAttempts + 1
+        BootstrapSession bootstrapUser, bootstrapPassword
+        If AuthenticateBusinessUser(loginName, password) Then
+            gAuthenticated = True
+            Exit Sub
+        End If
+    Loop
 End Sub
 
 ' 本机 IPv4（仅用于审计字段 __usertag），取不到时返回 0.0.0.0
@@ -1542,7 +1724,7 @@ Function ComputerName()
     If ComputerName = "%COMPUTERNAME%" Then ComputerName = ""
 End Function
 
-Function QueryDevice(device, username, password)
+Function QueryDevice(device, bootstrapUser, bootstrapPassword, username, password)
     Dim attempt, headers, wanted, rows, i, tag
     If Len(device) = 0 Or Len(device) > 256 Then Fail "DEVICE_NUMBER_INVALID"
     For i = 1 To Len(device)
@@ -1552,7 +1734,7 @@ Function QueryDevice(device, username, password)
     wanted("yqbh") = True
     wanted("yxrq") = True
     For attempt = 0 To 1
-        Login username, password
+        EnsureAuthenticatedSession bootstrapUser, bootstrapPassword, username, password
         If gLocalIp = "" Then gLocalIp = LocalIpAddress()
         tag = gLocalIp & ";" & ComputerName()
         Set headers = CreateObject("Scripting.Dictionary")
@@ -1561,9 +1743,11 @@ Function QueryDevice(device, username, password)
         headers("Content-Type") = "application/msgpack"
         headers("Accept") = "application/msgpack"
         headers("Accept-Encoding") = "zlib"
-        HttpRequest "POST", "/api/db_query", QueryEnvelopeHex(device, username, tag), headers
+        HttpRequest "POST", "/api/db_query", _
+            DeviceQueryEnvelopeHex(device, gBusinessUser, tag), headers
         If (gHttpStatus = 401 Or gHttpStatus = 403) And attempt = 0 Then
-            ' 会话被拒绝时最多重新认证一次
+            ' 认证明确被拒绝：清空协议会话，重新完成两层认证后只重试一次
+            ResetSession
         Else
             If gHttpStatus <> 200 Then Fail "QUERY_HTTP_REJECTED"
             Set rows = DecodeBody(gHttpBody, gHttpBodyLen, HeaderValue("Content-Encoding"), wanted)
@@ -1592,8 +1776,13 @@ Function RunOperation(request)
         Set RunOperation = ProbeService()
         Exit Function
     End If
+    If Len(request("bootstrap_user")) = 0 Or Len(request("bootstrap_password")) = 0 Then
+        Fail "BOOTSTRAP_CREDENTIAL_UNAVAILABLE"
+    End If
     If Len(request("user")) = 0 Or Len(request("password")) = 0 Then Fail "CREDENTIAL_UNAVAILABLE"
-    Set RunOperation = QueryDevice(request("device"), request("user"), request("password"))
+    Set RunOperation = QueryDevice(request("device"), _
+        request("bootstrap_user"), request("bootstrap_password"), _
+        request("user"), request("password"))
 End Function
 
 Function Execute(request)
@@ -1668,6 +1857,8 @@ Function NewRequest()
     Dim r
     Set r = CreateObject("Scripting.Dictionary")
     r("device") = ""
+    r("bootstrap_user") = ""
+    r("bootstrap_password") = ""
     r("user") = ""
     r("password") = ""
     r("host") = ""
@@ -1677,9 +1868,12 @@ Function NewRequest()
     Set NewRequest = r
 End Function
 
-' 标准输入 XML（device/user/password 为 UTF-16LE Base64）：
-' <request><device>..</device><user>..</user><password>..</password>
+' 标准输入 XML（device、两套账号和密码均为 UTF-16LE Base64）：
+' <request><device>..</device>
+'   <bootstrap_user>..</bootstrap_user><bootstrap_password>..</bootstrap_password>
+'   <user>..</user><password>..</password>
 '   <host>..</host><port>..</port><budget_ms>..</budget_ms><operation>query|probe</operation></request>
+' bootstrap_* 是握手用的接入凭据，user/password 是业务账号；业务密码只在本进程内比对。
 Function ReadStdinRequest()
     Dim text, doc, request, budget
     Set request = NewRequest()
@@ -1716,6 +1910,8 @@ Function ReadStdinRequest()
     End If
     On Error Resume Next
     request("device") = Utf16Base64ToString(ElementText(doc, "device"))
+    request("bootstrap_user") = Utf16Base64ToString(ElementText(doc, "bootstrap_user"))
+    request("bootstrap_password") = Utf16Base64ToString(ElementText(doc, "bootstrap_password"))
     request("user") = Utf16Base64ToString(ElementText(doc, "user"))
     request("password") = Utf16Base64ToString(ElementText(doc, "password"))
     If Err.Number <> 0 Then
@@ -1780,13 +1976,21 @@ Sub Main()
         If named.Exists("probe") Then
             request("operation") = "probe"
         Else
+            If named.Exists("bootstrapuser") Then
+                request("bootstrap_user") = named("bootstrapuser")
+            Else
+                WScript.StdOut.Write "Bootstrap user: "
+                request("bootstrap_user") = WScript.StdIn.ReadLine
+            End If
+            WScript.StdOut.Write "Bootstrap password (console input is echoed): "
+            request("bootstrap_password") = WScript.StdIn.ReadLine
             If named.Exists("username") Then
                 request("user") = named("username")
             Else
-                WScript.StdOut.Write "Username: "
+                WScript.StdOut.Write "Business user: "
                 request("user") = WScript.StdIn.ReadLine
             End If
-            WScript.StdOut.Write "Password (console input is echoed): "
+            WScript.StdOut.Write "Business password (console input is echoed): "
             request("password") = WScript.StdIn.ReadLine
         End If
         Set result = Execute(request)

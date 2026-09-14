@@ -1,0 +1,10 @@
+﻿[
+    {
+        "test":  "ReviewArchiveProbe",
+        "result":  "businessPasswordRetained=True; bootstrapPasswordRetained=True"
+    },
+    {
+        "test":  "ReviewCancelProbe",
+        "result":  "passwordRetainedAfterCancel=False"
+    }
+]

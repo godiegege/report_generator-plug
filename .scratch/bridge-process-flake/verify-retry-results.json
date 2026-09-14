@@ -1,0 +1,10 @@
+﻿[
+    {
+        "case":  "retry-on (attempts=3)",
+        "result":  "runs=120 failures=0 "
+    },
+    {
+        "case":  "retry-off (attempts=1)",
+        "result":  "runs=120 failures=3 #14 exit=0xC0000142 outLen=0 errLen=0 || #44 exit=0xC0000142 outLen=0 errLen=0 || #62 exit=0xC0000142 outLen=0 errLen=0 || "
+    }
+]

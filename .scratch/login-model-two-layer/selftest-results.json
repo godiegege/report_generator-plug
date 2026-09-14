@@ -1,0 +1,47 @@
+﻿[
+    {
+        "test":  "VerifyCompileProbe",
+        "result":  "COMPILED",
+        "elapsedMs":  15
+    },
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2888
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2808
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  347
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  704
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  26
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  380
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  964
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1810
+    }
+]

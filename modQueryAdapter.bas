@@ -51,8 +51,9 @@ Private Declare Function CredUIPromptForCredentialsW Lib "credui.dll" ( _
 '
 ' 生产路径：modCalibrationBridge 通过 cscript 调用独立的 VBScript 桥接进程
 ' （calibration_bridge\bridge.vbs），不依赖 Python。
-' 本模块每轮读取一次本机凭据并交给桥接进程；认证、固定参数化查询、
-' 日期来源选择和 zlib/MessagePack/MIDAS 解码均由桥接程序完成。
+' 本模块每轮各读取一次接入（Bootstrap）凭据和业务凭据并交给桥接进程；
+' 两层认证、固定参数化查询、日期来源选择和 zlib/MessagePack/MIDAS 解码
+' 均由桥接程序完成。接入凭据只用于握手，业务密码只在桥接进程内本地比对。
 ' 受控模式仅保留离线自测；真实在线验证见票据 09。
 '==========================================================================
 
@@ -77,7 +78,12 @@ Private Const IMPL_REAL_QUERY As String = "CalibrationBridge.DeviceQuery"
 Private Const IMPL_REAL_MAPPER As String = "CalibrationBridge.EffectiveExpiryDate"
 
 ' ---- Windows 凭据管理器目标名称 ----
+' 业务账号：查询 rsb 用户记录并在本地校验密码时使用
 Private Const CRED_TARGET_NAME As String = "EmissionReport_DeviceQuery"
+
+' 接入（Bootstrap）账号：只用于 /api/dssAuthentication/shake 握手，
+' 与业务账号分开保存，业务密码绝不参与握手。
+Private Const BOOTSTRAP_CRED_TARGET_NAME As String = "QYMIS_BOOTSTRAP"
 
 ' ---- 共享凭据文件名（与 bridge.vbs 同目录，部署一次全员可用） ----
 ' 该文件明文保存查询账号，必须留在内网部署目录里：
@@ -87,6 +93,19 @@ Private Const CRED_FILE_NAME As String = "credential.ini"
 ' ---- 本地凭据模块名（只需导入一个 .bas，无需额外配置文件） ----
 ' 该模块明文保存账号，已加入 .gitignore；未导入时自动跳过，不影响编译。
 Private Const CRED_LOCAL_MODULE As String = "modQueryCredentialLocal"
+
+' ---- 工作表凭据输入区（自动化设置表第 9/10 行） ----
+' 多个工位共用同一套账号时，填在随工作簿分发的表里就能一处配置、全员可用，
+' 因此优先级排在其余来源之前。代价是密码以明文留在工作簿内：本工作簿不得外发。
+' 出具产物（工作版与归档版）由 modEmissionReportCore 清掉这四格并复查，不带出凭据。
+' 不想让密码落在表里就把两格留空，自动回退共享凭据文件、本地凭据模块和
+' Windows 凭据管理器。
+Private Const CRED_SHEET_UNITS As String = "81EA,52A8,5316,8BBE,7F6E"
+Private Const CRED_SHEET_LEGACY_NAME As String = "AutomationSettings"
+Private Const CRED_SHEET_USER_CELL As String = "B9"
+Private Const CRED_SHEET_PASSWORD_CELL As String = "D9"
+Private Const CRED_SHEET_BOOTSTRAP_USER_CELL As String = "B10"
+Private Const CRED_SHEET_BOOTSTRAP_PASSWORD_CELL As String = "D10"
 
 ' ---- 外部进程等待上限（秒），防止 PowerShell 卡住整轮校对 ----
 Private Const HELPER_WAIT_LIMIT_SECONDS As Double = 20#
@@ -103,9 +122,14 @@ Private mBudgetStarted As Boolean
 ' ---- 共享凭据文件路径覆盖（仅供自测，避免写生产部署目录） ----
 Private mCredentialPathOverride As String
 
+' ---- 工作表凭据来源覆盖（仅供自测，避免依赖真实的自动化设置表） ----
+Private mCredentialSheetOverride As Object
+
 ' ---- 凭据缓存（仅运行时内存） ----
 Private mRuntimeCredential As Object ' Dictionary
 Private mCredentialLoaded As Boolean
+Private mRuntimeBootstrapCredential As Object ' Dictionary
+Private mBootstrapCredentialLoaded As Boolean
 
 ' ---- 适配器模式 ----
 ' False=受控适配器（仅离线自测，需显式开启）
@@ -127,6 +151,8 @@ Public Sub InitializeQueryAdapters()
     ' 每轮重新读取凭据，避免长期驻留内存
     mCredentialLoaded = False
     Set mRuntimeCredential = Nothing
+    mBootstrapCredentialLoaded = False
+    Set mRuntimeBootstrapCredential = Nothing
 
     If mUseRealAdapters Then
         RegisterRealAdapters
@@ -233,8 +259,10 @@ End Sub
 ' ============ 凭据管理 ============
 
 ' 对话框不自行持久化凭据；调用方确认后沿用已有保存路径。
+' forBootstrap = True 时输入的是接入（Bootstrap）账号，弹窗文案和凭据目标同步切换
 Public Function PromptQueryCredential( _
-    ByRef userName As String, ByRef password As String) As Boolean
+    ByRef userName As String, ByRef password As String, _
+    Optional ByVal forBootstrap As Boolean = False) As Boolean
 
     Dim info As QueryCredentialUiInfo
     Dim caption As String
@@ -250,6 +278,11 @@ Public Function PromptQueryCredential( _
     caption = DecodeU("8BA1,91CF,7CFB,7EDF,51ED,636E,914D,7F6E")
     message = DecodeU("8BF7,8F93,5165,67E5,8BE2,8D26,53F7,548C,5BC6,7801,FF0C,786E,8BA4,540E,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002")
     target = CRED_TARGET_NAME
+    If forBootstrap Then
+        caption = DecodeU("8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,914D,7F6E")
+        message = DecodeU("8BF7,8F93,5165,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,548C,5BC6,7801,FF0C,786E,8BA4,540E,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002")
+        target = BOOTSTRAP_CRED_TARGET_NAME
+    End If
     userBuffer = Left$(userName, 512) & String$(513 - Len(Left$(userName, 512)), vbNullChar)
     passwordBuffer = String$(256, vbNullChar)
     info.cbSize = LenB(info)
@@ -314,6 +347,40 @@ ConfigFailed:
     MsgBox DecodeU("51ED,636E,914D,7F6E,8FC7,7A0B,51FA,9519,FF1A") & Err.Description, vbCritical
 End Sub
 
+' 首次配置接入（Bootstrap）账号：写入 Windows 凭据管理器的 QYMIS_BOOTSTRAP。
+' 接入账号不是业务账号，两者分别保存、分别使用。
+Public Sub ConfigureBootstrapCredentialStore(Optional ByVal showSuccess As Boolean = True)
+    Dim userName As String
+    Dim password As String
+
+    On Error GoTo ConfigFailed
+
+    If Not PromptQueryCredential(userName, password, True) Then Exit Sub
+
+    If WriteCredentialToWindowsManager(BOOTSTRAP_CRED_TARGET_NAME, userName, password) Then
+        password = vbNullString
+        ClearCredentialCache
+
+        If showSuccess Then
+            MsgBox DecodeU("63A5,5165,8D26,53F7,5DF2,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002") & _
+                vbCrLf & vbCrLf & DecodeU("76EE,6807,540D,79F0,FF1A") & BOOTSTRAP_CRED_TARGET_NAME & vbCrLf & _
+                DecodeU("7528,6237,540D,FF1A") & userName, vbInformation
+        End If
+    Else
+        password = vbNullString
+        If showSuccess Then
+            MsgBox DecodeU("4FDD,5B58,63A5,5165,8D26,53F7,5931,8D25,3002,53EF,5728,51ED,636E,7BA1,7406,5668,4E2D,624B,52A8,6DFB,52A0,901A,7528,51ED,636E,3002") & _
+                vbCrLf & vbCrLf & DecodeU("76EE,6807,540D,79F0,FF1A") & BOOTSTRAP_CRED_TARGET_NAME, vbExclamation
+        End If
+    End If
+
+    Exit Sub
+
+ConfigFailed:
+    password = vbNullString
+    MsgBox DecodeU("63A5,5165,8D26,53F7,914D,7F6E,8FC7,7A0B,51FA,9519,FF1A") & Err.Description, vbCritical
+End Sub
+
 ' 供设置界面调用：把账号密码直接写入 Windows 凭据管理器，不弹输入框。
 ' 密码只在本次调用的参数里出现，写入后立即清空运行时缓存以便下一轮生效；
 ' 失败返回 False，由调用方提示，不在任何路径回显密码。
@@ -331,9 +398,38 @@ Public Function SaveQueryCredential( _
     SaveQueryCredential = saved
 End Function
 
+' 保存接入（Bootstrap）账号；与业务账号走同一写入路径，目标名称不同
+Public Function SaveBootstrapCredential( _
+    ByVal userName As String, ByVal password As String) As Boolean
+
+    Dim saved As Boolean
+
+    If Len(Trim$(userName)) = 0 Or Len(password) = 0 Then Exit Function
+
+    saved = WriteCredentialToWindowsManager( _
+        BOOTSTRAP_CRED_TARGET_NAME, Trim$(userName), password)
+    password = vbNullString
+    If saved Then ClearCredentialCache
+
+    SaveBootstrapCredential = saved
+End Function
+
 ' 系统凭据管理器中的目标名称（设置界面提示用）
 Public Function GetCredentialTargetName() As String
     GetCredentialTargetName = CRED_TARGET_NAME
+End Function
+
+' 接入（Bootstrap）账号在系统凭据管理器中的目标名称
+Public Function GetBootstrapCredentialTargetName() As String
+    GetBootstrapCredentialTargetName = BOOTSTRAP_CRED_TARGET_NAME
+End Function
+
+' 接入（Bootstrap）账号是否已配置
+Public Function IsBootstrapCredentialConfigured() As Boolean
+    Dim cred As Object
+    Set cred = LoadBootstrapCredentialFromAnySource()
+    If cred Is Nothing Then Exit Function
+    IsBootstrapCredentialConfigured = (Len(CStr(cred("UserName"))) > 0)
 End Function
 
 ' 当前实际生效的查询账号名（设置界面回填用，永不回显密码）
@@ -355,45 +451,119 @@ End Function
 
 ' 凭据来源描述（诊断用，只说来源，不带账号和密码）
 Public Function GetCredentialSourceDescription() As String
-    Dim cred As Object
+    GetCredentialSourceDescription = _
+        CredentialSourceText(LoadCredentialFromAnySource(), CRED_TARGET_NAME)
+End Function
 
-    Set cred = LoadCredentialFromAnySource()
+' 接入（Bootstrap）凭据来源描述（诊断用，只说来源，不带账号和密码）
+Public Function GetBootstrapCredentialSourceDescription() As String
+    GetBootstrapCredentialSourceDescription = CredentialSourceText( _
+        LoadBootstrapCredentialFromAnySource(), BOOTSTRAP_CRED_TARGET_NAME)
+End Function
+
+' 来源短标签：设置界面状态行只有三列宽，放不下完整路径；
+' 完整描述由"检查连接"弹窗按行显示。
+Public Function GetCredentialSourceShortText() As String
+    GetCredentialSourceShortText = _
+        CredentialSourceShortText(LoadCredentialFromAnySource())
+End Function
+
+Public Function GetBootstrapCredentialSourceShortText() As String
+    GetBootstrapCredentialSourceShortText = _
+        CredentialSourceShortText(LoadBootstrapCredentialFromAnySource())
+End Function
+
+Private Function CredentialSourceShortText(ByVal cred As Object) As String
     If cred Is Nothing Then
-        GetCredentialSourceDescription = DecodeU("672A,914D,7F6E")
+        CredentialSourceShortText = DecodeU("672A,914D,7F6E")
         Exit Function
     End If
 
     Select Case CStr(cred("Source"))
+        Case "SettingsSheet"
+            ' 明文两个字必须留在短标签里：这是表内直填唯一的现场提醒
+            CredentialSourceShortText = DecodeU("5DE5,4F5C,8868,0028,660E,6587,0029")
         Case "SharedCredentialFile"
-            GetCredentialSourceDescription = DecodeU("5171,4EAB,51ED,636E,6587,4EF6,FF08") & _
-                GetSharedCredentialPath() & DecodeU("FF09")
+            CredentialSourceShortText = DecodeU("5171,4EAB,6587,4EF6")
         Case "LocalCredentialModule"
-            GetCredentialSourceDescription = DecodeU("672C,5730,51ED,636E,6A21,5757,FF08") & _
-                CRED_LOCAL_MODULE & DecodeU("FF09")
+            CredentialSourceShortText = DecodeU("672C,5730,6A21,5757")
         Case Else
-            GetCredentialSourceDescription = DecodeU("7CFB,7EDF,51ED,636E,7BA1,7406,5668,FF08") & _
-                CRED_TARGET_NAME & DecodeU("FF09")
+            CredentialSourceShortText = DecodeU("51ED,636E,7BA1,7406,5668")
     End Select
 End Function
 
-' 按顺序取凭据，前者读不到才回退后者：
-'   1) 共享凭据文件 credential.ini（改密只改一处，优先级最高）
-'   2) 本地凭据模块 modQueryCredentialLocal（只需导入一个 .bas）
-'   3) Windows 凭据管理器 EmissionReport_DeviceQuery
+Private Function CredentialSourceText( _
+    ByVal cred As Object, ByVal targetName As String) As String
+
+    If cred Is Nothing Then
+        CredentialSourceText = DecodeU("672A,914D,7F6E")
+        Exit Function
+    End If
+
+    Select Case CStr(cred("Source"))
+        Case "SettingsSheet"
+            CredentialSourceText = DecodeU("81EA,52A8,5316,8BBE,7F6E,5DE5,4F5C,8868,FF08") & _
+                CStr(cred("SourceDetail")) & DecodeU("FF0C,660E,6587,FF09")
+        Case "SharedCredentialFile"
+            CredentialSourceText = DecodeU("5171,4EAB,51ED,636E,6587,4EF6,FF08") & _
+                GetSharedCredentialPath() & DecodeU("FF09")
+        Case "LocalCredentialModule"
+            CredentialSourceText = DecodeU("672C,5730,51ED,636E,6A21,5757,FF08") & _
+                CRED_LOCAL_MODULE & DecodeU("FF09")
+        Case Else
+            CredentialSourceText = DecodeU("7CFB,7EDF,51ED,636E,7BA1,7406,5668,FF08") & _
+                targetName & DecodeU("FF09")
+    End Select
+End Function
+
+' 按顺序取业务账号，前者读不到才回退后者：
+'   1) 自动化设置工作表第 9 行（随工作簿分发，填了就用，优先级最高）
+'   2) 共享凭据文件 credential.ini（改密只改一处）
+'   3) 本地凭据模块 modQueryCredentialLocal（只需导入一个 .bas）
+'   4) Windows 凭据管理器 EmissionReport_DeviceQuery
 Private Function LoadCredentialFromAnySource() As Object
     Dim cred As Object
 
-    Set cred = ReadCredentialFromSharedFile()
+    Set cred = ReadCredentialFromSheet()
+    If cred Is Nothing Then Set cred = ReadCredentialFromSharedFile()
     If cred Is Nothing Then Set cred = ReadCredentialFromLocalModule()
     If cred Is Nothing Then Set cred = ReadCredentialFromWindowsManager(CRED_TARGET_NAME)
 
     Set LoadCredentialFromAnySource = cred
 End Function
 
+' 按同样的顺序取接入（Bootstrap）账号：
+'   1) 自动化设置工作表第 10 行
+'   2) 共享凭据文件的 BootstrapUserName / BootstrapPassword
+'   3) 本地凭据模块的 GetLocalBootstrapCredential
+'   4) Windows 凭据管理器 QYMIS_BOOTSTRAP
+' 四者都读不到就返回 Nothing，由调用方按 BOOTSTRAP_CREDENTIAL_UNAVAILABLE 处理，
+' 绝不退回用业务账号去握手。
+Private Function LoadBootstrapCredentialFromAnySource() As Object
+    Dim cred As Object
+
+    Set cred = ReadBootstrapCredentialFromSheet()
+    If cred Is Nothing Then Set cred = ReadBootstrapCredentialFromSharedFile()
+    If cred Is Nothing Then
+        Set cred = ReadLocalModuleCredential("GetLocalBootstrapCredential")
+    End If
+    If cred Is Nothing Then
+        Set cred = ReadCredentialFromWindowsManager(BOOTSTRAP_CRED_TARGET_NAME)
+    End If
+
+    Set LoadBootstrapCredentialFromAnySource = cred
+End Function
+
 ' 读取本地凭据模块。用 Application.Run 晚绑定调用：
 ' 没导入该模块的工作簿照常编译运行，只是这一步返回 Nothing 并回退下一来源。
 ' 失败路径不带出任何凭据内容。
 Private Function ReadCredentialFromLocalModule() As Object
+    Set ReadCredentialFromLocalModule = _
+        ReadLocalModuleCredential("GetLocalQueryCredential")
+End Function
+
+' functionName 不存在时同样返回 Nothing 并回退下一来源，不影响编译
+Private Function ReadLocalModuleCredential(ByVal functionName As String) As Object
     Dim rawCredential As Object
     Dim userName As String
     Dim password As String
@@ -401,7 +571,7 @@ Private Function ReadCredentialFromLocalModule() As Object
 
     On Error Resume Next
     Set rawCredential = Application.Run( _
-        "'" & ThisWorkbook.Name & "'!" & CRED_LOCAL_MODULE & ".GetLocalQueryCredential")
+        "'" & ThisWorkbook.Name & "'!" & CRED_LOCAL_MODULE & "." & functionName)
     Err.Clear
     On Error GoTo 0
 
@@ -420,11 +590,102 @@ Private Function ReadCredentialFromLocalModule() As Object
     result("Password") = password
     result("PasswordAvailable") = (Len(password) > 0)
     result("Source") = "LocalCredentialModule"
-    Set ReadCredentialFromLocalModule = result
+    Set ReadLocalModuleCredential = result
     Exit Function
 
 LocalModuleFailed:
-    Set ReadCredentialFromLocalModule = Nothing
+    Set ReadLocalModuleCredential = Nothing
+End Function
+
+' 凭据输入区所在工作表；工作簿里没有这张表时返回 Nothing，由调用方回退下一来源。
+' 旧工作簿的设置表还叫 AutomationSettings（尚未执行过中文改名），一并按旧名找一次，
+' 否则表里填好的账号会因为改名时机不对而"填了不生效"。
+Private Function CredentialSheet() As Object
+    Dim sheetObject As Object
+
+    If Not mCredentialSheetOverride Is Nothing Then
+        Set CredentialSheet = mCredentialSheetOverride
+        Exit Function
+    End If
+
+    On Error Resume Next
+    Set sheetObject = ThisWorkbook.Worksheets(DecodeU(CRED_SHEET_UNITS))
+    If sheetObject Is Nothing Then
+        Set sheetObject = ThisWorkbook.Worksheets(CRED_SHEET_LEGACY_NAME)
+    End If
+    Err.Clear
+    On Error GoTo 0
+
+    Set CredentialSheet = sheetObject
+End Function
+
+' 仅供自测：把工作表凭据来源指到临时工作表，Nothing 恢复默认
+Public Sub OverrideCredentialSheet(ByVal sheetObject As Object)
+    Set mCredentialSheetOverride = sheetObject
+End Sub
+
+' 业务账号：取工作表输入区第 9 行
+Private Function ReadCredentialFromSheet() As Object
+    Set ReadCredentialFromSheet = SheetCredential( _
+        CRED_SHEET_USER_CELL, CRED_SHEET_PASSWORD_CELL)
+End Function
+
+' 接入账号：取工作表输入区第 10 行
+Private Function ReadBootstrapCredentialFromSheet() As Object
+    Set ReadBootstrapCredentialFromSheet = SheetCredential( _
+        CRED_SHEET_BOOTSTRAP_USER_CELL, CRED_SHEET_BOOTSTRAP_PASSWORD_CELL)
+End Function
+
+' 从工作表输入区取一组账号密码。
+' 账号和密码必须同时填写才算配置：只填账号就生效的话，"账号存入凭据管理器"
+' 把密码搬进凭据管理器并清空密码格之后，残留的账号会一直挡住后面的来源，
+' 现场只看到 CREDENTIAL_UNAVAILABLE，很难想到是表里剩了半组账号。
+' 账号按惯例去掉首尾空白；密码原样使用，不做任何裁剪。
+Private Function SheetCredential( _
+    ByVal userCell As String, ByVal passwordCell As String) As Object
+
+    Dim sheetObject As Object
+    Dim userName As String
+    Dim password As String
+    Dim result As Object
+
+    Set sheetObject = CredentialSheet()
+    If sheetObject Is Nothing Then Exit Function
+
+    On Error GoTo SheetReadFailed
+    userName = Trim$(CellText(sheetObject.Range(userCell).Value2))
+    password = CellText(sheetObject.Range(passwordCell).Value2)
+    On Error GoTo 0
+
+    If userName = vbNullString Or password = vbNullString Then Exit Function
+
+    Set result = CreateObject("Scripting.Dictionary")
+    result.CompareMode = vbTextCompare
+    result("UserName") = userName
+    result("Password") = password
+    result("PasswordAvailable") = True
+    result("Source") = "SettingsSheet"
+    result("SourceDetail") = userCell & "/" & passwordCell
+    Set SheetCredential = result
+    Exit Function
+
+SheetReadFailed:
+    Set SheetCredential = Nothing
+End Function
+
+' 单元格取文本：四个输入格都设成文本格式，这里再兜一层，
+' 避免误改格式后纯数字密码被当成数值、以科学计数法读出来。
+Private Function CellText(ByVal cellValue As Variant) As String
+    If IsError(cellValue) Then Exit Function
+    If IsEmpty(cellValue) Then Exit Function
+    If IsNull(cellValue) Then Exit Function
+
+    Select Case VarType(cellValue)
+        Case vbDouble, vbSingle, vbCurrency, vbDecimal
+            CellText = Format$(cellValue, "0.###############")
+        Case Else
+            CellText = CStr(cellValue)
+    End Select
 End Function
 
 ' 共享凭据文件的完整路径：与"已部署"的 bridge.vbs 同目录。
@@ -449,23 +710,67 @@ Public Sub OverrideSharedCredentialPath(ByVal filePath As String)
     mCredentialPathOverride = filePath
 End Sub
 
-' 读取共享凭据文件（UTF-8，key=value，; 和 # 开头为注释）。
-' 文件不存在、读取出错或没有账号都返回 Nothing，由调用方回退系统凭据管理器。
-' 任何失败路径都不把文件内容带进错误信息，避免密码进日志。
+' 业务账号：取共享凭据文件的 UserName / Password
 Private Function ReadCredentialFromSharedFile() As Object
+    Set ReadCredentialFromSharedFile = SharedFileCredential("UserName", "Password")
+End Function
+
+' 接入账号：取共享凭据文件的 BootstrapUserName / BootstrapPassword
+Private Function ReadBootstrapCredentialFromSharedFile() As Object
+    Set ReadBootstrapCredentialFromSharedFile = _
+        SharedFileCredential("BootstrapUserName", "BootstrapPassword")
+End Function
+
+' 从已解析的共享凭据文件里取一组账号密码；账号为空视为未配置
+Private Function SharedFileCredential( _
+    ByVal userKey As String, ByVal passwordKey As String) As Object
+
+    Dim values As Object
+    Dim userName As String
+    Dim password As String
+    Dim result As Object
+
+    Set values = ReadSharedCredentialFile()
+    If values Is Nothing Then Exit Function
+
+    ' 账号按惯例去掉首尾空白；密码原样使用，不做任何裁剪
+    userName = Trim$(CStr(values(userKey)))
+    password = CStr(values(passwordKey))
+    If userName = vbNullString Then Exit Function
+
+    Set result = CreateObject("Scripting.Dictionary")
+    result.CompareMode = vbTextCompare
+    result("UserName") = userName
+    result("Password") = password
+    result("PasswordAvailable") = (Len(password) > 0)
+    result("Source") = "SharedCredentialFile"
+    Set SharedFileCredential = result
+End Function
+
+' 读取共享凭据文件（UTF-8，key=value，; 和 # 开头为注释）。
+' 一次解析出业务账号和接入账号两组键值，由调用方各取所需。
+' 文件不存在或读取出错返回 Nothing，由调用方回退下一个来源。
+' 任何失败路径都不把文件内容带进错误信息，避免密码进日志。
+Private Function ReadSharedCredentialFile() As Object
     Dim filePath As String
     Dim fileText As String
     Dim lines As Variant
     Dim i As Long
     Dim lineText As String
+    Dim rawLine As String
     Dim separatorPos As Long
     Dim keyText As String
     Dim valueText As String
-    Dim userName As String
-    Dim password As String
-    Dim result As Object
+    Dim values As Object
 
     On Error GoTo ReadFailed
+
+    Set values = CreateObject("Scripting.Dictionary")
+    values.CompareMode = vbTextCompare
+    values("UserName") = vbNullString
+    values("Password") = vbNullString
+    values("BootstrapUserName") = vbNullString
+    values("BootstrapPassword") = vbNullString
 
     filePath = GetSharedCredentialPath()
     If filePath = vbNullString Then Exit Function
@@ -479,19 +784,26 @@ Private Function ReadCredentialFromSharedFile() As Object
     lines = Split(fileText, vbLf)
     fileText = vbNullString
 
+    ' 键名裁剪空白，值一律原样保留：密码允许以空格开头或结尾，
+    ' 裁剪会把配置好的密码悄悄改掉，只表现为认证失败，难以排查。
     For i = LBound(lines) To UBound(lines)
-        lineText = Trim$(CStr(lines(i)))
+        rawLine = CStr(lines(i))
+        lineText = Trim$(rawLine)
         If lineText <> vbNullString Then
             If Left$(lineText, 1) <> ";" And Left$(lineText, 1) <> "#" Then
-                separatorPos = InStr(lineText, "=")
+                separatorPos = InStr(rawLine, "=")
                 If separatorPos > 1 Then
-                    keyText = LCase$(Trim$(Left$(lineText, separatorPos - 1)))
-                    valueText = Trim$(Mid$(lineText, separatorPos + 1))
+                    keyText = LCase$(Trim$(Left$(rawLine, separatorPos - 1)))
+                    valueText = Mid$(rawLine, separatorPos + 1)
                     Select Case keyText
                         Case "username", "user"
-                            userName = valueText
+                            values("UserName") = valueText
                         Case "password", "pass"
-                            password = valueText
+                            values("Password") = valueText
+                        Case "bootstrapusername", "bootstrapuser"
+                            values("BootstrapUserName") = valueText
+                        Case "bootstrappassword", "bootstrappass"
+                            values("BootstrapPassword") = valueText
                     End Select
                 End If
             End If
@@ -499,19 +811,12 @@ Private Function ReadCredentialFromSharedFile() As Object
     Next i
 
     Erase lines
-    If userName = vbNullString Then Exit Function
 
-    Set result = CreateObject("Scripting.Dictionary")
-    result.CompareMode = vbTextCompare
-    result("UserName") = userName
-    result("Password") = password
-    result("PasswordAvailable") = (Len(password) > 0)
-    result("Source") = "SharedCredentialFile"
-    Set ReadCredentialFromSharedFile = result
+    Set ReadSharedCredentialFile = values
     Exit Function
 
 ReadFailed:
-    Set ReadCredentialFromSharedFile = Nothing
+    Set ReadSharedCredentialFile = Nothing
 End Function
 
 ' 按 UTF-8 读取文本文件（自动跳过 BOM）
@@ -542,10 +847,25 @@ Public Function GetQueryCredential() As Object
     Set GetQueryCredential = mRuntimeCredential
 End Function
 
-' 清除运行时凭据缓存
+' 接入（Bootstrap）凭据：同一轮内也只读取一次，读取失败同样缓存
+Public Function GetBootstrapCredential() As Object
+    If mBootstrapCredentialLoaded Then
+        Set GetBootstrapCredential = mRuntimeBootstrapCredential
+        Exit Function
+    End If
+
+    Set mRuntimeBootstrapCredential = LoadBootstrapCredentialFromAnySource()
+    mBootstrapCredentialLoaded = True
+
+    Set GetBootstrapCredential = mRuntimeBootstrapCredential
+End Function
+
+' 清除运行时凭据缓存（业务账号和接入账号一并清除）
 Public Sub ClearCredentialCache()
     mCredentialLoaded = False
     Set mRuntimeCredential = Nothing
+    mBootstrapCredentialLoaded = False
+    Set mRuntimeBootstrapCredential = Nothing
 End Sub
 
 ' 仅供离线自测：用给定凭据替换本轮运行时凭据缓存，不读写 Windows 凭据管理器。
@@ -567,6 +887,27 @@ Public Sub OverrideRoundCredential(ByVal userName As String, ByVal password As S
     credential("PasswordAvailable") = (Len(password) > 0)
     credential("Source") = "SelfTestOverride"
     Set mRuntimeCredential = credential
+End Sub
+
+' 仅供离线自测：同样方式覆盖本轮接入（Bootstrap）凭据
+Public Sub OverrideRoundBootstrapCredential( _
+    ByVal userName As String, ByVal password As String)
+
+    Dim credential As Object
+
+    mBootstrapCredentialLoaded = True
+    If Len(userName) = 0 Then
+        Set mRuntimeBootstrapCredential = Nothing
+        Exit Sub
+    End If
+
+    Set credential = CreateObject("Scripting.Dictionary")
+    credential.CompareMode = vbTextCompare
+    credential("UserName") = userName
+    credential("Password") = password
+    credential("PasswordAvailable") = (Len(password) > 0)
+    credential("Source") = "SelfTestOverride"
+    Set mRuntimeBootstrapCredential = credential
 End Sub
 
 ' ---- Windows 凭据管理器读写（PowerShell + CredRead/CredWrite） ----

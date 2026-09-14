@@ -1,0 +1,5 @@
+﻿{
+    "test":  "ReviewC4fCollisionProbe",
+    "result":  "sheetCountBefore=2; result=FAIL: -2147218003 - 共享凭据文件的账号必须原样读出，当前=operator-user; B9kept=True; D9kept=True",
+    "elapsedMs":  316
+}

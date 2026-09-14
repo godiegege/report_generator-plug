@@ -1,0 +1,17 @@
+﻿[
+    {
+        "test":  "VerifyArchiveProbe",
+        "result":  "businessPasswordRetained=False; bootstrapPasswordRetained=False; businessUserRetained=False; bootstrapUserRetained=False; sourceWorkbookKept=True",
+        "expected":  "businessPasswordRetained=False; bootstrapPasswordRetained=False; businessUserRetained=False; bootstrapUserRetained=False; sourceWorkbookKept=True"
+    },
+    {
+        "test":  "VerifyTempCopyProbe",
+        "result":  "tempCopyHasCredentials=False; sourceRestored=True",
+        "expected":  "tempCopyHasCredentials=False; sourceRestored=True"
+    },
+    {
+        "test":  "VerifyCancelProbe",
+        "result":  "passwordRetainedAfterCancel=True",
+        "expected":  "passwordRetainedAfterCancel=True"
+    }
+]

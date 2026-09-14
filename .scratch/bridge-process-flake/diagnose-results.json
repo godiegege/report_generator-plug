@@ -1,0 +1,10 @@
+﻿[
+    {
+        "case":  "A-minimal",
+        "result":  "runs=40 failures=1 #5 exit=-1073741502 firstErr=62/ReadAll:输入超出文件尾 firstLen=0 retries=41 retryLen=0 size=0 stderr=[] || "
+    },
+    {
+        "case":  "B-selftest-style",
+        "result":  "runs=40 failures=1 #11 exit=-1073741502 firstErr=62/ReadAll:输入超出文件尾 firstLen=0 retries=41 retryLen=0 size=0 stderr=[] || "
+    }
+]

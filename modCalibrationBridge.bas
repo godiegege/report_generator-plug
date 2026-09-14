@@ -21,10 +21,13 @@ Private Declare Sub Sleep Lib "kernel32" (ByVal milliseconds As Long)
 ' 因此工作簿可以单独复制到任何目录使用，不必带着 calibration_bridge 文件夹。
 ' 共享凭据文件 credential.ini 只在"已部署目录"里找，不跟随内嵌释放目录。
 '
-' 凭据由 modQueryAdapter 每轮从 Windows 凭据管理器读取一次（运行时缓存），
+' 登录分两层，两套账号分别配置：接入账号只用于握手换取会话，
+' 业务账号只用于查询业务用户记录，业务密码在桥接进程内与 rsb.pwd 本地比对，
+' 不会发送给服务端。任一套账号缺失都直接返回错误码，不启动子进程。
+' 两套凭据由 modQueryAdapter 每轮各读取一次（运行时缓存），
 ' 与设备编号一起以 UTF-16LE Base64 编码经标准输入传给桥接进程；
 ' 命令行上只有经过校验的脚本宿主与脚本路径，不出现设备、账号或密码。
-' 桥接进程完成登录、固定参数化只读查询和二进制解码，标准输出只返回
+' 桥接进程完成两层认证、固定参数化只读查询和二进制解码，标准输出只返回
 ' 设备编号（Base64）、状态、有效期和错误代码；会话 Cookie 与 apicode 随进程退出释放。
 '==========================================================================
 
@@ -35,6 +38,13 @@ Private Const DEFAULT_PORT As String = "8081"
 Private Const PROBE_BUDGET_MS As Long = 8000
 
 ' RunBridgeProcess 的内部返回码（真实进程退出码为 0 或正数）
+' 子进程偶发根本起不来：实测同一台机器上连跑 80 次有 2 次退出码 0xC0000142
+' （STATUS_DLL_INIT_FAILED），标准输出和标准错误都是空的，脚本一行都没执行。
+' 不重试的话现场表现为设备查询随机失败一次；重试是安全的，因为请求还没发出去，
+' 桥接本身也只做只读查询。
+Private Const BRIDGE_LAUNCH_ATTEMPTS As Long = 3
+Private Const BRIDGE_LAUNCH_RETRY_MS As Long = 150
+
 Private Const BRIDGE_LAUNCH_FAILED As Long = -1
 Private Const BRIDGE_NOT_READY As Long = -2
 Private Const BRIDGE_TIMED_OUT As Long = -3
@@ -167,6 +177,40 @@ Public Function GetCalibrationBridgeSourceDescription( _
     End If
 End Function
 
+' 脚本来源短标签（设置界面状态行用；完整路径见连接检查弹窗）。
+' 与 GetCalibrationBridgeSourceDescription 同口径，只是不带路径。
+Public Function GetCalibrationBridgeSourceShortText( _
+    Optional ByVal materializeIfNeeded As Boolean = True) As String
+
+    Dim deployedScript As String
+
+    deployedScript = GetCalibrationBridgeScriptPath()
+    If Len(deployedScript) > 0 Then
+        If StrComp(deployedScript, _
+            GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Script", vbNullString), _
+            vbTextCompare) = 0 Then
+
+            GetCalibrationBridgeSourceShortText = DecodeU("5DF2,90E8,7F72")
+        Else
+            GetCalibrationBridgeSourceShortText = DecodeU("5DE5,4F5C,7C3F,65C1")
+        End If
+        Exit Function
+    End If
+
+    If Not materializeIfNeeded Then
+        If Not IsEmbeddedScriptFileUsable(mEmbeddedScriptPath) Then
+            GetCalibrationBridgeSourceShortText = DecodeU("5185,5D4C")
+            Exit Function
+        End If
+    End If
+
+    If Len(MaterializeEmbeddedBridgeScript()) = 0 Then
+        GetCalibrationBridgeSourceShortText = DecodeU("4E0D,53EF,7528")
+    Else
+        GetCalibrationBridgeSourceShortText = DecodeU("5185,5D4C")
+    End If
+End Function
+
 ' 桥接程序与脚本宿主是否就绪
 Public Function IsCalibrationBridgeReady() As Boolean
     If Not CreateObject("Scripting.FileSystemObject").FileExists(ScriptHostPath()) Then
@@ -292,6 +336,7 @@ End Sub
 ' 生产查询入口：返回 modDeviceExpiryRefresh.CreateQueryResult 格式的结果
 Public Function QueryDevice(ByVal deviceNumber As String) As Object
     Dim credential As Object
+    Dim bootstrapCredential As Object
     Dim response As Object
     Dim remainingMs As Long
     Dim exitCode As Long
@@ -319,7 +364,15 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
         Exit Function
     End If
 
-    ' 凭据每轮只读取一次；缺失时不启动子进程
+    ' 两套凭据每轮各只读取一次；任一缺失都不启动子进程。
+    ' 接入账号只用于握手，业务账号只用于查询 rsb 并在子进程内本地校验密码。
+    Set bootstrapCredential = modQueryAdapter.GetBootstrapCredential()
+    If bootstrapCredential Is Nothing Then GoTo BootstrapUnavailable
+    If Len(CStr(bootstrapCredential("UserName"))) = 0 Or _
+       Len(CStr(bootstrapCredential("Password"))) = 0 Then
+        GoTo BootstrapUnavailable
+    End If
+
     Set credential = modQueryAdapter.GetQueryCredential()
     If credential Is Nothing Then GoTo CredentialUnavailable
     If Len(CStr(credential("UserName"))) = 0 Or Len(CStr(credential("Password"))) = 0 Then
@@ -330,10 +383,12 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
     If remainingMs <= 0 Then GoTo TimedOut
 
     exitCode = RunBridgeProcess( _
-        BuildRequestXml("query", deviceNumber, CStr(credential("UserName")), _
-            CStr(credential("Password")), remainingMs), _
+        BuildRequestXml("query", deviceNumber, _
+            CStr(bootstrapCredential("UserName")), CStr(bootstrapCredential("Password")), _
+            CStr(credential("UserName")), CStr(credential("Password")), remainingMs), _
         remainingMs, stdOutText, stdErrText)
     Set credential = Nothing
+    Set bootstrapCredential = Nothing
     If exitCode = BRIDGE_TIMED_OUT Then GoTo TimedOut
     If exitCode <> 0 Then GoTo Failed
 
@@ -363,12 +418,23 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
     End Select
     Exit Function
 
+BootstrapUnavailable:
+    ' 缺的是握手用的接入账号，和业务查询账号分开配置，提示里说清配置位置
+    Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
+        deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
+        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,FF0C,8BF7,5728,81EA,52A8,5316,8BBE,7F6E,8868,7B2C,0020,0031,0030,0020,884C,586B,5199,63A5,5165,8D26,53F7,548C,5BC6,7801,FF0C,6216,5728") & _
+        modQueryAdapter.GetSharedCredentialPath() & DecodeU("4E2D,586B,5199") & _
+        " BootstrapUserName/BootstrapPassword" & DecodeU("FF0C,6216,6267,884C") & _
+        " modQueryAdapter.ConfigureBootstrapCredentialStore " & DecodeU("914D,7F6E,51ED,636E,7BA1,7406,5668,7684") & _
+        modQueryAdapter.GetBootstrapCredentialTargetName(), _
+        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE")
+    Exit Function
 CredentialUnavailable:
     ' 程序判定只看 ErrorCode 字段；展示文案在错误码之外补上操作员能照做的提示。
     ' 只带路径和凭据目标名，不带账号和密码。
     Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
         deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,67E5,8BE2,8D26,53F7,FF0C,8BF7,5BFC,5165") & _
+        "CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,67E5,8BE2,8D26,53F7,FF0C,8BF7,5728,81EA,52A8,5316,8BBE,7F6E,8868,7B2C,0020,0039,0020,884C,586B,5199,8D26,53F7,548C,5BC6,7801,FF0C,6216,5BFC,5165") & _
         " modQueryCredentialLocal " & DecodeU("6A21,5757,FF0C") & _
         DecodeU("6216,586B,5199") & " " & modQueryAdapter.GetSharedCredentialPath() & _
         DecodeU("FF0C,6216,914D,7F6E,0057,0069,006E,0064,006F,0077,0073,51ED,636E,7BA1,7406,5668,7684") & _
@@ -383,7 +449,7 @@ TimedOut:
 Failed:
     Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
         deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        BridgeFailureMessage(stdErrText), "BRIDGE_FAILED")
+        BridgeFailureMessage(stdErrText, exitCode), "BRIDGE_FAILED")
 End Function
 
 ' 连接检查（不需要凭据）：返回 "REACHABLE HTTP_404" 一类的状态与代码文本
@@ -402,7 +468,8 @@ Public Function ProbeCalibrationService() As String
     End If
     modQueryAdapter.StartRoundBudget PROBE_BUDGET_MS
     exitCode = RunBridgeProcess( _
-        BuildRequestXml("probe", vbNullString, vbNullString, vbNullString, PROBE_BUDGET_MS), _
+        BuildRequestXml("probe", vbNullString, vbNullString, vbNullString, _
+            vbNullString, vbNullString, PROBE_BUDGET_MS), _
         PROBE_BUDGET_MS, stdOutText, stdErrText)
     If exitCode = BRIDGE_TIMED_OUT Then
         ProbeCalibrationService = "QUERY_FAILED ROUND_TIMEOUT"
@@ -415,7 +482,7 @@ Public Function ProbeCalibrationService() As String
     GoTo Cleanup
 
 Failed:
-    ProbeCalibrationService = "QUERY_FAILED " & BridgeFailureMessage(stdErrText)
+    ProbeCalibrationService = "QUERY_FAILED " & BridgeFailureMessage(stdErrText, exitCode)
 Cleanup:
     On Error Resume Next
     modQueryAdapter.RestoreRoundBudgetState previousBudget
@@ -428,15 +495,21 @@ Private Function ScriptHostPath() As String
     ScriptHostPath = Environ$("SystemRoot") & "\System32\cscript.exe"
 End Function
 
-' 请求 XML：device/user/password 为 UTF-16LE Base64，其余为 ASCII，整体不含非 ASCII 字符
+' 请求 XML：设备编号与两套账号密码均为 UTF-16LE Base64，其余为 ASCII，
+' 整体不含非 ASCII 字符。bootstrap_* 是握手用的接入账号，user/password 是业务账号。
 Private Function BuildRequestXml( _
     ByVal operation As String, ByVal deviceNumber As String, _
+    ByVal bootstrapUserName As String, ByVal bootstrapPassword As String, _
     ByVal userName As String, ByVal password As String, ByVal budgetMs As Long) As String
 
     Dim request As Object
     Set request = CreateObject("MSXML2.DOMDocument.6.0")
     request.appendChild request.createElement("request")
     AppendValue request, "device", modQueryAdapter.ToBase64Unicode(deviceNumber)
+    AppendValue request, "bootstrap_user", _
+        modQueryAdapter.ToBase64Unicode(bootstrapUserName)
+    AppendValue request, "bootstrap_password", _
+        modQueryAdapter.ToBase64Unicode(bootstrapPassword)
     AppendValue request, "user", modQueryAdapter.ToBase64Unicode(userName)
     AppendValue request, "password", modQueryAdapter.ToBase64Unicode(password)
     AppendValue request, "host", GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Host", DEFAULT_HOST)
@@ -446,9 +519,60 @@ Private Function BuildRequestXml( _
     BuildRequestXml = request.XML
 End Function
 
-' 启动 cscript 执行桥接脚本；请求经标准输入传入，超出整轮预算时终止子进程
-' 返回真实退出码，或 BRIDGE_* 负数内部码
+' 启动 cscript 执行桥接脚本；请求经标准输入传入，超出整轮预算时终止子进程。
+' 返回真实退出码，或 BRIDGE_* 负数内部码。
+' 进程没启动起来（无任何输出的 NTSTATUS 失败）时在预算内重试，其余结果原样返回。
 Private Function RunBridgeProcess( _
+    ByVal stdInText As String, ByVal budgetMs As Long, _
+    ByRef stdOutText As String, ByRef stdErrText As String) As Long
+
+    Dim attempt As Long
+    Dim exitCode As Long
+
+    For attempt = 1 To BRIDGE_LAUNCH_ATTEMPTS
+        exitCode = RunBridgeProcessOnce(stdInText, budgetMs, stdOutText, stdErrText)
+        If Not IsProcessStartupFailure(exitCode, stdOutText, stdErrText) Then Exit For
+        If attempt = BRIDGE_LAUNCH_ATTEMPTS Then Exit For
+        ' 预算已经用完就不再重试，超时判定仍由调用方按 BRIDGE_TIMED_OUT 处理
+        If modQueryAdapter.IsRoundBudgetExpired() Then Exit For
+        Sleep BRIDGE_LAUNCH_RETRY_MS
+    Next attempt
+
+    RunBridgeProcess = exitCode
+End Function
+
+' 判定"子进程压根没跑起来"：退出码落在 NTSTATUS 失败段（0xCxxxxxxx，
+' 例如 0xC0000142 DLL 初始化失败），且标准输出和标准错误都为空。
+' 脚本只要输出过任何内容就说明它执行过，一律不重试，避免重复发请求。
+' 就绪失败和整轮超时是确定性结果，也不重试。
+Private Function IsProcessStartupFailure( _
+    ByVal exitCode As Long, _
+    ByVal stdOutText As String, _
+    ByVal stdErrText As String) As Boolean
+
+    If exitCode = BRIDGE_NOT_READY Then Exit Function
+    If exitCode = BRIDGE_TIMED_OUT Then Exit Function
+    If Len(stdOutText) > 0 Or Len(stdErrText) > 0 Then Exit Function
+    If exitCode = BRIDGE_LAUNCH_FAILED Then
+        IsProcessStartupFailure = True
+        Exit Function
+    End If
+    If exitCode >= 0 Then Exit Function
+
+    IsProcessStartupFailure = ((exitCode And &HC0000000) = &HC0000000)
+End Function
+
+' 仅供自测：暴露启动失败判定，便于覆盖重试触发条件而不必真造一次启动失败
+Public Function IsProcessStartupFailureForSelfTest( _
+    ByVal exitCode As Long, _
+    ByVal stdOutText As String, _
+    ByVal stdErrText As String) As Boolean
+
+    IsProcessStartupFailureForSelfTest = _
+        IsProcessStartupFailure(exitCode, stdOutText, stdErrText)
+End Function
+
+Private Function RunBridgeProcessOnce( _
     ByVal stdInText As String, ByVal budgetMs As Long, _
     ByRef stdOutText As String, ByRef stdErrText As String) As Long
 
@@ -464,7 +588,7 @@ Private Function RunBridgeProcess( _
 
     stdOutText = vbNullString
     stdErrText = vbNullString
-    RunBridgeProcess = BRIDGE_LAUNCH_FAILED
+    RunBridgeProcessOnce = BRIDGE_LAUNCH_FAILED
     On Error GoTo LaunchFailed
 
     Set fileSystem = CreateObject("Scripting.FileSystemObject")
@@ -474,11 +598,11 @@ Private Function RunBridgeProcess( _
     ' 就绪判定就地完成：IsCalibrationBridgeReady 会再解析一次脚本路径，
     ' 首次调用还会触发内嵌副本写盘，同一次查询没必要重复解析三遍。
     If Len(scriptPath) = 0 Or Len(hostPath) = 0 Then
-        RunBridgeProcess = BRIDGE_NOT_READY
+        RunBridgeProcessOnce = BRIDGE_NOT_READY
         Exit Function
     End If
     If Not fileSystem.FileExists(hostPath) Then
-        RunBridgeProcess = BRIDGE_NOT_READY
+        RunBridgeProcessOnce = BRIDGE_NOT_READY
         Exit Function
     End If
     If InStr(scriptPath, Chr$(34)) > 0 Then Exit Function
@@ -508,7 +632,7 @@ Private Function RunBridgeProcess( _
             TerminateBridgeProcessTree process, processId
             stdOutText = ReadBridgeTempText(fileSystem, stdOutPath)
             stdErrText = ReadBridgeTempText(fileSystem, stdErrPath)
-            RunBridgeProcess = BRIDGE_TIMED_OUT
+            RunBridgeProcessOnce = BRIDGE_TIMED_OUT
             GoTo Cleanup
         End If
         DoEvents
@@ -517,7 +641,7 @@ Private Function RunBridgeProcess( _
 
     stdOutText = ReadBridgeTempText(fileSystem, stdOutPath)
     stdErrText = ReadBridgeTempText(fileSystem, stdErrPath)
-    RunBridgeProcess = process.exitCode
+    RunBridgeProcessOnce = process.exitCode
     GoTo Cleanup
 
 LaunchFailed:
@@ -528,7 +652,7 @@ LaunchFailed:
     SafeDeleteBridgeTempFile fileSystem, stdOutPath
     SafeDeleteBridgeTempFile fileSystem, stdErrPath
     On Error GoTo 0
-    RunBridgeProcess = BRIDGE_LAUNCH_FAILED
+    RunBridgeProcessOnce = BRIDGE_LAUNCH_FAILED
     Exit Function
 
 Cleanup:
@@ -626,13 +750,24 @@ Private Function NodeText(ByVal response As Object, ByVal name As String) As Str
 End Function
 
 ' 失败消息只附带脚本宿主 stderr 的第一行（脚本错误位置），不含业务数据
-Private Function BridgeFailureMessage(ByVal stdErrText As String) As String
+' 失败文案：标准错误有内容就带首行，否则带退出码。
+' 退出码是区分"脚本报错"和"进程没起来"的唯一线索，空着会让现场无从下手。
+Private Function BridgeFailureMessage( _
+    ByVal stdErrText As String, _
+    Optional ByVal exitCode As Long = 0) As String
+
     Dim firstLine As String
+
     firstLine = Trim$(Replace(Split(stdErrText & vbLf, vbLf)(0), vbCr, vbNullString))
-    If Len(firstLine) = 0 Then
+    If Len(firstLine) > 0 Then
+        BridgeFailureMessage = "BRIDGE_FAILED: " & Left$(firstLine, 200)
+        Exit Function
+    End If
+
+    If exitCode = 0 Then
         BridgeFailureMessage = "BRIDGE_FAILED"
     Else
-        BridgeFailureMessage = "BRIDGE_FAILED: " & Left$(firstLine, 200)
+        BridgeFailureMessage = "BRIDGE_FAILED: exit=0x" & Hex$(exitCode)
     End If
 End Function
 

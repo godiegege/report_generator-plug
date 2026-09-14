@@ -44,33 +44,96 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
 
 不重新生成，内嵌副本会停留在旧版本。提交前建议跑一次 `--check`。
 
+## 登录模型
+
+计量系统不是"业务账号密码直接 POST 到登录接口"的普通网页登录，认证分两层，
+两层各用一套账号，不能互相替代：
+
+1. **接入层（Bootstrap 握手）**：用接入账号做
+   `POST /api/dssAuthentication/shake`，请求体只有
+   `authentication = Base64(UTF-8(接入账号:接入密码))`，
+   成功后取得协议会话 `diocp_sid` + `apicode`。
+2. **业务层（业务用户本地校验）**：带上协议会话执行固定参数化的
+   `POST /api/db_query`，按登录标识查询 `rsb` 用户记录，
+   再在本机把业务密码按位异或后与返回的 `rsb.pwd` 比对。
+
+业务密码只参与本机比对：既不进握手请求，也不进任何查询请求。
+两层都通过后才用同一个会话执行设备有效期查询，设备查询的审计字段
+`__user` 取业务用户记录里的 `ry_code`。
+
+会话保存在桥接子进程内存中，不落盘、不进日志。业务用户查询和设备查询
+任何一步收到 401 或 403，都清空会话重做两层认证；单次运行内两层认证最多做两次
+（首次加重认证一次），用满即返回 `AUTH_SESSION_EXPIRED`，不会无限重试。
+其他服务端错误明确失败，不推测会话规则。
+
+业务密码本地编码当前只对 8 字节 ASCII 密码取得过实样验证，规则为
+`stored[i] = password[i] XOR mask[i]`。其他长度或含非 ASCII 字符的密码一律返回
+`AUTH_ALGORITHM_UNCONFIRMED`，不做猜测；确认完整算法后只需改
+`bridge.vbs` 里的 `EncodeBusinessPassword`。
+`rsb.pwd` 按精确匹配比较：若生产库把该列存成定长并补空格，会表现为
+`BUSINESS_AUTH_REJECTED`，需要取得真实样本后再决定是否放宽。
+设备查询的 `__user` 只取业务用户记录里的 `ry_code`：该字段缺失或为空时按
+`BUSINESS_USER_RECORD_INVALID` 结束，不用登录标识顶替，避免写进不一致的审计身份。
+
+登录成功后官方客户端还会写 `syslogin_Info`、更新最近登录时间与错误次数、
+调用 `GetIsonLine`。本模块定位只读，这些写操作一律不复制，也不调用 `db_exec`。
+
 ## 查询账号
 
-在工作簿的**自动化设置**工作表点击“保存查询账号”，在系统凭据对话框中
-输入账号和密码。密码使用掩码显示，按原始文本保存到 Windows 凭据管理器，
-不进入工作表；前导零和等号等字符不会被 Excel 转换。B9 可预填账号，D9 不再用于输入密码，
-准备设置界面时会清理旧版 D9 的残留内容。
-旁边的"检查连接"按钮做一次不需要凭据的连通性检查，并显示当前生效的凭据来源与桥接脚本来源。
+账号分两套，分别配置、分别生效，缺任何一套都不会启动查询：
 
-底层按顺序取凭据，前者读不到才回退后者：
+| 用途 | 工作表输入区 | 凭据管理器目标名 | 共享文件键名 |
+| --- | --- | --- | --- |
+| 接入账号（握手） | 第 10 行 `B10` / `D10` | `QYMIS_BOOTSTRAP` | `BootstrapUserName` / `BootstrapPassword` |
+| 业务账号（查询 rsb） | 第 9 行 `B9` / `D9` | `EmissionReport_DeviceQuery` | `UserName` / `Password` |
 
-1. **共享凭据文件** `calibration_bridge\credential.ini`（与 `bridge.vbs` 同目录）。
+最简单的配置方式：在工作簿的**自动化设置**工作表第 9 行和第 10 行直接填账号和密码。
+多个工位共用同一套账号时只需填一次，工作簿发下去就是配好的。
+**代价是密码以明文留在这个工作簿里，工作簿本身不得外发。**
+出具时会先把这四格清掉再生成工作副本，出具结束立即写回，因此中间的临时副本、
+工作版 `.xlsm`、无链接归档版 `.xlsx` 及其派生 PDF 都不带账号密码；
+清理之后还有一道产物检查，任一格有残留就直接让出具失败。
+清理只发生在内存和副本里，本工作簿配好的账号不受影响（取消和出错路径同样会写回）。
+不接受明文的场合把密码格留空即可，自动回退下面的其他来源。
+
+同一行的"账号存入凭据管理器"按钮走另一条路：在系统凭据对话框中输入账号和密码，
+密码使用掩码显示，按原始文本写入 Windows 凭据管理器，并清空表内密码格，
+前导零和等号等字符不会被 Excel 转换。接入账号没有按钮，在宏编辑器立即窗口执行
+`modQueryAdapter.ConfigureBootstrapCredentialStore`。
+旁边的"检查连接"按钮做一次不需要凭据的连通性检查，并显示当前生效的两套凭据来源
+与桥接脚本来源；工作表状态行只显示来源短名，完整路径在弹窗里。
+
+两套账号都按同样的顺序取，前者读不到才回退后者：
+
+1. **自动化设置工作表**第 9 行（业务账号）和第 10 行（接入账号），
+   账号填 `B` 列、密码填 `D` 列，两格都按文本格式保存。
+   **账号和密码必须同时填写才算配置**：只填账号会自动回退下一来源，
+   这样"账号存入凭据管理器"清空密码格之后，残留的账号不会一直挡住凭据管理器。
+2. **共享凭据文件** `calibration_bridge\credential.ini`（与 `bridge.vbs` 同目录）。
    复制 `credential.ini.example` 为 `credential.ini`，填入账号密码，**另存为 UTF-8**：
 
    ```ini
+   BootstrapUserName=接入账号
+   BootstrapPassword=接入密码
    UserName=查询账号
    Password=查询密码
    ```
 
-   适合部署到内网共享盘：只配一处，所有工作站免配置；改密也只改这一处。
+   等号后的内容原样使用，不裁剪首尾空格，因此密码可以带空格；键名两侧的空格会忽略，
+   账号按惯例去掉首尾空格。适合部署到内网共享盘：只配一处，所有工作站免配置；改密也只改这一处。
    注意这一级只在"已部署"的桥接目录里找（注册表配置路径或工作簿旁目录）；
    桥接走内嵌释放时不会去本机缓存目录找凭据，共享盘上配好的账号不会因此失效。
-2. **Windows 凭据管理器** 的 `EmissionReport_DeviceQuery` 通用凭据。
-   用上面"自动化设置"里的按钮保存，或执行 `modQueryAdapter.ConfigureCredentialStore`
-   按提示输入。适合不想让密码落地成文件的单机。
+3. **本地凭据模块** `modQueryCredentialLocal`：按 `modQueryCredentialLocal.bas.example`
+   填好两套账号后导入工作簿。该模块明文保存密码，已加入 `.gitignore`。
+4. **Windows 凭据管理器** 的 `EmissionReport_DeviceQuery`（业务账号）
+   和 `QYMIS_BOOTSTRAP`（接入账号）两个通用凭据。
+   业务账号用上面"账号存入凭据管理器"按钮保存，或执行
+   `modQueryAdapter.ConfigureCredentialStore`；接入账号执行
+   `modQueryAdapter.ConfigureBootstrapCredentialStore`。适合不想让密码落地成文件的单机。
 
-`?modQueryAdapter.GetCredentialSourceDescription()` 可确认当前实际用的是哪一个来源
-（只回显来源，不回显账号和密码）。
+`?modQueryAdapter.GetCredentialSourceDescription()` 和
+`?modQueryAdapter.GetBootstrapCredentialSourceDescription()`
+可分别确认两套账号当前实际用的是哪一个来源（只回显来源，不回显账号和密码）。
 
 **`credential.ini` 是明文文件，必须只留在内网部署目录**：已写进 `.gitignore` 不入库，
 也不要随工作簿分发或随报告归档。密码不写进源码，也不进任何日志。
@@ -89,21 +152,24 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
 cscript //NoLogo calibration_bridge\bridge.vbs /probe /host:192.168.133.24 /port:8081
 ```
 
-单设备联调可在命令行交互输入账号密码，密码不出现在命令行参数中
+单设备联调可在命令行交互输入两套账号密码，密码不出现在命令行参数中
 （控制台会回显输入，请注意周围环境）：
 
 ```powershell
 cscript //NoLogo calibration_bridge\bridge.vbs /interactive /host:192.168.133.24 /device:BZ20110090
 ```
 
+依次提示 `Bootstrap user` / `Bootstrap password` / `Business user` / `Business password`；
+账号可分别用 `/bootstrapuser:` 和 `/username:` 预先给出，密码只能在提示处输入。
+
 正式校对时，VBA 每轮从 Windows 凭据管理器读取一次凭据（运行时缓存，轮次结束清除），
-自动启动 `cscript` 桥接进程，通过标准输入传入设备编号、账号、密码（均为 UTF-16LE Base64）、
-服务地址和剩余预算；命令行上只有脚本宿主与脚本路径。桥接进程完成登录并查询，
+自动启动 `cscript` 桥接进程，通过标准输入传入设备编号、两套账号和密码（均为 UTF-16LE Base64）、
+服务地址和剩余预算；命令行上只有脚本宿主与脚本路径。桥接进程完成两层认证并查询，
 返回仅含设备编号、状态、有效期和错误代码的结构化结果。
 会话 Cookie 和 apicode 只保留在子进程内存中，进程退出即释放。
 
-同轮设备查询去重由现有 VBA 模块负责。每个独立设备查询建立新会话，不跨轮缓存计量结果；
-遇到查询的 401 或 403 响应时最多重新认证一次。其他服务错误明确失败，不推测会话过期规则。
+同轮设备查询去重由现有 VBA 模块负责。每个独立设备查询新建子进程并重新完成两层认证，
+不跨轮缓存计量结果；遇到查询的 401 或 403 响应时最多重新认证一次。其他服务错误明确失败，不推测会话过期规则。
 连接最多三秒、单次响应最多五秒，父进程同时执行整轮三十秒截止控制，
 并以 `cscript //T` 作为子进程残留的兜底超时。
 
@@ -116,11 +182,19 @@ cscript //NoLogo calibration_bridge\bridge.vbs /interactive /host:192.168.133.24
 
 | 错误代码 | 含义 |
 | --- | --- |
-| CREDENTIAL_UNAVAILABLE | 共享凭据文件和 Windows 凭据管理器都读不到账号（由 VBA 判定，不启动子进程） |
+| CREDENTIAL_UNAVAILABLE | 四个来源都读不到业务账号（由 VBA 判定，不启动子进程） |
+| BOOTSTRAP_CREDENTIAL_UNAVAILABLE | 四个来源都读不到接入账号（由 VBA 判定，不启动子进程） |
 | CONFIG_INVALID | 请求 XML、服务地址或端口无效 |
 | NETWORK_TIMEOUT / NETWORK_ERROR | 当前进程的网络请求超时或失败 |
-| AUTH_REJECTED / AUTH_HTTP_REJECTED | 登录被拒绝 |
-| AUTH_SESSION_MISSING / AUTH_TOKEN_INVALID | 登录响应缺少有效会话 |
+| AUTH_REJECTED / AUTH_HTTP_REJECTED | 接入层握手被拒绝 |
+| AUTH_SESSION_MISSING / AUTH_TOKEN_INVALID | 握手响应缺少有效会话 |
+| AUTH_RESPONSE_INVALID | 握手响应不是可解析的结果结构 |
+| BUSINESS_USER_QUERY_REJECTED | 业务用户查询被服务端拒绝 |
+| BUSINESS_USER_NOT_FOUND / BUSINESS_USER_AMBIGUOUS | 业务用户不存在或返回多条记录 |
+| BUSINESS_USER_RECORD_INVALID | 业务用户记录缺少可用的 `pwd` 或 `ry_code` 字段 |
+| BUSINESS_AUTH_REJECTED | 业务密码与 `rsb.pwd` 不匹配 |
+| AUTH_ALGORITHM_UNCONFIRMED | 业务密码不是已验证过的 8 字节 ASCII 形式 |
+| AUTH_SESSION_EXPIRED | 用满两次认证后仍被会话层拒绝 |
 | QUERY_HTTP_REJECTED / QUERY_SERVER_REJECTED | 查询被服务端拒绝 |
 | ZLIB_INVALID_OR_TOO_LARGE / RESPONSE_PARSE_FAILED | 压缩流、二进制或日期格式无法解析 |
 | EXPIRY_DATE_INVALID / EXPIRY_DATE_TYPE_UNSUPPORTED | 有效期字段不是可识别的日期字符串 |

@@ -753,6 +753,7 @@ Public Function RunCredentialTests() As String
     Dim cred As Object
     Dim encoded As String
     Dim tempCredPath As String
+    Dim sheetFixture As Worksheet
     Dim failureNumber As Long
     Dim failureText As String
 
@@ -780,8 +781,12 @@ Public Function RunCredentialTests() As String
     ' ---- C4：共享凭据文件优先于系统凭据管理器 ----
     ' 只写临时目录，不碰真实部署目录，也不读真实凭据
     tempCredPath = Environ$("TEMP") & "\er_cred_selftest.ini"
+    ' 账号两侧留空格验证会被裁剪；密码两侧留空格验证原样保留，
+    ' 密码被悄悄裁剪只表现为认证失败，很难从现场排查出来
     WriteTempCredentialFile tempCredPath, _
-        "; 自测临时凭据" & vbCrLf & "UserName=selftest-user" & vbCrLf & "Password=p@ss w0rd"
+        "; 自测临时凭据" & vbCrLf & "UserName= selftest-user " & vbCrLf & _
+        "Password= p@ss w0rd " & vbCrLf & _
+        "BootstrapUserName=selftest-boot" & vbCrLf & "BootstrapPassword= boot pw "
     modQueryAdapter.OverrideSharedCredentialPath tempCredPath
     modQueryAdapter.ClearCredentialCache
 
@@ -789,8 +794,8 @@ Public Function RunCredentialTests() As String
     AssertTest Not cred Is Nothing, "共享凭据文件存在时必须能读到凭据"
     AssertTest CStr(cred("UserName")) = "selftest-user", _
         "共享凭据文件的账号必须原样读出，当前=" & CStr(cred("UserName"))
-    AssertTest CStr(cred("Password")) = "p@ss w0rd", _
-        "共享凭据文件的密码必须原样读出（含空格与符号）"
+    AssertTest CStr(cred("Password")) = " p@ss w0rd ", _
+        "共享凭据文件的密码必须原样读出（含首尾空格与符号）"
     AssertTest CBool(cred("PasswordAvailable")), "共享凭据文件有密码时应标记为可用"
     AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
         "凭据来源应标记为共享凭据文件，当前=" & CStr(cred("Source"))
@@ -800,6 +805,106 @@ Public Function RunCredentialTests() As String
         "selftest-user", vbTextCompare) = 0, "凭据来源描述不得回显账号"
     AssertTest InStr(1, modQueryAdapter.GetCredentialSourceDescription(), _
         "p@ss w0rd", vbTextCompare) = 0, "凭据来源描述不得回显密码"
+
+    ' ---- C4b：同一个共享凭据文件里的接入账号与业务账号互不串用 ----
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    AssertTest Not cred Is Nothing, "共享凭据文件里的接入账号必须能读到"
+    AssertTest CStr(cred("UserName")) = "selftest-boot", _
+        "接入账号必须来自 BootstrapUserName，当前=" & CStr(cred("UserName"))
+    AssertTest CStr(cred("Password")) = " boot pw ", _
+        "接入密码必须原样读出（含首尾空格）"
+    AssertTest modQueryAdapter.IsBootstrapCredentialConfigured(), _
+        "共享凭据文件配了接入账号时 IsBootstrapCredentialConfigured 应为 True"
+    AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceDescription(), _
+        "boot pw", vbTextCompare) = 0, "接入账号来源描述不得回显密码"
+
+    ' ---- C4c：工作表输入区优先于共享凭据文件 ----
+    ' 多个工位共用同一套账号，账号直接填在随工作簿分发的表里，必须盖过其他来源
+    Set sheetFixture = CreateCredentialSheetFixture()
+    modQueryAdapter.OverrideCredentialSheet sheetFixture
+    sheetFixture.Range("B9").Value2 = " sheet-user "
+    sheetFixture.Range("D9").Value2 = " sheet pw "
+    sheetFixture.Range("B10").Value2 = " sheet-boot "
+    sheetFixture.Range("D10").Value2 = " sheet boot pw "
+    modQueryAdapter.ClearCredentialCache
+
+    Set cred = modQueryAdapter.GetQueryCredential()
+    AssertTest Not cred Is Nothing, "工作表填了账号密码就必须能读到"
+    AssertTest CStr(cred("Source")) = "SettingsSheet", _
+        "工作表来源必须盖过共享凭据文件，当前=" & CStr(cred("Source"))
+    AssertTest CStr(cred("UserName")) = "sheet-user", _
+        "工作表账号必须去掉首尾空格，当前=[" & CStr(cred("UserName")) & "]"
+    AssertTest CStr(cred("Password")) = " sheet pw ", _
+        "工作表密码必须原样读出（含首尾空格）"
+    AssertTest CBool(cred("PasswordAvailable")), "工作表有密码时应标记为可用"
+
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    AssertTest Not cred Is Nothing, "工作表第 10 行的接入账号必须能读到"
+    AssertTest CStr(cred("Source")) = "SettingsSheet", _
+        "接入账号来源应为工作表，当前=" & CStr(cred("Source"))
+    AssertTest CStr(cred("UserName")) = "sheet-boot", _
+        "接入账号必须取第 10 行且去掉首尾空格"
+    AssertTest CStr(cred("Password")) = " sheet boot pw ", _
+        "接入密码必须取第 10 行并原样读出"
+
+    AssertTest InStr(1, modQueryAdapter.GetCredentialSourceDescription(), _
+        "sheet-user", vbTextCompare) = 0, "工作表来源描述不得回显账号"
+    AssertTest InStr(1, modQueryAdapter.GetCredentialSourceDescription(), _
+        "sheet pw", vbTextCompare) = 0, "工作表来源描述不得回显密码"
+    AssertTest InStr(1, modQueryAdapter.GetCredentialSourceShortText(), "明文") > 0, _
+        "工作表来源短标签必须标注明文"
+    AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceShortText(), _
+        "明文") > 0, "接入账号来自工作表时短标签也必须标注明文"
+
+    ' ---- C4d：只填账号不填密码视为未配置，回退共享凭据文件 ----
+    ' 否则"账号存入凭据管理器"清空密码格之后，残留的账号会一直挡住后面的来源，
+    ' 现场只看到 CREDENTIAL_UNAVAILABLE，很难想到是表里剩了半组账号
+    sheetFixture.Range("D9").ClearContents
+    sheetFixture.Range("D10").ClearContents
+    modQueryAdapter.ClearCredentialCache
+
+    Set cred = modQueryAdapter.GetQueryCredential()
+    AssertTest Not cred Is Nothing, "工作表缺密码时必须回退到共享凭据文件"
+    AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
+        "工作表只填账号不得被采纳，当前=" & CStr(cred("Source"))
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    AssertTest Not cred Is Nothing, "接入账号同样要回退到共享凭据文件"
+    AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
+        "工作表只填接入账号不得被采纳，当前=" & CStr(cred("Source"))
+
+    ' ---- C4e：没有输入区的工作簿照常回退，不报错 ----
+    modQueryAdapter.OverrideCredentialSheet Nothing
+    DeleteCredentialSheetFixture sheetFixture
+    modQueryAdapter.ClearCredentialCache
+    Set cred = modQueryAdapter.GetQueryCredential()
+    AssertTest Not cred Is Nothing, "没有输入区时必须回退到共享凭据文件"
+    AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
+        "没有输入区时来源应为共享凭据文件，当前=" & CStr(cred("Source"))
+
+    ' ---- C4f：不走覆盖钩子，按真实表名定位输入区 ----
+    ' 覆盖钩子只能验证读取逻辑；表名或单元格地址写错的表现同样是"填了不生效"，
+    ' 这里按真实名字建一张设置表，确认默认查找路径能命中
+    Set sheetFixture = CreateCredentialSheetFixture()
+    sheetFixture.Name = "自动化设置"
+    sheetFixture.Range("B9").Value2 = "real-sheet-user"
+    sheetFixture.Range("D9").Value2 = "real-sheet-pw"
+    sheetFixture.Range("B10").Value2 = "real-sheet-boot"
+    sheetFixture.Range("D10").Value2 = "real-sheet-boot-pw"
+    modQueryAdapter.ClearCredentialCache
+
+    Set cred = modQueryAdapter.GetQueryCredential()
+    AssertTest Not cred Is Nothing, "真实表名的输入区必须能读到账号"
+    AssertTest CStr(cred("Source")) = "SettingsSheet", _
+        "默认查找路径应命中自动化设置表，当前=" & CStr(cred("Source"))
+    AssertTest CStr(cred("UserName")) = "real-sheet-user", _
+        "业务账号必须取 B9，当前=" & CStr(cred("UserName"))
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    AssertTest Not cred Is Nothing, "真实表名的输入区必须能读到接入账号"
+    AssertTest CStr(cred("UserName")) = "real-sheet-boot", _
+        "接入账号必须取 B10，当前=" & CStr(cred("UserName"))
+
+    DeleteCredentialSheetFixture sheetFixture
+    modQueryAdapter.ClearCredentialCache
 
     ' ---- C5：缺账号的凭据文件视为无效，回退系统凭据管理器 ----
     WriteTempCredentialFile tempCredPath, "; 只有注释与空密码" & vbCrLf & "Password=only-pwd"
@@ -830,11 +935,30 @@ TestFailed:
     failureText = Err.Description
     On Error Resume Next
     DeleteTempCredentialFile tempCredPath
+    modQueryAdapter.OverrideCredentialSheet Nothing
+    DeleteCredentialSheetFixture sheetFixture
     modQueryAdapter.OverrideSharedCredentialPath vbNullString
     modQueryAdapter.ClearCredentialCache
     On Error GoTo 0
     RunCredentialTests = "FAIL: " & CStr(failureNumber) & " - " & failureText
 End Function
+
+' 自测辅助：临时工作表充当凭据输入区，避免依赖真实的自动化设置表
+Private Function CreateCredentialSheetFixture() As Worksheet
+    Set CreateCredentialSheetFixture = ThisWorkbook.Worksheets.Add( _
+        After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+End Function
+
+Private Sub DeleteCredentialSheetFixture(ByRef fixtureSheet As Worksheet)
+    Dim previousAlerts As Boolean
+
+    If fixtureSheet Is Nothing Then Exit Sub
+    previousAlerts = Application.DisplayAlerts
+    Application.DisplayAlerts = False
+    fixtureSheet.Delete
+    Application.DisplayAlerts = previousAlerts
+    Set fixtureSheet = Nothing
+End Sub
 
 ' 自测辅助：按 UTF-8 写临时凭据文件
 Private Sub WriteTempCredentialFile( _

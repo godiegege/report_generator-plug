@@ -27,7 +27,9 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     saved = True
 
     ' 替身脚本：回显请求中的 Base64 设备编号；设备为 FAIL 时返回认证失败；
-    ' 用户名为空时返回 CREDENTIAL_UNAVAILABLE（用于验证 VBA 未在缺凭据时启动进程）
+    ' 用户名为空时返回 CREDENTIAL_UNAVAILABLE（用于验证 VBA 未在缺凭据时启动进程）；
+    ' 接入账号缺失或与业务账号相同时返回 BOOTSTRAP_NOT_SEPARATE，
+    ' 据此断言握手凭据没有退回业务账号
     failDevice = modQueryAdapter.ToBase64Unicode("FAIL")
     Set fileSystem = CreateObject("Scripting.FileSystemObject")
     tempScript = fileSystem.BuildPath(fileSystem.GetSpecialFolder(2), _
@@ -35,7 +37,7 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     callLog = tempScript & ".calls"
     Set output = fileSystem.CreateTextFile(tempScript, True, False)
     output.WriteLine "Option Explicit"
-    output.WriteLine "Dim doc, d, u, status, dt, msg, fso"
+    output.WriteLine "Dim doc, d, u, b, node, status, dt, msg, fso"
     ' 每启动一次进程就追加一行，VBA 侧据此断言缺凭据时没有启动子进程
     output.WriteLine "Set fso = CreateObject(""Scripting.FileSystemObject"")"
     output.WriteLine "fso.OpenTextFile(""" & callLog & """, 8, True).WriteLine ""call"""
@@ -44,7 +46,11 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     output.WriteLine "doc.loadXML WScript.StdIn.ReadAll"
     output.WriteLine "d = doc.documentElement.selectSingleNode(""device"").text"
     output.WriteLine "u = doc.documentElement.selectSingleNode(""user"").text"
+    output.WriteLine "Set node = doc.documentElement.selectSingleNode(""bootstrap_user"")"
+    output.WriteLine "If node Is Nothing Then b = """" Else b = node.text"
     output.WriteLine "status = ""QUERY_SUCCESS"": dt = ""2027-05-29"": msg = """""
+    output.WriteLine "If b = """" Or b = u Then status = ""QUERY_FAILED"": " & _
+        "dt = """": msg = ""BOOTSTRAP_NOT_SEPARATE"""
     output.WriteLine "If d = """ & failDevice & """ Then status = ""QUERY_FAILED"": " & _
         "dt = """": msg = ""AUTH_REJECTED"""
     output.WriteLine "If u = """" Then status = ""QUERY_FAILED"": dt = """": " & _
@@ -58,8 +64,10 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     modQueryAdapter.EnableRealAdapters
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     modQueryAdapter.OverrideRoundCredential "selftest", "selftest-secret"
+    modQueryAdapter.OverrideRoundBootstrapCredential "selftest-boot", "selftest-boot-secret"
 
     ' 1. 成功路径：含 XML 特殊字符的编号经 Base64 往返后仍与请求一致
+    '    替身脚本同时确认请求里的接入账号与业务账号不是同一个
     Set result = modQueryAdapter.QueryDeviceViaAdapter("001&002", Nothing)
     If CStr(result("Status")) <> modDeviceExpiryRefresh.QS_SUCCESS Then
         Err.Raise vbObjectError + 3512, , "真实进程调用没有返回成功状态：" & _
@@ -103,8 +111,25 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
         Err.Raise vbObjectError + 3519, , "缺少凭据时必须给出可照做的操作提示。"
     End If
 
-    ' 5. 预算耗尽后不再发起查询
+    ' 5. 缺少接入账号时 VBA 直接返回 BOOTSTRAP_CREDENTIAL_UNAVAILABLE，不启动子进程
     modQueryAdapter.OverrideRoundCredential "selftest", "selftest-secret"
+    modQueryAdapter.OverrideRoundBootstrapCredential vbNullString, vbNullString
+    callsBefore = BridgeCallCount(fileSystem, callLog)
+    Set result = modQueryAdapter.QueryDeviceViaAdapter("001", Nothing)
+    If CStr(result("Status")) <> modDeviceExpiryRefresh.QS_QUERY_FAILED Or _
+       CStr(result("ErrorCode")) <> "BOOTSTRAP_CREDENTIAL_UNAVAILABLE" Then
+        Err.Raise vbObjectError + 3521, , "缺少接入账号时未返回 BOOTSTRAP_CREDENTIAL_UNAVAILABLE 错误码：" & _
+            CStr(result("Status")) & "/" & CStr(result("ErrorCode"))
+    End If
+    If BridgeCallCount(fileSystem, callLog) <> callsBefore Then
+        Err.Raise vbObjectError + 3522, , "缺少接入账号时不得启动桥接子进程。"
+    End If
+    If Len(CStr(result("ErrorMessage"))) = 0 Then
+        Err.Raise vbObjectError + 3523, , "缺少接入账号时必须给出可照做的操作提示。"
+    End If
+
+    ' 6. 预算耗尽后不再发起查询
+    modQueryAdapter.OverrideRoundBootstrapCredential "selftest-boot", "selftest-boot-secret"
     modQueryAdapter.StartRoundBudget 0
     callsBefore = BridgeCallCount(fileSystem, callLog)
     Set result = modQueryAdapter.QueryDeviceViaAdapter("001", Nothing)
@@ -116,6 +141,36 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     If BridgeCallCount(fileSystem, callLog) <> callsBefore Then
         Err.Raise vbObjectError + 3520, , "预算耗尽后不得启动桥接子进程。"
     End If
+
+    ' 7. 启动失败重试的触发条件
+    '    实测子进程偶发以 0xC0000142（DLL 初始化失败）退出，脚本一行没执行、
+    '    标准输出和标准错误都是空的；这种情况必须重试，其余情况一律不许重试，
+    '    否则会把已经发出去的查询再发一遍。
+    If Not modCalibrationBridge.IsProcessStartupFailureForSelfTest( _
+        &HC0000142, vbNullString, vbNullString) Then
+        Err.Raise vbObjectError + 3524, , "无任何输出的 0xC0000142 必须判定为启动失败。"
+    End If
+    If modCalibrationBridge.IsProcessStartupFailureForSelfTest( _
+        &HC0000142, "<result/>", vbNullString) Then
+        Err.Raise vbObjectError + 3525, , "脚本已经有标准输出时不得判定为启动失败。"
+    End If
+    If modCalibrationBridge.IsProcessStartupFailureForSelfTest( _
+        &HC0000142, vbNullString, "script error") Then
+        Err.Raise vbObjectError + 3526, , "脚本已经有标准错误时不得判定为启动失败。"
+    End If
+    If modCalibrationBridge.IsProcessStartupFailureForSelfTest( _
+        -3, vbNullString, vbNullString) Then
+        Err.Raise vbObjectError + 3527, , "整轮超时是确定结果，不得触发重试。"
+    End If
+    If modCalibrationBridge.IsProcessStartupFailureForSelfTest( _
+        -2, vbNullString, vbNullString) Then
+        Err.Raise vbObjectError + 3528, , "桥接未就绪是确定结果，不得触发重试。"
+    End If
+    If modCalibrationBridge.IsProcessStartupFailureForSelfTest( _
+        1, vbNullString, vbNullString) Then
+        Err.Raise vbObjectError + 3529, , "脚本正常报错退出不得触发重试。"
+    End If
+
     RunCalibrationBridgeProcessSelfTests = "PASS"
     GoTo Cleanup
 

@@ -1,0 +1,122 @@
+﻿[
+    {
+        "test":  "ReviewCompileProbe",
+        "result":  "COMPILED",
+        "expected":  "COMPILED",
+        "elapsedMs":  15
+    },
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  2861
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  2757
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  364
+    },
+    {
+        "test":  "RunCredentialTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  3035
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  208
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  710
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  25
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  503
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  1244
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  1675
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests#1",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  1370
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests#2",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  1013
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests#3",
+        "result":  "PASS",
+        "expected":  "PASS",
+        "elapsedMs":  1073
+    },
+    {
+        "test":  "ReviewVerifyEachCellProbe",
+        "result":  "B9=raised;D9=raised;B10=raised;D10=raised;",
+        "expected":  "B9=raised;D9=raised;B10=raised;D10=raised;",
+        "elapsedMs":  142
+    },
+    {
+        "test":  "ReviewRoundTripProbe(textFormat)",
+        "result":  "[=abc] ok; [00123456] ok; [1/2] ok; [1E5] ok; [TRUE] ok; [ x ] ok; [+5] ok; [-] ok; [12345678] ok; ",
+        "expected":  "(all ok)",
+        "elapsedMs":  131
+    },
+    {
+        "test":  "ReviewRoundTripProbe(generalFormat)",
+        "result":  "[=abc] CHANGED String:=abc -\u003e ERRVAL(FORMULA =abc) (typed via prefix; direct set err=0); [00123456] CHANGED String:00123456 -\u003e Double:123456 (typed via prefix; direct set err=0); [1/2] CHANGED String:1/2 -\u003e Double:46024 (typed via prefix; direct set err=0); [1E5] CHANGED String:1E5 -\u003e Double:100000 (typed via prefix; direct set err=0); [TRUE] CHANGED String:TRUE -\u003e Boolean:True (typed via prefix; direct set err=0); [ x ] ok; [+5] CHANGED String:+5 -\u003e Double:5 (typed via prefix; direct set err=0); [-] ok; [12345678] ok; ",
+        "expected":  "(characterize)",
+        "elapsedMs":  130
+    },
+    {
+        "test":  "ReviewLegacySheetSourceProbe",
+        "result":  "businessSource=SettingsSheet; bootstrapSource=Nothing; B10after=[legacy-status-text]; E10after=[]",
+        "expected":  "(bootstrapSource\u003c\u003eSettingsSheet)",
+        "elapsedMs":  1439
+    },
+    {
+        "test":  "VerifyArchiveProbe",
+        "result":  "businessPasswordRetained=False; bootstrapPasswordRetained=False; businessUserRetained=False; bootstrapUserRetained=False; sourceWorkbookKept=True",
+        "expected":  "businessPasswordRetained=False; bootstrapPasswordRetained=False; businessUserRetained=False; bootstrapUserRetained=False; sourceWorkbookKept=True",
+        "elapsedMs":  1653
+    },
+    {
+        "test":  "VerifyTempCopyProbe",
+        "result":  "tempCopyHasCredentials=False; sourceRestored=True; savedBefore=True; savedAfter=False",
+        "expected":  "(tempCopyHasCredentials=False; sourceRestored=True)",
+        "elapsedMs":  4359
+    }
+]

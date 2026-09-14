@@ -1,0 +1,62 @@
+﻿[
+    {
+        "test":  "VerifyCompileProbe",
+        "result":  "COMPILED",
+        "elapsedMs":  16
+    },
+    {
+        "test":  "VerifyCredentialPanelProbe",
+        "result":  "A9=计量查询账号|C9=密码|A10=计量接入账号|C10=密码|B9=probe-business|D9=ProbePw1|B10=[]|D10=[]|B10merged=False|E10merged=True|D9fmt=@|D10fmt=@|status=点检查连接查看来源|buttons=2|2nd:B9=probe-business,D9=ProbePw1,B10=boot-user,D10=boot-pw,buttons=2",
+        "elapsedMs":  342
+    },
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2570
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2466
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  366
+    },
+    {
+        "test":  "RunCredentialTests",
+        "result":  "PASS",
+        "elapsedMs":  3003
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  155
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  739
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  25
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  418
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  975
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2088
+    }
+]

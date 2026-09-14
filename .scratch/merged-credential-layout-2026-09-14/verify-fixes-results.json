@@ -1,0 +1,27 @@
+﻿[
+    {
+        "test":  "ProbeLegacyLayoutOldImplementation",
+        "result":  "raised=1004",
+        "expected":  "raised=1004"
+    },
+    {
+        "test":  "ProbeLegacyLayoutCurrent",
+        "result":  "scrubbed=True; restored=True",
+        "expected":  "scrubbed=True; restored=True"
+    },
+    {
+        "test":  "ProbeSavePairing(saveFails)",
+        "result":  "user=probe-old-business; password=ProbeOld1",
+        "expected":  "user=probe-old-business; password=ProbeOld1"
+    },
+    {
+        "test":  "ProbeSavePairing(saveSucceeds)",
+        "result":  "user=probe-new-business; password=",
+        "expected":  "user=probe-new-business; password="
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "expected":  "PASS"
+    }
+]

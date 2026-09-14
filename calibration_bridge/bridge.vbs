@@ -1771,6 +1771,7 @@ End Function
 ' 执行入口：所有异常映射为固定错误代码
 ' ==================================================================
 Function RunOperation(request)
+    Dim encodedPassword
     InitClient request("host"), request("port"), request("budget_ms")
     If request("operation") = "probe" Then
         Set RunOperation = ProbeService()
@@ -1780,6 +1781,9 @@ Function RunOperation(request)
         Fail "BOOTSTRAP_CREDENTIAL_UNAVAILABLE"
     End If
     If Len(request("user")) = 0 Or Len(request("password")) = 0 Then Fail "CREDENTIAL_UNAVAILABLE"
+    ' 本地算法未确认的密码在握手和业务用户查询之前拒绝。
+    encodedPassword = EncodeBusinessPassword(request("password"))
+    encodedPassword = ""
     Set RunOperation = QueryDevice(request("device"), _
         request("bootstrap_user"), request("bootstrap_password"), _
         request("user"), request("password"))

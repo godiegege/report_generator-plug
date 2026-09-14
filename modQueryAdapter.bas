@@ -124,6 +124,7 @@ Private mCredentialPathOverride As String
 
 ' ---- 工作表凭据来源覆盖（仅供自测，避免依赖真实的自动化设置表） ----
 Private mCredentialSheetOverride As Object
+Private mCredentialWorkbookOverride As Workbook
 
 ' ---- 凭据缓存（仅运行时内存） ----
 Private mRuntimeCredential As Object ' Dictionary
@@ -602,16 +603,22 @@ End Function
 ' 否则表里填好的账号会因为改名时机不对而"填了不生效"。
 Private Function CredentialSheet() As Object
     Dim sheetObject As Object
+    Dim sourceWorkbook As Workbook
 
     If Not mCredentialSheetOverride Is Nothing Then
         Set CredentialSheet = mCredentialSheetOverride
         Exit Function
     End If
 
+    Set sourceWorkbook = ThisWorkbook
+    If Not mCredentialWorkbookOverride Is Nothing Then
+        Set sourceWorkbook = mCredentialWorkbookOverride
+    End If
+
     On Error Resume Next
-    Set sheetObject = ThisWorkbook.Worksheets(DecodeU(CRED_SHEET_UNITS))
+    Set sheetObject = sourceWorkbook.Worksheets(DecodeU(CRED_SHEET_UNITS))
     If sheetObject Is Nothing Then
-        Set sheetObject = ThisWorkbook.Worksheets(CRED_SHEET_LEGACY_NAME)
+        Set sheetObject = sourceWorkbook.Worksheets(CRED_SHEET_LEGACY_NAME)
     End If
     Err.Clear
     On Error GoTo 0
@@ -622,6 +629,11 @@ End Function
 ' 仅供自测：把工作表凭据来源指到临时工作表，Nothing 恢复默认
 Public Sub OverrideCredentialSheet(ByVal sheetObject As Object)
     Set mCredentialSheetOverride = sheetObject
+End Sub
+
+' 仅供自测：在临时工作簿里验证默认表名定位，Nothing 恢复本工作簿
+Public Sub OverrideCredentialWorkbook(ByVal workbookObject As Workbook)
+    Set mCredentialWorkbookOverride = workbookObject
 End Sub
 
 ' 业务账号：取工作表输入区第 9 行
@@ -784,8 +796,8 @@ Private Function ReadSharedCredentialFile() As Object
     lines = Split(fileText, vbLf)
     fileText = vbNullString
 
-    ' 键名裁剪空白，值一律原样保留：密码允许以空格开头或结尾，
-    ' 裁剪会把配置好的密码悄悄改掉，只表现为认证失败，难以排查。
+    ' Key = value 的等号两侧空格作为分隔格式；Password= value 则保留前导空格。
+    ' 其余值原样保留，避免把真正含空格的密码悄悄改掉。
     For i = LBound(lines) To UBound(lines)
         rawLine = CStr(lines(i))
         lineText = Trim$(rawLine)
@@ -795,6 +807,9 @@ Private Function ReadSharedCredentialFile() As Object
                 If separatorPos > 1 Then
                     keyText = LCase$(Trim$(Left$(rawLine, separatorPos - 1)))
                     valueText = Mid$(rawLine, separatorPos + 1)
+                    If Right$(Left$(rawLine, separatorPos - 1), 1) = " " Then
+                        valueText = LTrim$(valueText)
+                    End If
                     Select Case keyText
                         Case "username", "user"
                             values("UserName") = valueText

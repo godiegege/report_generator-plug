@@ -40,8 +40,8 @@ Private Const PROBE_BUDGET_MS As Long = 8000
 ' RunBridgeProcess 的内部返回码（真实进程退出码为 0 或正数）
 ' 子进程偶发根本起不来：实测同一台机器上连跑 80 次有 2 次退出码 0xC0000142
 ' （STATUS_DLL_INIT_FAILED），标准输出和标准错误都是空的，脚本一行都没执行。
-' 不重试的话现场表现为设备查询随机失败一次；重试是安全的，因为请求还没发出去，
-' 桥接本身也只做只读查询。
+' 不重试的话现场表现为设备查询随机失败一次；无输出也可能是脚本执行中途崩溃，
+' 因此不能保证请求未发出。桥接只做只读查询，重复调用没有写入副作用。
 Private Const BRIDGE_LAUNCH_ATTEMPTS As Long = 3
 Private Const BRIDGE_LAUNCH_RETRY_MS As Long = 150
 
@@ -521,7 +521,7 @@ End Function
 
 ' 启动 cscript 执行桥接脚本；请求经标准输入传入，超出整轮预算时终止子进程。
 ' 返回真实退出码，或 BRIDGE_* 负数内部码。
-' 进程没启动起来（无任何输出的 NTSTATUS 失败）时在预算内重试，其余结果原样返回。
+' 无输出的启动或崩溃类失败在预算内重试，其余结果原样返回。
 Private Function RunBridgeProcess( _
     ByVal stdInText As String, ByVal budgetMs As Long, _
     ByRef stdOutText As String, ByRef stdErrText As String) As Long
@@ -541,8 +541,9 @@ Private Function RunBridgeProcess( _
     RunBridgeProcess = exitCode
 End Function
 
-' 判定"子进程压根没跑起来"：退出码落在 NTSTATUS 失败段（0xCxxxxxxx，
+' 判定可重试的子进程失败：退出码落在 NTSTATUS 失败段（0xCxxxxxxx，
 ' 例如 0xC0000142 DLL 初始化失败），且标准输出和标准错误都为空。
+' 无输出无法区分启动失败与脚本中途崩溃；只读请求允许重复执行。
 ' 脚本只要输出过任何内容就说明它执行过，一律不重试，避免重复发请求。
 ' 就绪失败和整轮超时是确定性结果，也不重试。
 Private Function IsProcessStartupFailure( _

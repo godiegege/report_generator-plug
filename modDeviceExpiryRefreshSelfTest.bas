@@ -753,6 +753,7 @@ Public Function RunCredentialTests() As String
     Dim cred As Object
     Dim encoded As String
     Dim tempCredPath As String
+    Dim fixtureWorkbook As Workbook
     Dim sheetFixture As Worksheet
     Dim failureNumber As Long
     Dim failureText As String
@@ -779,6 +780,11 @@ Public Function RunCredentialTests() As String
     End If
 
     ' ---- C4：共享凭据文件优先于系统凭据管理器 ----
+    ' 所有来源测试都在临时工作簿里运行，真实设置表不会盖过共享文件
+    Set fixtureWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set sheetFixture = fixtureWorkbook.Worksheets(1)
+    sheetFixture.Name = "SelfTestCredentialSheet"
+    modQueryAdapter.OverrideCredentialWorkbook fixtureWorkbook
     ' 只写临时目录，不碰真实部署目录，也不读真实凭据
     tempCredPath = Environ$("TEMP") & "\er_cred_selftest.ini"
     ' 账号两侧留空格验证会被裁剪；密码两侧留空格验证原样保留，
@@ -818,9 +824,21 @@ Public Function RunCredentialTests() As String
     AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceDescription(), _
         "boot pw", vbTextCompare) = 0, "接入账号来源描述不得回显密码"
 
+    ' ---- C4b-2：旧部署文件常见的 Key = value 不得带入分隔空格 ----
+    WriteTempCredentialFile tempCredPath, _
+        "UserName = selftest-user" & vbCrLf & "Password = old-pw" & vbCrLf & _
+        "BootstrapUserName = selftest-boot" & vbCrLf & _
+        "BootstrapPassword = old-boot-pw"
+    modQueryAdapter.ClearCredentialCache
+    Set cred = modQueryAdapter.GetQueryCredential()
+    AssertTest CStr(cred("Password")) = "old-pw", _
+        "Key = value 的业务密码不得包含分隔空格"
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    AssertTest CStr(cred("Password")) = "old-boot-pw", _
+        "Key = value 的接入密码不得包含分隔空格"
+
     ' ---- C4c：工作表输入区优先于共享凭据文件 ----
     ' 多个工位共用同一套账号，账号直接填在随工作簿分发的表里，必须盖过其他来源
-    Set sheetFixture = CreateCredentialSheetFixture()
     modQueryAdapter.OverrideCredentialSheet sheetFixture
     sheetFixture.Range("B9").Value2 = " sheet-user "
     sheetFixture.Range("D9").Value2 = " sheet pw "
@@ -874,7 +892,6 @@ Public Function RunCredentialTests() As String
 
     ' ---- C4e：没有输入区的工作簿照常回退，不报错 ----
     modQueryAdapter.OverrideCredentialSheet Nothing
-    DeleteCredentialSheetFixture sheetFixture
     modQueryAdapter.ClearCredentialCache
     Set cred = modQueryAdapter.GetQueryCredential()
     AssertTest Not cred Is Nothing, "没有输入区时必须回退到共享凭据文件"
@@ -883,8 +900,7 @@ Public Function RunCredentialTests() As String
 
     ' ---- C4f：不走覆盖钩子，按真实表名定位输入区 ----
     ' 覆盖钩子只能验证读取逻辑；表名或单元格地址写错的表现同样是"填了不生效"，
-    ' 这里按真实名字建一张设置表，确认默认查找路径能命中
-    Set sheetFixture = CreateCredentialSheetFixture()
+    ' 在独立工作簿里使用真实表名，确认默认查找路径能命中
     sheetFixture.Name = "自动化设置"
     sheetFixture.Range("B9").Value2 = "real-sheet-user"
     sheetFixture.Range("D9").Value2 = "real-sheet-pw"
@@ -903,7 +919,7 @@ Public Function RunCredentialTests() As String
     AssertTest CStr(cred("UserName")) = "real-sheet-boot", _
         "接入账号必须取 B10，当前=" & CStr(cred("UserName"))
 
-    DeleteCredentialSheetFixture sheetFixture
+    sheetFixture.Name = "SelfTestCredentialSheet"
     modQueryAdapter.ClearCredentialCache
 
     ' ---- C5：缺账号的凭据文件视为无效，回退系统凭据管理器 ----
@@ -925,7 +941,9 @@ Public Function RunCredentialTests() As String
     End If
 
     modQueryAdapter.OverrideSharedCredentialPath vbNullString
+    modQueryAdapter.OverrideCredentialWorkbook Nothing
     modQueryAdapter.ClearCredentialCache
+    fixtureWorkbook.Close SaveChanges:=False
 
     RunCredentialTests = "PASS"
     Exit Function
@@ -936,29 +954,13 @@ TestFailed:
     On Error Resume Next
     DeleteTempCredentialFile tempCredPath
     modQueryAdapter.OverrideCredentialSheet Nothing
-    DeleteCredentialSheetFixture sheetFixture
     modQueryAdapter.OverrideSharedCredentialPath vbNullString
+    modQueryAdapter.OverrideCredentialWorkbook Nothing
     modQueryAdapter.ClearCredentialCache
+    If Not fixtureWorkbook Is Nothing Then fixtureWorkbook.Close SaveChanges:=False
     On Error GoTo 0
     RunCredentialTests = "FAIL: " & CStr(failureNumber) & " - " & failureText
 End Function
-
-' 自测辅助：临时工作表充当凭据输入区，避免依赖真实的自动化设置表
-Private Function CreateCredentialSheetFixture() As Worksheet
-    Set CreateCredentialSheetFixture = ThisWorkbook.Worksheets.Add( _
-        After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
-End Function
-
-Private Sub DeleteCredentialSheetFixture(ByRef fixtureSheet As Worksheet)
-    Dim previousAlerts As Boolean
-
-    If fixtureSheet Is Nothing Then Exit Sub
-    previousAlerts = Application.DisplayAlerts
-    Application.DisplayAlerts = False
-    fixtureSheet.Delete
-    Application.DisplayAlerts = previousAlerts
-    Set fixtureSheet = Nothing
-End Sub
 
 ' 自测辅助：按 UTF-8 写临时凭据文件
 Private Sub WriteTempCredentialFile( _

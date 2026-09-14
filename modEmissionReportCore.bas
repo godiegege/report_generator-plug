@@ -466,6 +466,9 @@ Public Sub GenerateEmissionReportLegacy()
     Dim finalWorkingCreated As Boolean
     Dim archiveCreated As Boolean
     Dim capturedCredentials As Variant
+    Dim templateWasSaved As Boolean
+    Dim credentialFormatWillChange As Boolean
+    Dim credentialScrubPending As Boolean
 
     On Error GoTo ErrorHandler
 
@@ -526,10 +529,16 @@ Public Sub GenerateEmissionReportLegacy()
         outputFolder, U("007E,6392,653E,62A5,544A,81EA,52A8,751F,6210,005F"), ".xlsm")
 
     ' 先清后复制：临时副本在输出目录里要存在整个出具过程，不能带着明文凭据
+    templateWasSaved = wbTemplate.Saved
     capturedCredentials = CaptureQueryCredentialCells(wbTemplate)
+    credentialFormatWillChange = QueryCredentialRestoreChangesFormat( _
+        wbTemplate, capturedCredentials)
+    credentialScrubPending = True
     ScrubQueryCredentialCells wbTemplate
     SaveWorkbookCopyOrRaise wbTemplate, tempWorkingPath
-    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+    RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+        templateWasSaved, credentialFormatWillChange
+    credentialScrubPending = False
 
     Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
         tempWorkingPath, 0, False, True, False, False)
@@ -682,7 +691,10 @@ UserCancelled:
 
     ' 取消或出错都可能落在"清掉凭据"和"写回凭据"之间，这里必须再写回一次，
     ' 否则本工作簿里配好的账号会停在被清空的状态
-    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+    If credentialScrubPending Then
+        RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+            templateWasSaved, credentialFormatWillChange
+    End If
 
     If Not wbReport Is Nothing Then
         wbReport.Close SaveChanges:=False
@@ -708,7 +720,10 @@ ErrorHandler:
 
     ' 取消或出错都可能落在"清掉凭据"和"写回凭据"之间，这里必须再写回一次，
     ' 否则本工作簿里配好的账号会停在被清空的状态
-    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+    If credentialScrubPending Then
+        RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+            templateWasSaved, credentialFormatWillChange
+    End If
 
     If Not wbReport Is Nothing Then
         wbReport.Close SaveChanges:=False
@@ -4575,6 +4590,8 @@ Public Function RunQueryCredentialSecuritySelfTests() As String
     Dim raisedNumber As Long
     Dim capturedValues As Variant
     Dim failureText As String
+    Dim wasSaved As Boolean
+    Dim formatWillChange As Boolean
 
     On Error GoTo TestFailed
 
@@ -4647,12 +4664,18 @@ Public Function RunQueryCredentialSecuritySelfTests() As String
     ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "RoundTr2"
     ws.Range(QUERY_CRED_STATUS_CELL).Value2 = "roundtrip-status"
 
+    fixture.Saved = True
+    wasSaved = fixture.Saved
     capturedValues = CaptureQueryCredentialCells(fixture)
+    formatWillChange = QueryCredentialRestoreChangesFormat(fixture, capturedValues)
     ScrubQueryCredentialCells fixture
     AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = vbNullString, _
         "复制之前必须先清掉密码格"
 
-    RestoreQueryCredentialCells fixture, capturedValues
+    RestoreQueryCredentialCellsAndSavedState fixture, capturedValues, _
+        wasSaved, formatWillChange
+    AssertQueryCredentialSecurity fixture.Saved, _
+        "无格式变化时清理与写回应保留原工作簿的已保存状态"
     AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "roundtrip-business", _
         "写回后业务账号必须还原"
     AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "RoundTr1", _
@@ -4666,9 +4689,38 @@ Public Function RunQueryCredentialSecuritySelfTests() As String
     AssertQueryCredentialSecurity ws.Range(QUERY_CRED_STATUS_CELL).Value2 = "roundtrip-status", _
         "写回后状态行必须还原"
 
+    ' ---- 8b. 粘贴覆盖格式后，文本写回不能被 Excel 重新解析 ----
+    ws.Range(QUERY_CRED_USER_CELL).Value2 = "00123456"
+    ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "=abc"
+    ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "1/2"
+    ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "00123456"
+    ws.Range(QueryCredentialCellsAddress()).NumberFormat = "General"
+    fixture.Saved = True
+    wasSaved = fixture.Saved
+    capturedValues = CaptureQueryCredentialCells(fixture)
+    formatWillChange = QueryCredentialRestoreChangesFormat(fixture, capturedValues)
+    AssertQueryCredentialSecurity formatWillChange, _
+        "常规格式的凭据需要在写回时修正格式"
+    ScrubQueryCredentialCells fixture
+    RestoreQueryCredentialCellsAndSavedState fixture, capturedValues, _
+        wasSaved, formatWillChange
+    AssertQueryCredentialSecurity Not fixture.Saved, _
+        "修正被覆盖的文本格式后应提示保存工作簿"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "00123456", _
+        "常规格式下写回业务账号必须保留前导零"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "=abc", _
+        "常规格式下写回业务密码不得变成公式"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "1/2", _
+        "常规格式下写回接入账号不得变成日期"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_BOOTSTRAP_PASSWORD_CELL).Value2 = "00123456", _
+        "常规格式下写回接入密码必须保留前导零"
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).NumberFormat = "@", _
+        "写回后的密码格必须恢复文本格式"
+
     ' ---- 9. 没取到过就不写回：出错路径会在没有备份时也调一次 ----
     RestoreQueryCredentialCells fixture, Empty
-    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "roundtrip-business", _
+    AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "00123456", _
         "没有备份时写回不得改动单元格"
 
     ' ---- 10. 旧版布局：第 10 行还是 B10:G10 合并的状态行 ----
@@ -4681,14 +4733,24 @@ Public Function RunQueryCredentialSecuritySelfTests() As String
     ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "Legacy01"
     ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "legacy-status"
 
+    WriteQueryCredentialStatus ws, "legacy-refreshed"
+    AssertQueryCredentialSecurity _
+        ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "legacy-refreshed", _
+        "旧版合并状态行刷新必须写入合并区左上角"
+    ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = "legacy-status"
+
+    fixture.Saved = True
+    wasSaved = fixture.Saved
     capturedValues = CaptureQueryCredentialCells(fixture)
+    formatWillChange = QueryCredentialRestoreChangesFormat(fixture, capturedValues)
     ScrubQueryCredentialCells fixture
     VerifyNoQueryCredentialCells fixture
     AssertQueryCredentialSecurity _
         ws.Range(QUERY_CRED_BOOTSTRAP_USER_CELL).Value2 = vbNullString, _
         "旧版布局下副本清理必须整块清掉第 10 行合并区"
 
-    RestoreQueryCredentialCells fixture, capturedValues
+    RestoreQueryCredentialCellsAndSavedState fixture, capturedValues, _
+        wasSaved, formatWillChange
     AssertQueryCredentialSecurity ws.Range(QUERY_CRED_USER_CELL).Value2 = "legacy-business", _
         "旧版布局下写回后业务账号必须还原"
     AssertQueryCredentialSecurity ws.Range(QUERY_CRED_PASSWORD_CELL).Value2 = "Legacy01", _
@@ -11824,6 +11886,32 @@ Private Function CaptureQueryCredentialCells(ByVal wb As Workbook) As Variant
     CaptureQueryCredentialCells = values
 End Function
 
+' 原本已保存的工作簿仅在写回不会改变输入格格式时才能恢复 Saved 标志。
+' 若粘贴把文本格式改成常规，写回会修正格式，必须保留“已修改”供用户保存。
+Private Function QueryCredentialRestoreChangesFormat( _
+    ByVal wb As Workbook, ByVal capturedValues As Variant) As Boolean
+
+    Dim ws As Worksheet
+    Dim addresses As Variant
+    Dim i As Long
+
+    If wb Is Nothing Then Exit Function
+    If IsEmpty(capturedValues) Then Exit Function
+    If Not IsArray(capturedValues) Then Exit Function
+    Set ws = QueryCredentialSheet(wb)
+    If ws Is Nothing Then Exit Function
+
+    addresses = QueryCredentialCellAddresses()
+    For i = LBound(addresses) To UBound(addresses) - 1
+        If VarType(capturedValues(i)) = vbString Then
+            If QueryCredentialCellTarget(ws, CStr(addresses(i))).NumberFormat <> "@" Then
+                QueryCredentialRestoreChangesFormat = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
 ' 写回 CaptureQueryCredentialCells 取出的内容；没取到过就什么都不做。
 ' 正常路径、取消路径和出错路径都要调用，否则本工作簿里配好的账号
 ' 会停在被清空的状态。重复写回同样的值没有副作用。
@@ -11833,6 +11921,7 @@ Private Sub RestoreQueryCredentialCells( _
     Dim ws As Worksheet
     Dim addresses As Variant
     Dim i As Long
+    Dim target As Range
 
     If wb Is Nothing Then Exit Sub
     If IsEmpty(capturedValues) Then Exit Sub
@@ -11845,8 +11934,20 @@ Private Sub RestoreQueryCredentialCells( _
     For i = LBound(addresses) To UBound(addresses)
         ' 写成员格不报错但值会落到被合并区盖住的位置上，等于悄悄丢掉；
         ' 必须写左上角。旧版布局下几个地址会落到同一格，写回同一个值无副作用。
-        QueryCredentialCellTarget(ws, CStr(addresses(i))).Cells(1, 1).Value2 = capturedValues(i)
+        Set target = QueryCredentialCellTarget(ws, CStr(addresses(i)))
+        If i < UBound(addresses) And VarType(capturedValues(i)) = vbString Then
+            target.NumberFormat = "@"
+        End If
+        target.Cells(1, 1).Value2 = capturedValues(i)
     Next i
+End Sub
+
+Private Sub RestoreQueryCredentialCellsAndSavedState( _
+    ByVal wb As Workbook, ByVal capturedValues As Variant, _
+    ByVal wasSaved As Boolean, ByVal formatWillChange As Boolean)
+
+    RestoreQueryCredentialCells wb, capturedValues
+    If wasSaved And Not formatWillChange Then wb.Saved = True
 End Sub
 
 ' 四个输入格加状态行；取出和写回按同一顺序遍历
@@ -11971,8 +12072,13 @@ Private Sub RefreshQueryCredentialStatus( _
         modQueryAdapter.GetBootstrapCredentialSourceShortText() & _
         U("0020,0020,007C,0020,0020,811A,672C,FF1A") & _
         modCalibrationBridge.GetCalibrationBridgeSourceShortText(materializeBridge)
-    ws.Range(QUERY_CRED_STATUS_CELL).Value2 = statusText
+    WriteQueryCredentialStatus ws, statusText
     On Error GoTo 0
+End Sub
+
+' 旧版状态行是 B10:G10 合并区，E10 只是成员格，必须写左上角。
+Private Sub WriteQueryCredentialStatus(ByVal ws As Worksheet, ByVal statusText As String)
+    QueryCredentialCellTarget(ws, QUERY_CRED_STATUS_CELL).Cells(1, 1).Value2 = statusText
 End Sub
 
 ' "账号存入凭据管理器"按钮：通过系统掩码对话框输入凭据，写入本机凭据管理器，
@@ -17062,6 +17168,9 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
     Dim archiveCreated As Boolean
     Dim officeState As Object
     Dim capturedCredentials As Variant
+    Dim templateWasSaved As Boolean
+    Dim credentialFormatWillChange As Boolean
+    Dim credentialScrubPending As Boolean
 
     On Error GoTo ErrorHandler
 
@@ -17161,10 +17270,16 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
         outputFolder, U("007E,81EA,5B9A,4E49,94FE,63A5,62A5,544A,005F"), ".xlsm")
 
     ' 同上：先清后复制，临时副本从生成那一刻起就不带凭据
+    templateWasSaved = wbTemplate.Saved
     capturedCredentials = CaptureQueryCredentialCells(wbTemplate)
+    credentialFormatWillChange = QueryCredentialRestoreChangesFormat( _
+        wbTemplate, capturedCredentials)
+    credentialScrubPending = True
     ScrubQueryCredentialCells wbTemplate
     SaveWorkbookCopyOrRaise wbTemplate, tempWorkingPath
-    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+    RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+        templateWasSaved, credentialFormatWillChange
+    credentialScrubPending = False
 
     Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
         tempWorkingPath, 0, False, True, False, False)
@@ -17303,7 +17418,10 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
 UserCancelled:
     On Error Resume Next
     ' 同上：取消或出错都可能落在清掉与写回之间，这里补一次写回
-    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+    If credentialScrubPending Then
+        RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+            templateWasSaved, credentialFormatWillChange
+    End If
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
 
@@ -17327,7 +17445,10 @@ ErrorHandler:
 
     On Error Resume Next
     ' 同上：取消或出错都可能落在清掉与写回之间，这里补一次写回
-    RestoreQueryCredentialCells wbTemplate, capturedCredentials
+    If credentialScrubPending Then
+        RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+            templateWasSaved, credentialFormatWillChange
+    End If
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
 

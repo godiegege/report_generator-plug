@@ -592,12 +592,13 @@ Function DbQueryEnvelopeHex(sqlScript, paramCount, paramsHex, user, tag)
     DbQueryEnvelopeHex = hx
 End Function
 
-' 仅两端添加通配符，编号自身的 !、%、_ 均按普通字符匹配
+' 仅两端添加通配符，编号自身的 !、%、_、[ 均按普通字符匹配
 Function FactoryNumberPattern(device)
     Dim literal
     literal = Replace(device, "!", "!!")
     literal = Replace(literal, "%", "!%")
     literal = Replace(literal, "_", "!_")
+    literal = Replace(literal, "[", "![")
     FactoryNumberPattern = "%" & literal & "%"
 End Function
 

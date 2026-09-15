@@ -77,7 +77,9 @@
 与三个桥接回环测试（`.scratch/device-fuzzy-query/`）：设备查询条件由
 `where bzyqb.ccbh = :deviceNo` 改为 `where upper(bzyqb.ccbh) like upper(:deviceNo) escape '!'`
 （不区分大小写的字面包含匹配），成功结果新增 `matched_factory_number`，
-并已重新生成 `modCalibrationBridgeScript.bas`（`--check` 一致，SHA-1 `c7f2f455…`）。
+并已重新生成 `modCalibrationBridgeScript.bas`。后续审查发现原提交检出后的
+源脚本与内嵌副本行尾不同；现已固定两个文件为 CRLF 并重新生成，
+`--check` 一致，74963 字节，SHA-1 `b4f99633c16567869d11e4f66c39d7910d2702c7`。
 这些文件本轮未改动，也未纳入本报告的验证范围。
 
 两者互不冲突：本轮只决定 VBA 侧送什么编号去查（RDE 送主机前缀 `VMJ9GFUB`），桥接怎么匹配由桥接决定。

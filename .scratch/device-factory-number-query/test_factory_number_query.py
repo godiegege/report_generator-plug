@@ -238,6 +238,17 @@ def test_wildcards_and_sql_text_are_literal_parameter_data() -> None:
     assert utf16_text(result.findtext("matched_factory_number")) == row[1]
 
 
+def test_left_bracket_is_literal_parameter_data() -> None:
+    device = "123[AB]"
+    row = ("BZ1", "prefix/" + device + "/suffix") + BALANCE[2:]
+    result, bodies = run_bridge(device, [row])
+
+    assert b"%123![AB]%" in bodies[0]
+    assert b"%123[AB]%" not in bodies[0]
+    assert result.findtext("status") == "QUERY_SUCCESS"
+    assert utf16_text(result.findtext("matched_factory_number")) == row[1]
+
+
 def test_server_wildcard_overmatch_is_rejected() -> None:
     row = ("BZ1", "AA123") + BALANCE[2:]
     result, _ = run_bridge("AA%", [row])

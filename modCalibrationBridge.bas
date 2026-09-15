@@ -438,10 +438,11 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
     Exit Function
 
 BootstrapUnavailable:
-    ' 缺的是握手用的接入账号，和业务查询账号分开配置，提示里说清配置位置
+    ' 缺的是握手用的接入账号，和业务查询账号分开配置，提示里说清配置位置。
+    ' 工作表不再是接入账号的来源（第 10 行是状态行），提示里不能再指向那一行。
     Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
         deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,FF0C,8BF7,5728,81EA,52A8,5316,8BBE,7F6E,8868,7B2C,0020,0031,0030,0020,884C,586B,5199,63A5,5165,8D26,53F7,548C,5BC6,7801,FF0C,6216,5728") & _
+        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,FF0C,8BF7,5728") & _
         modQueryAdapter.GetSharedCredentialPath() & DecodeU("4E2D,586B,5199") & _
         " BootstrapUserName/BootstrapPassword" & DecodeU("FF0C,6216,6267,884C") & _
         " modQueryAdapter.ConfigureBootstrapCredentialStore " & DecodeU("914D,7F6E,51ED,636E,7BA1,7406,5668,7684") & _

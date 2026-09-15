@@ -1087,6 +1087,8 @@ Public Function RunCredentialTests() As String
     modQueryAdapter.OverrideCredentialSheet sheetFixture
     sheetFixture.Range("B9").Value2 = " sheet-user "
     sheetFixture.Range("D9").Value2 = " sheet pw "
+    ' 上一版的接入账号输入区已取消，第 10 行整行是状态行：这里照上一版填满，
+    ' 用来确认接入账号不会再被工作表里的内容顶掉
     sheetFixture.Range("B10").Value2 = " sheet-boot "
     sheetFixture.Range("D10").Value2 = " sheet boot pw "
     modQueryAdapter.ClearCredentialCache
@@ -1101,14 +1103,14 @@ Public Function RunCredentialTests() As String
         "工作表密码必须原样读出（含首尾空格）"
     AssertTest CBool(cred("PasswordAvailable")), "工作表有密码时应标记为可用"
 
+    ' 接入账号不再从工作表读：第 10 行是状态行，填了也不能盖过共享凭据文件，
+    ' 否则状态文本会被当成接入账号，只表现为握手失败
     Set cred = modQueryAdapter.GetBootstrapCredential()
-    AssertTest Not cred Is Nothing, "工作表第 10 行的接入账号必须能读到"
-    AssertTest CStr(cred("Source")) = "SettingsSheet", _
-        "接入账号来源应为工作表，当前=" & CStr(cred("Source"))
-    AssertTest CStr(cred("UserName")) = "sheet-boot", _
-        "接入账号必须取第 10 行且去掉首尾空格"
-    AssertTest CStr(cred("Password")) = " sheet boot pw ", _
-        "接入密码必须取第 10 行并原样读出"
+    AssertTest Not cred Is Nothing, "接入账号必须仍能从共享凭据文件读到"
+    AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
+        "工作表第 10 行不得成为接入账号来源，当前=" & CStr(cred("Source"))
+    AssertTest CStr(cred("UserName")) <> "sheet-boot", _
+        "接入账号不得取工作表第 10 行的内容"
 
     AssertTest InStr(1, modQueryAdapter.GetCredentialSourceDescription(), _
         "sheet-user", vbTextCompare) = 0, "工作表来源描述不得回显账号"
@@ -1116,24 +1118,17 @@ Public Function RunCredentialTests() As String
         "sheet pw", vbTextCompare) = 0, "工作表来源描述不得回显密码"
     AssertTest InStr(1, modQueryAdapter.GetCredentialSourceShortText(), "明文") > 0, _
         "工作表来源短标签必须标注明文"
-    AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceShortText(), _
-        "明文") > 0, "接入账号来自工作表时短标签也必须标注明文"
 
     ' ---- C4d：只填账号不填密码视为未配置，回退共享凭据文件 ----
     ' 否则"账号存入凭据管理器"清空密码格之后，残留的账号会一直挡住后面的来源，
     ' 现场只看到 CREDENTIAL_UNAVAILABLE，很难想到是表里剩了半组账号
     sheetFixture.Range("D9").ClearContents
-    sheetFixture.Range("D10").ClearContents
     modQueryAdapter.ClearCredentialCache
 
     Set cred = modQueryAdapter.GetQueryCredential()
     AssertTest Not cred Is Nothing, "工作表缺密码时必须回退到共享凭据文件"
     AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
         "工作表只填账号不得被采纳，当前=" & CStr(cred("Source"))
-    Set cred = modQueryAdapter.GetBootstrapCredential()
-    AssertTest Not cred Is Nothing, "接入账号同样要回退到共享凭据文件"
-    AssertTest CStr(cred("Source")) = "SharedCredentialFile", _
-        "工作表只填接入账号不得被采纳，当前=" & CStr(cred("Source"))
 
     ' ---- C4e：没有输入区的工作簿照常回退，不报错 ----
     modQueryAdapter.OverrideCredentialSheet Nothing
@@ -1149,8 +1144,6 @@ Public Function RunCredentialTests() As String
     sheetFixture.Name = "自动化设置"
     sheetFixture.Range("B9").Value2 = "real-sheet-user"
     sheetFixture.Range("D9").Value2 = "real-sheet-pw"
-    sheetFixture.Range("B10").Value2 = "real-sheet-boot"
-    sheetFixture.Range("D10").Value2 = "real-sheet-boot-pw"
     modQueryAdapter.ClearCredentialCache
 
     Set cred = modQueryAdapter.GetQueryCredential()
@@ -1159,10 +1152,6 @@ Public Function RunCredentialTests() As String
         "默认查找路径应命中自动化设置表，当前=" & CStr(cred("Source"))
     AssertTest CStr(cred("UserName")) = "real-sheet-user", _
         "业务账号必须取 B9，当前=" & CStr(cred("UserName"))
-    Set cred = modQueryAdapter.GetBootstrapCredential()
-    AssertTest Not cred Is Nothing, "真实表名的输入区必须能读到接入账号"
-    AssertTest CStr(cred("UserName")) = "real-sheet-boot", _
-        "接入账号必须取 B10，当前=" & CStr(cred("UserName"))
 
     sheetFixture.Name = "SelfTestCredentialSheet"
     modQueryAdapter.ClearCredentialCache
@@ -1185,11 +1174,11 @@ Public Function RunCredentialTests() As String
             "凭据文件已删除时不得再返回文件来源"
     End If
 
-    ' ---- C7：接入账号四个来源都缺失时回退内置默认，业务账号没有默认 ----
+    ' ---- C7：接入账号三个来源都缺失时回退内置默认，业务账号没有默认 ----
     ' 官方客户端内置的握手凭据各工位相同，内置后现场只需填业务账号。
     ' 本机凭据管理器可能配过接入账号，因此只在来源确为内置默认时断言取值。
     Set cred = modQueryAdapter.GetBootstrapCredential()
-    AssertTest Not cred Is Nothing, "四个来源都缺失时接入账号必须回退内置默认"
+    AssertTest Not cred Is Nothing, "三个来源都缺失时接入账号必须回退内置默认"
     If CStr(cred("Source")) = "BuiltInDefault" Then
         AssertTest Len(CStr(cred("UserName"))) > 0 And Len(CStr(cred("Password"))) > 0, _
             "内置默认接入账号的账号和密码都不得为空"
@@ -1215,7 +1204,7 @@ Public Function RunCredentialTests() As String
     modQueryAdapter.OverrideBuiltInBootstrapDefault False
     modQueryAdapter.ClearCredentialCache
 
-    ' 业务账号没有内置默认：四个来源都缺失时仍视为未配置
+    ' 业务账号没有内置默认：所有来源都缺失时仍视为未配置
     Set cred = modQueryAdapter.GetQueryCredential()
     If Not cred Is Nothing Then
         AssertTest CStr(cred("Source")) <> "BuiltInDefault", "业务账号不得有内置默认"

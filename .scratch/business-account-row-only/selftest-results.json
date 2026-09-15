@@ -1,0 +1,67 @@
+﻿[
+    {
+        "test":  "VerifyCompileProbe",
+        "result":  "COMPILED",
+        "elapsedMs":  15
+    },
+    {
+        "test":  "VerifyBuiltInBootstrapProbe",
+        "result":  "source=BuiltInDefault|userLen=3|pwLen=3|short=内置默认|desc=内置默认（插件内置的接入账号，共享凭据文件、本地凭据模块或凭据管理器填写后覆盖）|descHasPw=False|disabled=NOTHING|disabledDesc=未配置",
+        "elapsedMs":  4316
+    },
+    {
+        "test":  "RunCredentialTests",
+        "result":  "PASS",
+        "elapsedMs":  7832
+    },
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  4271
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2058
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  335
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  212
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  1406
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  26
+    },
+    {
+        "test":  "RunAdapterInfoTests",
+        "result":  "PASS",
+        "elapsedMs":  668
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  402
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  976
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1679
+    }
+]

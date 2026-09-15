@@ -98,20 +98,23 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
 
 | 用途 | 工作表输入区 | 凭据管理器目标名 | 共享文件键名 |
 | --- | --- | --- | --- |
-| 接入账号（握手） | 第 10 行 `B10` / `D10` | `QYMIS_BOOTSTRAP` | `BootstrapUserName` / `BootstrapPassword` |
+| 接入账号（握手） | 无（不从工作表读） | `QYMIS_BOOTSTRAP` | `BootstrapUserName` / `BootstrapPassword` |
 | 业务账号（查询 rsb） | 第 9 行 `B9` / `D9` | `EmissionReport_DeviceQuery` | `UserName` / `Password` |
 
 最简单的配置方式：在工作簿的**自动化设置**工作表第 9 行直接填业务账号和密码，
-第 10 行接入账号留空即用内置默认。
+接入账号不用管，直接用内置默认。工作表上只有这一套账号，
+第 10 行整行是凭据与桥接状态行；上一版填在第 10 行的接入账号不再读取，
+下次打开设置界面时会连同残留的明文一起清掉。
 多个工位共用同一套账号时只需填一次，工作簿发下去就是配好的。
 **代价是密码以明文留在这个工作簿里，工作簿本身不得外发。**
-出具时会先在内存中清掉这四格，生成工作副本后立即写回本工作簿；
+出具时会先在内存中清掉这两格，生成工作副本后立即写回本工作簿；
 取消和出错路径也会补写回。因此中间的临时副本、
 工作版 `.xlsm`、无链接归档版 `.xlsx` 及其派生 PDF 都不带账号密码；
+清理同时覆盖上一版留在第 10 行的接入账号密码（这两格不写回），
 清理之后还有一道产物检查，任一格有残留就直接让出具失败。
-清理只发生在内存和副本里，本工作簿配好的账号内容不受影响。
-若出具前本工作簿已保存且四格格式未变，清理与写回会保持“已保存”状态；
-原有未保存修改仍保持“已修改”。若粘贴改掉了四格的文本格式，
+清理只发生在内存和副本里，本工作簿第 9 行配好的账号内容不受影响。
+若出具前本工作簿已保存且两格格式未变，清理与写回会保持“已保存”状态；
+原有未保存修改仍保持“已修改”。若粘贴改掉了两格的文本格式，
 写回字符串时会重新设为文本格式，并保留“已修改”状态供保存；
 已在粘贴当下被 Excel 转换成数值、公式或日期的内容需人工重新输入。
 不接受明文的场合把密码格留空即可，自动回退下面的其他来源。
@@ -123,10 +126,10 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
 旁边的"检查连接"按钮做一次不需要凭据的连通性检查，并显示当前生效的两套凭据来源
 与桥接脚本来源；工作表状态行只显示来源短名，完整路径在弹窗里。
 
-两套账号都按同样的顺序取，前者读不到才回退后者：
+两套账号按同样的顺序取，前者读不到才回退后者，区别只在第 1 级：
 
-1. **自动化设置工作表**第 9 行（业务账号）和第 10 行（接入账号），
-   账号填 `B` 列、密码填 `D` 列，两格都按文本格式保存。
+1. **自动化设置工作表**第 9 行，**只有业务账号**：账号填 `B9`、密码填 `D9`，
+   两格都按文本格式保存。接入账号不从工作表读取，直接从第 2 级开始。
    **账号和密码必须同时填写才算配置**：只填账号会自动回退下一来源，
    这样"账号存入凭据管理器"清空密码格之后，残留的账号不会一直挡住凭据管理器。
 2. **共享凭据文件** `calibration_bridge\credential.ini`（与 `bridge.vbs` 同目录）。
@@ -152,7 +155,7 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
    `modQueryAdapter.ConfigureCredentialStore`；接入账号执行
    `modQueryAdapter.ConfigureBootstrapCredentialStore`。适合不想让密码落地成文件的单机。
 5. **内置默认**（仅接入账号）：`modQueryAdapter` 内置的官方客户端握手凭据，
-   前四个来源都没有配置接入账号时自动使用；业务账号没有内置默认。
+   上面几级都没有配置接入账号时自动使用；业务账号没有内置默认。
 
 `?modQueryAdapter.GetCredentialSourceDescription()` 和
 `?modQueryAdapter.GetBootstrapCredentialSourceDescription()`
@@ -240,7 +243,7 @@ cscript //NoLogo calibration_bridge\bridge.vbs /interactive /host:192.168.133.24
 | 错误代码 | 含义 |
 | --- | --- |
 | CREDENTIAL_UNAVAILABLE | 四个来源都读不到业务账号（由 VBA 判定，不启动子进程） |
-| BOOTSTRAP_CREDENTIAL_UNAVAILABLE | 四个来源都读不到接入账号且内置默认不可用（由 VBA 判定，不启动子进程；正常部署下不会出现） |
+| BOOTSTRAP_CREDENTIAL_UNAVAILABLE | 共享凭据文件、本地凭据模块和凭据管理器都读不到接入账号且内置默认不可用（由 VBA 判定，不启动子进程；正常部署下不会出现） |
 | CONFIG_INVALID | 请求 XML、服务地址或端口无效 |
 | NETWORK_TIMEOUT / NETWORK_ERROR | 当前进程的网络请求超时或失败 |
 | AUTH_REJECTED / AUTH_HTTP_REJECTED | 接入层握手被拒绝 |

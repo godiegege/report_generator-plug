@@ -122,7 +122,7 @@ def test_bridge_round_trip(
                 self.send_user_record()
                 return
             counts["query"] += 1
-            checks.append(b"where bzyqb.yqbh = :yqbh" in body)
+            checks.append(b"where bzyqb.ccbh = :deviceNo" in body)
             checks.append(device.encode("utf-8") in body)
             if scenario == "renew" and counts["query"] == 1:
                 self.send_response(401)
@@ -146,7 +146,7 @@ def test_bridge_round_trip(
             if scenario == "multiple":
                 rows *= 2
             response = pack({
-                "__result": 0, "main": packet((b"yqbh", b"yxrq"), rows)})
+                "__result": 0, "main": packet((b"ccbh", b"yxrq"), rows)})
             self.send_response(200)
             if scenario != "identity":
                 response = zlib.compress(response)

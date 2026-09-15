@@ -513,7 +513,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest deviceRefreshResult, "按设备编号查询失败时须保留阻断"
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 20：只有 RDE 车载排放部件编号取前缀主编号 ----------------
+    ' ------- 测试 20：编号原样送查，不剥离 PEMS 后缀、不截取前缀 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
         "VMJ9GFUB-GS/" & vbLf & "200702CL/" & vbLf & "8060HT2286/" & vbLf & "AA19093838", _
         "车载颗粒物排放测试系统", DateSerial(2020, 1, 1))
@@ -529,13 +529,13 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         testEndDate, outputRow, issueLog, issueCount)
 
     summaryText = CStr(resultSheet.Cells(5, "H").Value2)
-    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB;", vbTextCompare) > 0, _
-        "多段编号必须只取前缀主编号，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB-GS/", vbTextCompare) > 0, _
+        "多段编号必须原样送查，不得截取前缀，当前=" & summaryText
     summaryText = CStr(resultSheet.Cells(6, "H").Value2)
-    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB;", vbTextCompare) > 0, _
-        "部件后缀编号必须归一化到前缀主编号，当前=" & summaryText
-    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 3, _
-        "归一化后同一台设备同轮只查一次，当前 = " & _
+    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB-PN;", vbTextCompare) > 0, _
+        "部件后缀编号必须原样送查，不得剥离后缀，当前=" & summaryText
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 4, _
+        "四个编号各不相同，同轮各查一次，当前 = " & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     summaryText = CStr(resultSheet.Cells(7, "H").Value2)
     AssertTest InStr(1, summaryText, "设备：12100051-2;", vbTextCompare) > 0, _
@@ -591,6 +591,176 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     summaryText = CStr(resultSheet.Cells(5, "H").Value2)
     AssertTest InStr(1, summaryText, "NORMAL-DEVICE", vbTextCompare) > 0, _
         "并列双有效期：第二个有效期列不得把本表编号判成跨表，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 A：最新校准发生在检测结束日之后，不得追溯替换 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2024, 6, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE-CAL", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2024, 6, 1), _
+        "校准晚于检测结束日：不得写回新有效期"
+    AssertTest deviceRefreshResult, "校准晚于检测结束日：必须阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "校准晚于检测结束日：记录须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2024-06-15", vbTextCompare) > 0, _
+        "校准晚于检测结束日：记录须写明检测结束日期，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2024-06-01", vbTextCompare) > 0, _
+        "校准晚于检测结束日：记录须写明原有效期，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 B：计量系统最新有效期仍早于检测结束日，不替换 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-STILL-EXPIRED", "电子天平", DateSerial(2023, 6, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-STILL-EXPIRED", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2023, 6, 1), _
+        "最新有效期仍早于检测结束日：不得写回"
+    AssertTest deviceRefreshResult, "最新有效期仍早于检测结束日：必须阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "最新有效期仍早于检测结束日：记录须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2024-01-01", vbTextCompare) > 0, _
+        "最新有效期仍早于检测结束日：记录须写明计量系统有效期，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 C：计量系统未返回校准日期，无法确认则不替换 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-NO-CAL-DATE", "电子天平", DateSerial(2024, 6, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-NO-CAL-DATE", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2024, 6, 1), _
+        "无校准日期：不得写回"
+    AssertTest deviceRefreshResult, "无校准日期：必须阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "CALIBRATION_DATE_UNAVAILABLE", vbTextCompare) > 0, _
+        "无校准日期：记录须标记 CALIBRATION_DATE_UNAVAILABLE，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 D：校准早于检测结束日且有效期覆盖检测日，允许替换并写明依据 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "电子天平", DateSerial(2024, 6, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-VALID-AT-TEST", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "检测当日有效：应写回计量系统有效期"
+    AssertTest Not deviceRefreshResult, "检测当日有效：不应阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "2000-01-01", vbTextCompare) > 0, _
+        "检测当日有效：记录须写明最近校准日期，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2024-06-01", vbTextCompare) > 0, _
+        "检测当日有效：记录须写明原有效期，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 21：前导零必须保留——文本单元格与全零数字格式 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "0045502987", "电子天平", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").NumberFormat = "@"
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "0045502987"
+    AppendDeviceRow recordSheet, 3, "placeholder", "电子天平", DateSerial(2020, 2, 1)
+    recordSheet.Range(FIXTURE_NUMBER_COL & "3").NumberFormat = "0000000000"
+    recordSheet.Range(FIXTURE_NUMBER_COL & "3").Value2 = 45502987
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-021", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：0045502987;", vbTextCompare) > 0, _
+        "文本编号必须原样保留前导零，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：0045502987;", vbTextCompare) > 0, _
+        "全零数字格式显示的前导零必须保留，当前=" & summaryText
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "两行解析为同一出厂编号，同轮只查一次，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E：共享记录单先晚后早——较早报告仍须按自身试验结束日判定 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        Date, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "先晚后早：较晚报告校准日不晚于其试验结束日，应更新且不阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "先晚后早：较晚报告应写回新有效期"
+
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "先晚后早：较早报告不得因本轮写回而跳过判定，必须阻断"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "先晚后早：较早报告须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
+        "先晚后早：记录须写明本轮由哪份报告更新，当前=" & summaryText
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "先晚后早：较晚报告写回的有效期应保留"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 F：共享记录单先早后晚——结论与正序一致 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "先早后晚：较早报告校准日晚于其试验结束日，必须阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2023, 1, 1), "先早后晚：较早报告不得写回"
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        Date, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "先早后晚：较晚报告应更新且不阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "先早后晚：较晚报告应写回新有效期"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 G：共享记录单本轮更新对较早报告亦有效——登记通过记录、不阻断 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        testEndDate, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "共享有效：较晚报告应更新且不阻断"
+
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        DateSerial(2024, 6, 10), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "共享有效：校准早于较早报告试验结束日且有效期覆盖，不应阻断"
+    AssertTest outputRow > secondRoundRow, "共享有效：较早报告仍须登记一条通过记录"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) = 0 And _
+        InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
+        "共享有效：记录须写明由 R-LATE 更新且不带失败状态码，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 全部通过 ----------------

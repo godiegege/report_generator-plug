@@ -21,6 +21,8 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim completedResult As Object
     Dim unsupportedResult As Object
     Dim collisionResult As Object
+    Dim deliveryWorkbook As Workbook
+    Dim deliveryResult As Object
     Dim originalScreenUpdating As Boolean
     Dim originalStatusBar As Variant
     Dim failureNumber As Long
@@ -91,6 +93,32 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertTrue modReportPackage.ReportPackageLogContains( _
         fixtureWorkbook, CStr(completedResult("BatchId")), "FAILED_RECOVERABLE"), _
         "A post-completion failure must append a failure log row."
+
+    ' 交付副本：登记后产物与终态同时写入模板和副本；解除后不再写副本
+    Set deliveryWorkbook = Workbooks.Add(xlWBATWorksheet)
+    Set deliveryResult = modReportPackage.StartReportPackage( _
+        fixtureWorkbook, "CUSTOM_LINKS")
+    modReportPackage.AttachReportPackageDeliveryWorkbook deliveryResult, deliveryWorkbook
+    modReportPackage.RecordReportPackageArtifact deliveryResult, _
+        "WORKING_WORKBOOK", "C:\fixtures\working.xlsm", "VERIFIED"
+    modReportPackage.MarkReportPackageCompleted deliveryResult, "fixture.pdf"
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        deliveryWorkbook, CStr(deliveryResult("BatchId")), "COMPLETED"), _
+        "The delivery workbook must receive the terminal COMPLETED row."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        fixtureWorkbook, CStr(deliveryResult("BatchId")), "COMPLETED"), _
+        "The template must keep the batch history after a delivery workbook is attached."
+    modReportPackage.DetachReportPackageDeliveryWorkbook deliveryResult
+    modReportPackage.MarkReportPackageFailed deliveryResult, _
+        "POST_COMPLETION_FAILURE", "Detached delivery workbooks must not be written."
+    AssertTrue Not modReportPackage.ReportPackageLogContains( _
+        deliveryWorkbook, CStr(deliveryResult("BatchId")), "FAILED_RECOVERABLE"), _
+        "A detached delivery workbook must not receive further log rows."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        fixtureWorkbook, CStr(deliveryResult("BatchId")), "FAILED_RECOVERABLE"), _
+        "The template must still receive the failure row after detaching."
+    deliveryWorkbook.Close SaveChanges:=False
+    Set deliveryWorkbook = Nothing
 
     Set collisionWorkbook = Workbooks.Add(xlWBATWorksheet)
     collisionWorkbook.Worksheets(1).Name = ChrW$(&H62A5) & ChrW$(&H544A) & _
@@ -407,6 +435,7 @@ TestFailed:
     failureText = Err.Description
     On Error Resume Next
     If Not fixtureWorkbook Is Nothing Then fixtureWorkbook.Close SaveChanges:=False
+    If Not deliveryWorkbook Is Nothing Then deliveryWorkbook.Close SaveChanges:=False
     If Not collisionWorkbook Is Nothing Then collisionWorkbook.Close SaveChanges:=False
     If Not validationWorkbook Is Nothing Then validationWorkbook.Close SaveChanges:=False
     If Not labelLookupWorkbook Is Nothing Then labelLookupWorkbook.Close SaveChanges:=False

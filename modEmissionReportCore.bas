@@ -5778,7 +5778,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
     If reportTestEndFound Then
         referenceDate = reportTestEnd
         referenceLocation = reportName
-        referenceSource = U("8BBE,5907,6821,51C6,6709,6548,671F,4EC5,4F7F,7528,5173,8054,62A5,544A,7684,8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F,3002")
+        referenceSource = U("8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F")
     Else
         Exit Sub
     End If
@@ -13718,6 +13718,28 @@ Private Sub SaveWorkbookCopyOrRaise( _
     End If
 End Sub
 
+' 工作版副本里的报告包日志已更新后再保存一次；保存失败按出具失败处理
+Private Sub PersistDeliveryWorkbookLog(ByVal wb As Workbook)
+
+    Dim failureText As String
+
+    If Not ExecuteFastWorkbookSave( _
+        wb, FAST_SAVE_NORMAL, vbNullString, 0, failureText) Then
+
+        Err.Raise vbObjectError + 1740, , failureText
+    End If
+End Sub
+
+' 失败路径上的同一保存：不再抛错，保存不成功时工作版只缺终态行，不影响失败处理本身
+Private Sub PersistDeliveryWorkbookLogQuietly(ByVal wb As Workbook)
+
+    Dim failureText As String
+
+    On Error Resume Next
+    ExecuteFastWorkbookSave wb, FAST_SAVE_NORMAL, vbNullString, 0, failureText
+    On Error GoTo 0
+End Sub
+
 Public Sub SafeSaveCurrentTemplate()
 
     Dim failureText As String
@@ -17289,6 +17311,10 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
     ScrubQueryCredentialCells wbReport
     VerifyNoQueryCredentialCells wbReport
 
+    ' 报告包日志归属：副本建立后，产物登记与终态同时写入模板和副本，
+    ' 交付出去的工作版才带完整批次记录；副本关闭前解除登记
+    modReportPackage.AttachReportPackageDeliveryWorkbook packageResult, wbReport
+
     Application.StatusBar = U("6B63,5728,6309,7528,6237,8BBE,7F6E,66FF,6362,5168,90E8,5916,90E8,94FE,63A5,2026,2026")
     ApplyConfiguredLinkMappings wbReport, importLog, issueLog
 
@@ -17407,6 +17433,10 @@ Public Sub ExecuteCustomLinksReportPackageCore(ByVal packageResult As Object)
         "PDFCount=" & CStr(pdfCount) & "; Working=" & finalWorkingPath & _
         "; Archive=" & archivePath
 
+    ' 终态已写入工作版副本，再保存一次，交付的工作版才带完整批次记录
+    PersistDeliveryWorkbookLog wbReport
+    modReportPackage.DetachReportPackageDeliveryWorkbook packageResult
+
     MsgBox U("62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
            U("5DE5,4F5C,7248,FF1A") & vbCrLf & finalWorkingPath & vbCrLf & vbCrLf & _
            U("65E0,94FE,63A5,5F52,6863,7248,FF1A") & vbCrLf & archivePath & vbCrLf & vbCrLf & _
@@ -17423,6 +17453,7 @@ UserCancelled:
         RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
             templateWasSaved, credentialFormatWillChange
     End If
+    modReportPackage.DetachReportPackageDeliveryWorkbook packageResult
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
 
@@ -17450,6 +17481,14 @@ ErrorHandler:
         RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
             templateWasSaved, credentialFormatWillChange
     End If
+    ' 工作版已生成时，失败终态先写进工作版并保存，交付的工作版才带完整批次失败记录；
+    ' 副本关闭前解除交付登记，避免向已关闭的工作簿写日志
+    If finalWorkingCreated And Not wbReport Is Nothing Then
+        modReportPackage.MarkReportPackageFailed packageResult, _
+            "CUSTOM_LINK_EXECUTION_FAILURE", errorText
+        PersistDeliveryWorkbookLogQuietly wbReport
+    End If
+    modReportPackage.DetachReportPackageDeliveryWorkbook packageResult
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
 

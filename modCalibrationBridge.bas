@@ -348,6 +348,10 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
     Dim expiryDate As Date
     Dim message As String
     Dim parts As Variant
+    Dim queryResult As Object
+    Dim calibrationText As String
+    Dim calibrationDate As Date
+    Dim calibrationAvailable As Boolean
 
     On Error GoTo Failed
     If Not IsCalibrationBridgeReady() Then
@@ -407,8 +411,20 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
             If UBound(parts) <> 2 Then GoTo Failed
             expiryDate = DateSerial(CInt(parts(0)), CInt(parts(1)), CInt(parts(2)))
             If Format$(expiryDate, "yyyy-mm-dd") <> expiryText Then GoTo Failed
-            Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
-                deviceNumber, status, expiryDate, True)
+            ' 最近校准日期是写回门槛的依据：缺失或不可解析时按"不可用"传下去，由工作流拒绝替换
+            calibrationText = OptionalNodeText(response, "calibration_date")
+            calibrationAvailable = TryParseIsoDate(calibrationText, calibrationDate)
+            Set queryResult = modDeviceExpiryRefresh.CreateQueryResult( _
+                deviceNumber, status, expiryDate, True, vbNullString, vbNullString, _
+                calibrationDate, calibrationAvailable)
+            ' 计量系统记录的附加信息（管理编号、仪器名称、检定日期、内部 sid）：
+            ' 只供更新记录展示与核对，不参与有效期判定；旧脚本或自测替身缺节点时为空
+            queryResult("ManagementNumber") = OptionalNodeText(response, "management_number")
+            queryResult("DeviceName") = modQueryAdapter.FromBase64Unicode( _
+                OptionalNodeText(response, "device_name"))
+            queryResult("CalibrationDate") = OptionalNodeText(response, "calibration_date")
+            queryResult("Sid") = OptionalNodeText(response, "sid")
+            Set QueryDevice = queryResult
         Case modDeviceExpiryRefresh.QS_NOT_FOUND, modDeviceExpiryRefresh.QS_MULTIPLE, _
              modDeviceExpiryRefresh.QS_NO_VALID_DATE, modDeviceExpiryRefresh.QS_QUERY_FAILED
             ' 桥接回传的 message 本身就是协议错误码，同时作为错误码和展示文案
@@ -749,6 +765,35 @@ End Function
 ' 缺少节点时抛错，由调用方的错误处理归为 BRIDGE_FAILED
 Private Function NodeText(ByVal response As Object, ByVal name As String) As String
     NodeText = response.SelectSingleNode("/result/" & name).Text
+End Function
+
+' yyyy-mm-dd 文本转日期；空串、格式不符或日期不存在都返回 False
+Private Function TryParseIsoDate(ByVal text As String, ByRef dateValue As Date) As Boolean
+    Dim parts As Variant
+
+    On Error GoTo ParseFailed
+    If Len(text) <> 10 Then Exit Function
+    parts = Split(text, "-")
+    If UBound(parts) <> 2 Then Exit Function
+    If Not IsNumeric(parts(0)) Or Not IsNumeric(parts(1)) Or Not IsNumeric(parts(2)) Then
+        Exit Function
+    End If
+    dateValue = DateSerial(CInt(parts(0)), CInt(parts(1)), CInt(parts(2)))
+    TryParseIsoDate = (Format$(dateValue, "yyyy-mm-dd") = text)
+    Exit Function
+
+ParseFailed:
+    TryParseIsoDate = False
+End Function
+
+' 可选节点：旧版脚本或自测替身不输出该节点时返回空串，不报错
+Private Function OptionalNodeText( _
+    ByVal response As Object, ByVal name As String) As String
+
+    Dim node As Object
+    Set node = response.SelectSingleNode("/result/" & name)
+    If node Is Nothing Then Exit Function
+    OptionalNodeText = node.Text
 End Function
 
 ' 失败消息只附带脚本宿主 stderr 的第一行（脚本错误位置），不含业务数据

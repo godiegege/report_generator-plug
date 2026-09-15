@@ -1,7 +1,9 @@
 ' calibration_bridge/bridge.vbs
 ' 计量系统固定设备查询桥接（VBScript 版，由 Windows 脚本宿主 cscript 执行）。
-' 只接受设备编号，内部固定执行参数化只读查询；凭据仅在进程内存中，
-' 标准输出只返回设备编号、状态、有效期和错误代码。
+' 只接受设备编号（记录单"编号"列的出厂编号），内部固定按 bzyqb.ccbh 参数化只读精确匹配；
+' 凭据仅在进程内存中。标准输出返回设备编号、状态、有效期和错误代码，
+' 查询成功时另带管理编号 yqbh、仪器名称 yqmc、检定日期 jdrq 和内部 sid。
+' 设备编号全程按文本处理，只做首尾去空格，不转数字，前导零原样保留。
 ' 不提供任意查询语句接口，不调用写操作接口。
 ' 说明：本文件保存为无 BOM 的 UTF-8，全部字符串字面量均为 ASCII，
 ' 中文只出现在注释中，因此在任何系统代码页下均可被 cscript 正确执行。
@@ -19,9 +21,10 @@ Const RESPONSE_TIMEOUT_MS = 5000
 ' 单次运行内两层认证的次数上限：首次 + 会话被拒后重认证一次，禁止无限重试
 Const MAX_AUTH_ATTEMPTS = 2
 
+' 设备查询（固定语句）：按出厂编号 ccbh 精确匹配；不按管理编号 yqbh 匹配，也不做回退
 Dim DEVICE_SQL
 DEVICE_SQL = "select" & vbLf & _
-    "    bzyqb.yqbh, bzyqb.yqmc," & vbLf & _
+    "    bzyqb.yqbh, bzyqb.ccbh, bzyqb.yqmc," & vbLf & _
     "    case when bzyqb.jddw2='3' then bzyqb.jdsj1" & vbLf & _
     "         else bzyqsyb_max_view.jdrq end as jdrq," & vbLf & _
     "    case when bzyqb.jddw2='3' then bzyqb.yqrq" & vbLf & _
@@ -29,7 +32,7 @@ DEVICE_SQL = "select" & vbLf & _
     "    bzyqb.jddw2, bzyqb.sid" & vbLf & _
     "from bzyqb" & vbLf & _
     "left join bzyqsyb_max_view on bzyqsyb_max_view.yqid = bzyqb.sid" & vbLf & _
-    "where bzyqb.yqbh = :yqbh"
+    "where bzyqb.ccbh = :deviceNo"
 
 ' 业务用户查询（第二层）：固定语句 + 参数化登录标识，只读不写
 Dim USER_SQL
@@ -589,10 +592,10 @@ Function DbQueryEnvelopeHex(sqlScript, paramCount, paramsHex, user, tag)
     DbQueryEnvelopeHex = hx
 End Function
 
-' 设备查询：固定 SQL + 参数化设备编号，审计字段用业务认证得到的用户代码
+' 设备查询：固定 SQL + 参数化出厂编号（字符串原样绑定），审计字段用业务认证得到的用户代码
 Function DeviceQueryEnvelopeHex(device, user, tag)
     DeviceQueryEnvelopeHex = DbQueryEnvelopeHex(DEVICE_SQL, 1, _
-        MpStr("yqbh") & MpStr(device), user, tag)
+        MpStr("deviceNo") & MpStr(device), user, tag)
 End Function
 
 ' 业务用户查询：登录标识同时作为三个参数；此时业务用户尚未确定，不带审计元数据
@@ -1387,44 +1390,96 @@ Function NewResult(device, status, dateText, message)
     r("status") = status
     r("date") = dateText
     r("message") = message
+    ' 查询成功时的附加信息，其余情况保持空串
+    r("management_number") = ""
+    r("device_name") = ""
+    r("calibration_date") = ""
+    r("sid") = ""
     Set NewResult = r
 End Function
 
+' 设备结果判定：只认出厂编号 ccbh 的精确匹配
+'   0 条 -> DEVICE_NOT_FOUND；1 条 -> 取该记录；多条 -> DEVICE_MULTIPLE_MATCHES，不自动选择
+'   任一返回记录的 ccbh 与请求不一致 -> DEVICE_NUMBER_MISMATCH
 Function DeviceResult(device, rows)
-    Dim i, row, value
+    Dim i, row, key, value, result
     If rows.Count = 0 Then
         Set DeviceResult = NewResult(device, "DEVICE_NOT_FOUND", "", "")
         Exit Function
     End If
     For i = 0 To rows.Count - 1
         Set row = rows(i)
-        If Not row.Exists("yqbh") Then Fail "DEVICE_NUMBER_MISMATCH"
-        If IsObject(row("yqbh")) Then Fail "DEVICE_NUMBER_MISMATCH"
-        If IsNull(row("yqbh")) Then Fail "DEVICE_NUMBER_MISMATCH"
-        If VarType(row("yqbh")) <> vbString Then Fail "DEVICE_NUMBER_MISMATCH"
-        If StrComp(row("yqbh"), device, vbBinaryCompare) <> 0 Then Fail "DEVICE_NUMBER_MISMATCH"
+        key = RowKeyOf(row, "ccbh")
+        If key = "" Then Fail "DEVICE_NUMBER_MISMATCH"
+        If IsObject(row(key)) Then Fail "DEVICE_NUMBER_MISMATCH"
+        If IsNull(row(key)) Then Fail "DEVICE_NUMBER_MISMATCH"
+        If VarType(row(key)) <> vbString Then Fail "DEVICE_NUMBER_MISMATCH"
+        If StrComp(Trim(row(key)), device, vbBinaryCompare) <> 0 Then Fail "DEVICE_NUMBER_MISMATCH"
     Next
     If rows.Count <> 1 Then
         Set DeviceResult = NewResult(device, "DEVICE_MULTIPLE_MATCHES", "", "")
         Exit Function
     End If
     Set row = rows(0)
-    If Not row.Exists("yxrq") Then
+    key = RowKeyOf(row, "yxrq")
+    If key = "" Then
         Set DeviceResult = NewResult(device, "NO_VALID_DATE", "", "")
         Exit Function
     End If
-    If IsObject(row("yxrq")) Then Fail "EXPIRY_DATE_TYPE_UNSUPPORTED"
-    If IsNull(row("yxrq")) Then
+    If IsObject(row(key)) Then Fail "EXPIRY_DATE_TYPE_UNSUPPORTED"
+    If IsNull(row(key)) Then
         Set DeviceResult = NewResult(device, "NO_VALID_DATE", "", "")
         Exit Function
     End If
-    value = row("yxrq")
+    value = row(key)
     If VarType(value) <> vbString Then Fail "EXPIRY_DATE_TYPE_UNSUPPORTED"
     If value = "" Then
         Set DeviceResult = NewResult(device, "NO_VALID_DATE", "", "")
         Exit Function
     End If
-    Set DeviceResult = NewResult(device, "QUERY_SUCCESS", ParseExpiryDate(Trim(value)), "")
+    Set result = NewResult(device, "QUERY_SUCCESS", ParseExpiryDate(Trim(value)), "")
+    ' 附加信息只供展示与核对，不参与有效期判定
+    result("management_number") = RowText(row, "yqbh")
+    result("device_name") = RowText(row, "yqmc")
+    result("calibration_date") = OptionalIsoDate(RowText(row, "jdrq"))
+    result("sid") = RowScalarText(row, "sid")
+    Set DeviceResult = result
+End Function
+
+' 附加信息用的日期：能解析就转成 yyyy-mm-dd，解析不了返回空串，不影响主结果
+Function OptionalIsoDate(text)
+    On Error Resume Next
+    OptionalIsoDate = ""
+    If Len(text) = 0 Then Exit Function
+    OptionalIsoDate = ParseExpiryDate(text)
+    If Err.Number <> 0 Then
+        Err.Clear
+        OptionalIsoDate = ""
+    End If
+End Function
+
+' 行内取标量字段文本：字符串去首尾空格，数值转文本，其余返回空串
+Function RowScalarText(row, name)
+    Dim key
+    RowScalarText = ""
+    key = RowKeyOf(row, name)
+    If key = "" Then Exit Function
+    If IsObject(row(key)) Then Exit Function
+    If IsNull(row(key)) Then Exit Function
+    If VarType(row(key)) = vbString Then
+        RowScalarText = Trim(row(key))
+    ElseIf IsNumeric(row(key)) Then
+        RowScalarText = CStr(row(key))
+    End If
+End Function
+
+' 空串不编码，避免结果 XML 出现无意义的 Base64
+Function Utf16Base64OrEmpty(text)
+    If Len(text) = 0 Then
+        Utf16Base64OrEmpty = ""
+    Else
+        Utf16Base64OrEmpty = StringToUtf16Base64(text)
+    End If
 End Function
 
 ' ==================================================================
@@ -1726,13 +1781,20 @@ End Function
 
 Function QueryDevice(device, bootstrapUser, bootstrapPassword, username, password)
     Dim attempt, headers, wanted, rows, i, tag
+    ' 出厂编号始终按字符串处理：只去首尾空格，绝不 CLng/CInt/Val，前导零是编号的一部分
+    device = Trim(CStr(device))
     If Len(device) = 0 Or Len(device) > 256 Then Fail "DEVICE_NUMBER_INVALID"
     For i = 1 To Len(device)
         If AscW(Mid(device, i, 1)) < 32 And AscW(Mid(device, i, 1)) >= 0 Then Fail "DEVICE_NUMBER_INVALID"
     Next
     Set wanted = CreateObject("Scripting.Dictionary")
+    wanted.CompareMode = vbTextCompare
+    wanted("ccbh") = True
     wanted("yqbh") = True
+    wanted("yqmc") = True
+    wanted("jdrq") = True
     wanted("yxrq") = True
+    wanted("sid") = True
     For attempt = 0 To 1
         EnsureAuthenticatedSession bootstrapUser, bootstrapPassword, username, password
         If gLocalIp = "" Then gLocalIp = LocalIpAddress()
@@ -1848,6 +1910,10 @@ Function ResultXml(result)
         "<status>" & XmlEscape(result("status")) & "</status>" & _
         "<date>" & XmlEscape(result("date")) & "</date>" & _
         "<message>" & XmlEscape(result("message")) & "</message>" & _
+        "<management_number>" & XmlEscape(result("management_number")) & "</management_number>" & _
+        "<device_name>" & XmlEscape(Utf16Base64OrEmpty(result("device_name"))) & "</device_name>" & _
+        "<calibration_date>" & XmlEscape(result("calibration_date")) & "</calibration_date>" & _
+        "<sid>" & XmlEscape(result("sid")) & "</sid>" & _
         "</result>"
 End Function
 
@@ -1976,7 +2042,8 @@ Sub Main()
         Set request = NewRequest()
         If named.Exists("host") Then request("host") = named("host")
         If named.Exists("port") Then request("port") = named("port") Else request("port") = "8081"
-        If named.Exists("device") Then request("device") = named("device")
+        ' 设备编号只做首尾去空格，不转数字，前导零原样保留
+        If named.Exists("device") Then request("device") = Trim(CStr(named("device")))
         If named.Exists("probe") Then
             request("operation") = "probe"
         Else
@@ -2002,6 +2069,10 @@ Sub Main()
         WScript.Echo "status=" & result("status")
         WScript.Echo "date=" & result("date")
         WScript.Echo "message=" & result("message")
+        WScript.Echo "management_number=" & result("management_number")
+        WScript.Echo "device_name=" & result("device_name")
+        WScript.Echo "calibration_date=" & result("calibration_date")
+        WScript.Echo "sid=" & result("sid")
         Exit Sub
     End If
     Set request = ReadStdinRequest()

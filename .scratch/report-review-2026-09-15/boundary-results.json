@@ -1,0 +1,4 @@
+﻿{
+    "test":  "ReviewBoundaryProbe",
+    "result":  "textNumber=0045502987;formattedNumber=45502987;pemsNumber=VMJ9GFUB;lateCount=1;lateSeverity=0;earlyCount=0;sharedCell=2027-09-15;reverseEarlyCount=1;reverseEarlySeverity=2;reverseLateCount=1\nformulaActual=2023-01-01 → 2027-01-01;formulaCell=2023-01-01\nformulaSummary=设备：DEV-001; 仪器名称：fixture-device; 数据来源：受控适配器（仅自测）; 单元格为公式，未替换。阻断。 查询时间：2026-09-15 15:57:08。\nprotectedActual=2023-01-01 → 2027-01-01;protectedCell=2023-01-01\nprotectedSummary=设备：DEV-001; 仪器名称：fixture-device; 数据来源：受控适配器（仅自测）; 单元格受保护或工作簿只读，无法写回。阻断。 查询时间：2026-09-15 15:57:08。"
+}

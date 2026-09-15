@@ -157,7 +157,8 @@ def make_handler(scenario: str, recorder: Recorder) -> type[BaseHTTPRequestHandl
             self.wfile.write(zlib.compress(response))
 
         def handle_device_query(self, body: bytes) -> None:
-            recorder.checks.append(b"where bzyqb.yqbh = :yqbh" in body)
+            recorder.checks.append(b"where bzyqb.ccbh = :deviceNo" in body)
+            recorder.checks.append(b"bzyqb.yqbh = " not in body)
             recorder.checks.append(DEVICE.encode("utf-8") in body)
             recorder.checks.append(BUSINESS_CODE.encode("utf-8") in body)
             if scenario == "renew" and recorder.count("/api/db_query") == 2:
@@ -165,7 +166,10 @@ def make_handler(scenario: str, recorder: Recorder) -> type[BaseHTTPRequestHandl
                 self.end_headers()
                 return
             response = pack(
-                {"__result": 0, "main": packet(["yqbh", "yxrq"], [(DEVICE, "2027-05-29")])}
+                {"__result": 0, "main": packet(
+                    ["yqbh", "ccbh", "yqmc", "yxrq"],
+                    [("BZ00000001", DEVICE, "仪器", "2027-05-29")],
+                )}
             )
             self.send_response(200)
             self.send_header("Content-Encoding", "zlib")
@@ -305,7 +309,8 @@ def test_unconfirmed_password_length_is_refused(password: str) -> None:
 
     assert result.findtext("status") == "QUERY_FAILED"
     assert result.findtext("message") == "AUTH_ALGORITHM_UNCONFIRMED"
-    assert recorder.count("/api/db_query") == 1
+    # 813779f 起未确认的密码形式在握手之前就拒绝，不发出任何请求
+    assert recorder.calls == []
 
 
 def test_missing_bootstrap_credential_makes_no_request() -> None:

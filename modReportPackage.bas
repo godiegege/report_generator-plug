@@ -135,6 +135,25 @@ Public Sub RecordReportPackageArtifact( _
     AppendReportPackageLog workbook, packageResult
 End Sub
 
+' 交付工作簿：自定义外链流程建立工作版副本后登记；此后产物登记与终态同时写入模板与副本，
+' 交付出去的工作版才带完整批次记录。副本关闭前必须解除，避免向已关闭的工作簿写日志。
+Public Sub AttachReportPackageDeliveryWorkbook( _
+    ByVal packageResult As Object, _
+    ByVal deliveryWorkbook As Workbook)
+
+    If packageResult Is Nothing Then Exit Sub
+    If packageResult.Exists("DeliveryWorkbook") Then
+        Set packageResult("DeliveryWorkbook") = deliveryWorkbook
+    Else
+        packageResult.Add "DeliveryWorkbook", deliveryWorkbook
+    End If
+End Sub
+
+Public Sub DetachReportPackageDeliveryWorkbook(ByVal packageResult As Object)
+    If packageResult Is Nothing Then Exit Sub
+    If packageResult.Exists("DeliveryWorkbook") Then packageResult.Remove "DeliveryWorkbook"
+End Sub
+
 Public Sub SetReportPackageValidation( _
     ByVal packageResult As Object, _
     ByVal validationResult As Object)
@@ -239,6 +258,40 @@ Private Sub SetReportPackageStatus( _
 End Sub
 
 Private Sub AppendReportPackageLog( _
+    ByVal workbook As Workbook, _
+    ByVal packageResult As Object)
+
+    Dim deliveryWorkbook As Workbook
+
+    WriteReportPackageLogRow workbook, packageResult
+
+    ' 交付副本已登记且仍打开时同步写一行；副本与模板是同一个工作簿时不重复写
+    Set deliveryWorkbook = OpenDeliveryWorkbook(packageResult)
+    If deliveryWorkbook Is Nothing Then Exit Sub
+    If deliveryWorkbook Is workbook Then Exit Sub
+    WriteReportPackageLogRow deliveryWorkbook, packageResult
+End Sub
+
+' 已登记且仍打开的交付副本；未登记或已关闭返回 Nothing
+Private Function OpenDeliveryWorkbook(ByVal packageResult As Object) As Workbook
+    Dim candidate As Workbook
+    Dim probeName As String
+
+    If Not packageResult.Exists("DeliveryWorkbook") Then Exit Function
+    If packageResult("DeliveryWorkbook") Is Nothing Then Exit Function
+    Set candidate = packageResult("DeliveryWorkbook")
+    On Error Resume Next
+    probeName = candidate.Name
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+    On Error GoTo 0
+    Set OpenDeliveryWorkbook = candidate
+End Function
+
+Private Sub WriteReportPackageLogRow( _
     ByVal workbook As Workbook, _
     ByVal packageResult As Object)
 

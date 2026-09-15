@@ -54,6 +54,7 @@ Private Declare Function CredUIPromptForCredentialsW Lib "credui.dll" ( _
 ' 本模块每轮各读取一次接入（Bootstrap）凭据和业务凭据并交给桥接进程；
 ' 两层认证、固定参数化查询、日期来源选择和 zlib/MessagePack/MIDAS 解码
 ' 均由桥接程序完成。接入凭据只用于握手，业务密码只在桥接进程内本地比对。
+' 接入凭据内置了官方客户端使用的默认值，现场通常只需配置业务账号。
 ' 受控模式仅保留离线自测；真实在线验证见票据 09。
 '==========================================================================
 
@@ -85,6 +86,15 @@ Private Const CRED_TARGET_NAME As String = "EmissionReport_DeviceQuery"
 ' 与业务账号分开保存，业务密码绝不参与握手。
 Private Const BOOTSTRAP_CRED_TARGET_NAME As String = "QYMIS_BOOTSTRAP"
 
+' ---- 内置默认接入账号 ----
+' 官方客户端向 /api/dssAuthentication/shake 握手用的是程序内置的接入凭据，
+' 各工位相同（2026-09-15 抓取客户端流量并在 192.168.133.24 在线联调确认）。
+' 因此作为最低优先级的默认值内置：现场只需填业务账号，不必再配接入账号。
+' 工作表第 10 行、共享凭据文件、本地凭据模块或凭据管理器任一配置了接入账号即覆盖本默认值。
+' 注意本模块随仓库入库，这组凭据会随源码一起分发；接入账号变更时改这两个常量并重新导入。
+Private Const BUILTIN_BOOTSTRAP_USER As String = "001"
+Private Const BUILTIN_BOOTSTRAP_PASSWORD As String = "123"
+
 ' ---- 共享凭据文件名（与 bridge.vbs 同目录，部署一次全员可用） ----
 ' 该文件明文保存查询账号，必须留在内网部署目录里：
 ' 不入 Git（见 .gitignore）、不随工作簿分发、不写进任何日志。
@@ -100,6 +110,7 @@ Private Const CRED_LOCAL_MODULE As String = "modQueryCredentialLocal"
 ' 出具产物（工作版与归档版）由 modEmissionReportCore 清掉这四格并复查，不带出凭据。
 ' 不想让密码落在表里就把两格留空，自动回退共享凭据文件、本地凭据模块和
 ' Windows 凭据管理器。
+' 接入账号另有内置默认值兜底（见 BUILTIN_BOOTSTRAP_USER），第 10 行通常留空即可。
 Private Const CRED_SHEET_UNITS As String = "81EA,52A8,5316,8BBE,7F6E"
 Private Const CRED_SHEET_LEGACY_NAME As String = "AutomationSettings"
 Private Const CRED_SHEET_USER_CELL As String = "B9"
@@ -125,6 +136,9 @@ Private mCredentialPathOverride As String
 ' ---- 工作表凭据来源覆盖（仅供自测，避免依赖真实的自动化设置表） ----
 Private mCredentialSheetOverride As Object
 Private mCredentialWorkbookOverride As Workbook
+
+' ---- 内置默认接入账号开关（仅供自测，验证四个来源都缺失时的失败路径） ----
+Private mBuiltInBootstrapDisabled As Boolean
 
 ' ---- 凭据缓存（仅运行时内存） ----
 Private mRuntimeCredential As Object ' Dictionary
@@ -488,6 +502,8 @@ Private Function CredentialSourceShortText(ByVal cred As Object) As String
             CredentialSourceShortText = DecodeU("5171,4EAB,6587,4EF6")
         Case "LocalCredentialModule"
             CredentialSourceShortText = DecodeU("672C,5730,6A21,5757")
+        Case "BuiltInDefault"
+            CredentialSourceShortText = DecodeU("5185,7F6E,9ED8,8BA4")
         Case Else
             CredentialSourceShortText = DecodeU("51ED,636E,7BA1,7406,5668")
     End Select
@@ -511,6 +527,14 @@ Private Function CredentialSourceText( _
         Case "LocalCredentialModule"
             CredentialSourceText = DecodeU("672C,5730,51ED,636E,6A21,5757,FF08") & _
                 CRED_LOCAL_MODULE & DecodeU("FF09")
+        Case "BuiltInDefault"
+            ' 内置默认（插件内置的接入账号，第 10 行、共享凭据文件、本地凭据模块或
+            ' 凭据管理器填写后覆盖）
+            CredentialSourceText = DecodeU( _
+                "5185,7F6E,9ED8,8BA4,FF08,63D2,4EF6,5185,7F6E,7684,63A5,5165,8D26,53F7,FF0C," & _
+                "7B2C,0020,0031,0030,0020,884C,3001,5171,4EAB,51ED,636E,6587,4EF6,3001,672C," & _
+                "5730,51ED,636E,6A21,5757,6216,51ED,636E,7BA1,7406,5668,586B,5199,540E,8986," & _
+                "76D6,FF09")
         Case Else
             CredentialSourceText = DecodeU("7CFB,7EDF,51ED,636E,7BA1,7406,5668,FF08") & _
                 targetName & DecodeU("FF09")
@@ -538,8 +562,9 @@ End Function
 '   2) 共享凭据文件的 BootstrapUserName / BootstrapPassword
 '   3) 本地凭据模块的 GetLocalBootstrapCredential
 '   4) Windows 凭据管理器 QYMIS_BOOTSTRAP
-' 四者都读不到就返回 Nothing，由调用方按 BOOTSTRAP_CREDENTIAL_UNAVAILABLE 处理，
-' 绝不退回用业务账号去握手。
+'   5) 内置默认接入账号（官方客户端内置的握手凭据，现场无需配置）
+' 五者都读不到（只在自测关闭内置默认时发生）就返回 Nothing，
+' 由调用方按 BOOTSTRAP_CREDENTIAL_UNAVAILABLE 处理，绝不退回用业务账号去握手。
 Private Function LoadBootstrapCredentialFromAnySource() As Object
     Dim cred As Object
 
@@ -551,9 +576,34 @@ Private Function LoadBootstrapCredentialFromAnySource() As Object
     If cred Is Nothing Then
         Set cred = ReadCredentialFromWindowsManager(BOOTSTRAP_CRED_TARGET_NAME)
     End If
+    If cred Is Nothing Then Set cred = BuiltInBootstrapCredential()
 
     Set LoadBootstrapCredentialFromAnySource = cred
 End Function
+
+' 内置默认接入账号；自测关闭或常量留空时返回 Nothing
+Private Function BuiltInBootstrapCredential() As Object
+    Dim result As Object
+
+    If mBuiltInBootstrapDisabled Then Exit Function
+    If BUILTIN_BOOTSTRAP_USER = vbNullString Then Exit Function
+    If BUILTIN_BOOTSTRAP_PASSWORD = vbNullString Then Exit Function
+
+    Set result = CreateObject("Scripting.Dictionary")
+    result.CompareMode = vbTextCompare
+    result("UserName") = BUILTIN_BOOTSTRAP_USER
+    result("Password") = BUILTIN_BOOTSTRAP_PASSWORD
+    result("PasswordAvailable") = True
+    result("Source") = "BuiltInDefault"
+    Set BuiltInBootstrapCredential = result
+End Function
+
+' 仅供自测：True 关闭内置默认接入账号，验证四个来源都缺失时的
+' BOOTSTRAP_CREDENTIAL_UNAVAILABLE 路径仍然可达；False 恢复。
+' 只影响后续读取，调用后需 ClearCredentialCache 才能清掉已缓存的结果。
+Public Sub OverrideBuiltInBootstrapDefault(ByVal disabled As Boolean)
+    mBuiltInBootstrapDisabled = disabled
+End Sub
 
 ' 读取本地凭据模块。用 Application.Run 晚绑定调用：
 ' 没导入该模块的工作簿照常编译运行，只是这一步返回 Nothing 并回退下一来源。

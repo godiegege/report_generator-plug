@@ -940,6 +940,42 @@ Public Function RunCredentialTests() As String
             "凭据文件已删除时不得再返回文件来源"
     End If
 
+    ' ---- C7：接入账号四个来源都缺失时回退内置默认，业务账号没有默认 ----
+    ' 官方客户端内置的握手凭据各工位相同，内置后现场只需填业务账号。
+    ' 本机凭据管理器可能配过接入账号，因此只在来源确为内置默认时断言取值。
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    AssertTest Not cred Is Nothing, "四个来源都缺失时接入账号必须回退内置默认"
+    If CStr(cred("Source")) = "BuiltInDefault" Then
+        AssertTest Len(CStr(cred("UserName"))) > 0 And Len(CStr(cred("Password"))) > 0, _
+            "内置默认接入账号的账号和密码都不得为空"
+        AssertTest CBool(cred("PasswordAvailable")), "内置默认接入账号应标记密码可用"
+        AssertTest modQueryAdapter.IsBootstrapCredentialConfigured(), _
+            "内置默认生效时 IsBootstrapCredentialConfigured 应为 True"
+        AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceShortText(), _
+            "内置默认") > 0, "内置默认的短标签必须标明内置默认"
+        AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceDescription(), _
+            CStr(cred("Password")), vbBinaryCompare) = 0, "内置默认来源描述不得回显密码"
+        AssertTest InStr(1, modQueryAdapter.GetBootstrapCredentialSourceDescription(), _
+            CStr(cred("UserName")), vbBinaryCompare) = 0, "内置默认来源描述不得回显账号"
+    End If
+
+    ' 自测关闭内置默认后必须回到未配置，BOOTSTRAP_CREDENTIAL_UNAVAILABLE 路径仍然可达
+    modQueryAdapter.OverrideBuiltInBootstrapDefault True
+    modQueryAdapter.ClearCredentialCache
+    Set cred = modQueryAdapter.GetBootstrapCredential()
+    If Not cred Is Nothing Then
+        AssertTest CStr(cred("Source")) <> "BuiltInDefault", _
+            "关闭内置默认后不得再返回内置默认来源"
+    End If
+    modQueryAdapter.OverrideBuiltInBootstrapDefault False
+    modQueryAdapter.ClearCredentialCache
+
+    ' 业务账号没有内置默认：四个来源都缺失时仍视为未配置
+    Set cred = modQueryAdapter.GetQueryCredential()
+    If Not cred Is Nothing Then
+        AssertTest CStr(cred("Source")) <> "BuiltInDefault", "业务账号不得有内置默认"
+    End If
+
     modQueryAdapter.OverrideSharedCredentialPath vbNullString
     modQueryAdapter.OverrideCredentialWorkbook Nothing
     modQueryAdapter.ClearCredentialCache
@@ -956,6 +992,7 @@ TestFailed:
     modQueryAdapter.OverrideCredentialSheet Nothing
     modQueryAdapter.OverrideSharedCredentialPath vbNullString
     modQueryAdapter.OverrideCredentialWorkbook Nothing
+    modQueryAdapter.OverrideBuiltInBootstrapDefault False
     modQueryAdapter.ClearCredentialCache
     If Not fixtureWorkbook Is Nothing Then fixtureWorkbook.Close SaveChanges:=False
     On Error GoTo 0

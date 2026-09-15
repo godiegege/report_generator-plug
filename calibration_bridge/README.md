@@ -53,6 +53,8 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
    `POST /api/dssAuthentication/shake`，请求体只有
    `authentication = Base64(UTF-8(接入账号:接入密码))`，
    成功后取得协议会话 `diocp_sid` + `apicode`。
+   接入账号由官方客户端内置、各工位相同，与操作员的业务账号无关；
+   本模块已把同一组凭据内置为默认值（见下文"查询账号"）。
 2. **业务层（业务用户本地校验）**：带上协议会话执行固定参数化的
    `POST /api/db_query`，按登录标识查询 `rsb` 用户记录，
    再在本机把业务密码按位异或后与返回的 `rsb.pwd` 比对。
@@ -80,14 +82,17 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
 
 ## 查询账号
 
-账号分两套，分别配置、分别生效，缺任何一套都不会启动查询：
+账号分两套，分别读取、分别生效，缺任何一套都不会启动查询。
+接入账号已在 `modQueryAdapter` 内置默认值（官方客户端的握手凭据，来源显示为"内置默认"），
+**现场通常只需配置业务账号**；下列任一来源配置了接入账号时覆盖内置默认值：
 
 | 用途 | 工作表输入区 | 凭据管理器目标名 | 共享文件键名 |
 | --- | --- | --- | --- |
 | 接入账号（握手） | 第 10 行 `B10` / `D10` | `QYMIS_BOOTSTRAP` | `BootstrapUserName` / `BootstrapPassword` |
 | 业务账号（查询 rsb） | 第 9 行 `B9` / `D9` | `EmissionReport_DeviceQuery` | `UserName` / `Password` |
 
-最简单的配置方式：在工作簿的**自动化设置**工作表第 9 行和第 10 行直接填账号和密码。
+最简单的配置方式：在工作簿的**自动化设置**工作表第 9 行直接填业务账号和密码，
+第 10 行接入账号留空即用内置默认。
 多个工位共用同一套账号时只需填一次，工作簿发下去就是配好的。
 **代价是密码以明文留在这个工作簿里，工作簿本身不得外发。**
 出具时会先在内存中清掉这四格，生成工作副本后立即写回本工作簿；
@@ -103,8 +108,8 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
 
 同一行的"账号存入凭据管理器"按钮走另一条路：在系统凭据对话框中输入账号和密码，
 密码使用掩码显示，按原始文本写入 Windows 凭据管理器，并清空表内密码格，
-前导零和等号等字符不会被 Excel 转换。接入账号没有按钮，在宏编辑器立即窗口执行
-`modQueryAdapter.ConfigureBootstrapCredentialStore`。
+前导零和等号等字符不会被 Excel 转换。接入账号没有按钮，通常也不需要配置（有内置默认）；
+确需覆盖时在宏编辑器立即窗口执行 `modQueryAdapter.ConfigureBootstrapCredentialStore`。
 旁边的"检查连接"按钮做一次不需要凭据的连通性检查，并显示当前生效的两套凭据来源
 与桥接脚本来源；工作表状态行只显示来源短名，完整路径在弹窗里。
 
@@ -136,6 +141,8 @@ python tools/build_bridge_script_module.py --check  # 只校验是否一致
    业务账号用上面"账号存入凭据管理器"按钮保存，或执行
    `modQueryAdapter.ConfigureCredentialStore`；接入账号执行
    `modQueryAdapter.ConfigureBootstrapCredentialStore`。适合不想让密码落地成文件的单机。
+5. **内置默认**（仅接入账号）：`modQueryAdapter` 内置的官方客户端握手凭据，
+   前四个来源都没有配置接入账号时自动使用；业务账号没有内置默认。
 
 `?modQueryAdapter.GetCredentialSourceDescription()` 和
 `?modQueryAdapter.GetBootstrapCredentialSourceDescription()`
@@ -189,7 +196,7 @@ cscript //NoLogo calibration_bridge\bridge.vbs /interactive /host:192.168.133.24
 | 错误代码 | 含义 |
 | --- | --- |
 | CREDENTIAL_UNAVAILABLE | 四个来源都读不到业务账号（由 VBA 判定，不启动子进程） |
-| BOOTSTRAP_CREDENTIAL_UNAVAILABLE | 四个来源都读不到接入账号（由 VBA 判定，不启动子进程） |
+| BOOTSTRAP_CREDENTIAL_UNAVAILABLE | 四个来源都读不到接入账号且内置默认不可用（由 VBA 判定，不启动子进程；正常部署下不会出现） |
 | CONFIG_INVALID | 请求 XML、服务地址或端口无效 |
 | NETWORK_TIMEOUT / NETWORK_ERROR | 当前进程的网络请求超时或失败 |
 | AUTH_REJECTED / AUTH_HTTP_REJECTED | 接入层握手被拒绝 |

@@ -157,7 +157,9 @@ def make_handler(scenario: str, recorder: Recorder) -> type[BaseHTTPRequestHandl
             self.wfile.write(zlib.compress(response))
 
         def handle_device_query(self, body: bytes) -> None:
-            recorder.checks.append(b"where bzyqb.ccbh = :deviceNo" in body)
+            recorder.checks.append(
+                b"where upper(bzyqb.ccbh) like upper(:deviceNo) escape '!'" in body
+            )
             recorder.checks.append(b"bzyqb.yqbh = " not in body)
             recorder.checks.append(DEVICE.encode("utf-8") in body)
             recorder.checks.append(BUSINESS_CODE.encode("utf-8") in body)

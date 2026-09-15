@@ -513,7 +513,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest deviceRefreshResult, "按设备编号查询失败时须保留阻断"
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 20：编号原样送查，不剥离 PEMS 后缀、不截取前缀 ----------------
+    ' ------- 测试 20：非 RDE 区段编号原样送查，不剥离 PEMS 后缀、不截取前缀 ----------------
+    ' 未传记录单类别即非 RDE 区段：即使编号长得像车载排放部件编号，也不得按前缀归组
     Set fixtureWorkbook = CreateDeviceFixture( _
         "VMJ9GFUB-GS/" & vbLf & "200702CL/" & vbLf & "8060HT2286/" & vbLf & "AA19093838", _
         "车载颗粒物排放测试系统", DateSerial(2020, 1, 1))
@@ -761,6 +762,80 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) = 0 And _
         InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
         "共享有效：记录须写明由 R-LATE 更新且不带失败状态码，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 H：RDE 区段同前缀归为同一套设备——一次查询、同一有效期 ----------------
+    ' 现场记录单（2026-09-15）：颗粒物系统一格多段编号，PN、THC 各一行，三者同属 VMJ9GFUB 一套；
+    ' 电子天平 12100051-2 与轮胎气压表 51527065/0221 不是部件编号，仍各自原样送查
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "VMJ9GFUB-GS/" & vbLf & "200702CL/" & vbLf & "8060HT2286/" & vbLf & _
+        "8060HT2286/" & vbLf & "AA19093838", _
+        "车载颗粒物排放测试系统", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "VMJ9GFUB-PN", "车载式排放PN测试仪", DateSerial(2020, 2, 1)
+    AppendDeviceRow recordSheet, 4, "VMJ9GFUB-FA", "车载式排放THC分析仪", DateSerial(2020, 3, 1)
+    AppendDeviceRow recordSheet, 5, "12100051-2", "电子天平", DateSerial(2020, 4, 1)
+    AppendDeviceRow recordSheet, 6, "51527065/0221", "轮胎气压表", DateSerial(2020, 5, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-SET", _
+        testEndDate, "RDE", outputRow, issueLog, issueCount)
+
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 3, _
+        "RDE 归组：三个部件编号只查一次前缀，其余两台各查一次，共三次，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "RDE 归组：颗粒物系统应写回前缀查询到的有效期"
+    AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, _
+        "RDE 归组：PN 测试仪应写回同一有效期"
+    AssertTest ExpiryValue(recordSheet, 4) = expectedNewDate, _
+        "RDE 归组：THC 分析仪应写回同一有效期"
+    AssertTest Not deviceRefreshResult, "RDE 归组：全部更新有效后不应阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB-GS/", vbTextCompare) > 0, _
+        "RDE 归组：记录须保留原出厂编号，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "查询编号：VMJ9GFUB（", vbTextCompare) > 0, _
+        "RDE 归组：记录须写明按前缀查询，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：VMJ9GFUB-PN;", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "查询编号：VMJ9GFUB（", vbTextCompare) > 0, _
+        "RDE 归组：PN 行须同时登记出厂编号与查询编号，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(8, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：12100051-2;", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "查询编号", vbTextCompare) = 0, _
+        "RDE 区段内数字后缀编号不得归组、不得出现查询编号，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(9, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：51527065/0221;", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "查询编号", vbTextCompare) = 0, _
+        "RDE 区段内斜杠编号不得截取、不得出现查询编号，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 I：RDE 区段前缀查询失败——同一套各行同样保留原值并阻断 ----------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "NOTFOUND-GS/" & vbLf & "200702CL", "车载颗粒物排放测试系统", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "NOTFOUND-PN", "车载式排放PN测试仪", DateSerial(2020, 2, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-MISS", _
+        testEndDate, "RDE", outputRow, issueLog, issueCount)
+
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "RDE 归组失败：同一前缀只查一次，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    AssertTest deviceRefreshResult, "RDE 归组失败：编号未找到必须阻断"
+    AssertTest issueCount = 2, _
+        "RDE 归组失败：同一套的两处位置都应计入阻断，当前 issueCount=" & CStr(issueCount)
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1) And _
+        ExpiryValue(recordSheet, 3) = DateSerial(2020, 2, 1), _
+        "RDE 归组失败：两处原值都必须保留"
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：NOTFOUND-PN;", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "查询编号：NOTFOUND（", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "编号未在计量系统中找到", vbTextCompare) > 0, _
+        "RDE 归组失败：记录须写明出厂编号、查询编号与失败原因，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 全部通过 ----------------
@@ -1452,6 +1527,22 @@ Private Function RunRefresh( _
     RunRefresh = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
         recordWs, 1, 20, "Report", reportNumber, reportTestEnd, _
         resultWs, outputRow, issueLog, issueCount)
+End Function
+
+' 带记录单类别调用被测入口：只有 "RDE" 会启用按出厂编号前缀归组的查询规则
+Private Function RunRefreshWithCategory( _
+    ByVal recordWs As Worksheet, _
+    ByVal resultWs As Worksheet, _
+    ByVal reportNumber As String, _
+    ByVal reportTestEnd As Date, _
+    ByVal recordFormCategory As String, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long) As Boolean
+
+    RunRefreshWithCategory = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordWs, 1, 20, "Report", reportNumber, reportTestEnd, _
+        resultWs, outputRow, issueLog, issueCount, recordFormCategory)
 End Function
 
 ' 指定区段范围调用被测入口，用于验证同一轮内跨区段的缓存与预算行为

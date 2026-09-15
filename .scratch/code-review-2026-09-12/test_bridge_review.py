@@ -122,7 +122,7 @@ def test_bridge_round_trip(
                 self.send_user_record()
                 return
             counts["query"] += 1
-            checks.append(b"where bzyqb.ccbh = :deviceNo" in body)
+            checks.append(b"where upper(bzyqb.ccbh) like upper(:deviceNo) escape '!'" in body)
             checks.append(device.encode("utf-8") in body)
             if scenario == "renew" and counts["query"] == 1:
                 self.send_response(401)

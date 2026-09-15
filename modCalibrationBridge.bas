@@ -420,6 +420,8 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
             ' 计量系统记录的附加信息（管理编号、仪器名称、检定日期、内部 sid）：
             ' 只供更新记录展示与核对，不参与有效期判定；旧脚本或自测替身缺节点时为空
             queryResult("ManagementNumber") = OptionalNodeText(response, "management_number")
+            queryResult("MatchedFactoryNumber") = modQueryAdapter.FromBase64Unicode( _
+                OptionalNodeText(response, "matched_factory_number"))
             queryResult("DeviceName") = modQueryAdapter.FromBase64Unicode( _
                 OptionalNodeText(response, "device_name"))
             queryResult("CalibrationDate") = OptionalNodeText(response, "calibration_date")

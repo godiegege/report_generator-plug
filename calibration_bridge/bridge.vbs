@@ -1,6 +1,6 @@
 ' calibration_bridge/bridge.vbs
 ' 计量系统固定设备查询桥接（VBScript 版，由 Windows 脚本宿主 cscript 执行）。
-' 只接受设备编号（记录单"编号"列的出厂编号），内部固定按 bzyqb.ccbh 参数化只读精确匹配；
+' 只接受设备编号（记录单"编号"列的出厂编号），内部固定按 bzyqb.ccbh 参数化只读包含匹配；
 ' 凭据仅在进程内存中。标准输出返回设备编号、状态、有效期和错误代码，
 ' 查询成功时另带管理编号 yqbh、仪器名称 yqmc、检定日期 jdrq 和内部 sid。
 ' 设备编号全程按文本处理，只做首尾去空格，不转数字，前导零原样保留。
@@ -21,7 +21,7 @@ Const RESPONSE_TIMEOUT_MS = 5000
 ' 单次运行内两层认证的次数上限：首次 + 会话被拒后重认证一次，禁止无限重试
 Const MAX_AUTH_ATTEMPTS = 2
 
-' 设备查询（固定语句）：按出厂编号 ccbh 精确匹配；不按管理编号 yqbh 匹配，也不做回退
+' 设备查询：出厂编号不区分大小写的字面包含匹配；管理编号不参与匹配
 Dim DEVICE_SQL
 DEVICE_SQL = "select" & vbLf & _
     "    bzyqb.yqbh, bzyqb.ccbh, bzyqb.yqmc," & vbLf & _
@@ -32,7 +32,7 @@ DEVICE_SQL = "select" & vbLf & _
     "    bzyqb.jddw2, bzyqb.sid" & vbLf & _
     "from bzyqb" & vbLf & _
     "left join bzyqsyb_max_view on bzyqsyb_max_view.yqid = bzyqb.sid" & vbLf & _
-    "where bzyqb.ccbh = :deviceNo"
+    "where upper(bzyqb.ccbh) like upper(:deviceNo) escape '!'"
 
 ' 业务用户查询（第二层）：固定语句 + 参数化登录标识，只读不写
 Dim USER_SQL
@@ -592,10 +592,19 @@ Function DbQueryEnvelopeHex(sqlScript, paramCount, paramsHex, user, tag)
     DbQueryEnvelopeHex = hx
 End Function
 
-' 设备查询：固定 SQL + 参数化出厂编号（字符串原样绑定），审计字段用业务认证得到的用户代码
+' 仅两端添加通配符，编号自身的 !、%、_ 均按普通字符匹配
+Function FactoryNumberPattern(device)
+    Dim literal
+    literal = Replace(device, "!", "!!")
+    literal = Replace(literal, "%", "!%")
+    literal = Replace(literal, "_", "!_")
+    FactoryNumberPattern = "%" & literal & "%"
+End Function
+
+' 固定 SQL + 参数化出厂编号包含模式；审计字段用业务认证得到的用户代码
 Function DeviceQueryEnvelopeHex(device, user, tag)
     DeviceQueryEnvelopeHex = DbQueryEnvelopeHex(DEVICE_SQL, 1, _
-        MpStr("deviceNo") & MpStr(device), user, tag)
+        MpStr("deviceNo") & MpStr(FactoryNumberPattern(device)), user, tag)
 End Function
 
 ' 业务用户查询：登录标识同时作为三个参数；此时业务用户尚未确定，不带审计元数据
@@ -1392,15 +1401,16 @@ Function NewResult(device, status, dateText, message)
     r("message") = message
     ' 查询成功时的附加信息，其余情况保持空串
     r("management_number") = ""
+    r("matched_factory_number") = ""
     r("device_name") = ""
     r("calibration_date") = ""
     r("sid") = ""
     Set NewResult = r
 End Function
 
-' 设备结果判定：只认出厂编号 ccbh 的精确匹配
+' 设备结果判定：返回的出厂编号必须包含请求编号（不区分大小写）
 '   0 条 -> DEVICE_NOT_FOUND；1 条 -> 取该记录；多条 -> DEVICE_MULTIPLE_MATCHES，不自动选择
-'   任一返回记录的 ccbh 与请求不一致 -> DEVICE_NUMBER_MISMATCH
+'   任一返回记录的 ccbh 不包含请求编号 -> DEVICE_NUMBER_MISMATCH
 Function DeviceResult(device, rows)
     Dim i, row, key, value, result
     If rows.Count = 0 Then
@@ -1414,7 +1424,7 @@ Function DeviceResult(device, rows)
         If IsObject(row(key)) Then Fail "DEVICE_NUMBER_MISMATCH"
         If IsNull(row(key)) Then Fail "DEVICE_NUMBER_MISMATCH"
         If VarType(row(key)) <> vbString Then Fail "DEVICE_NUMBER_MISMATCH"
-        If StrComp(Trim(row(key)), device, vbBinaryCompare) <> 0 Then Fail "DEVICE_NUMBER_MISMATCH"
+        If InStr(1, row(key), device, vbTextCompare) = 0 Then Fail "DEVICE_NUMBER_MISMATCH"
     Next
     If rows.Count <> 1 Then
         Set DeviceResult = NewResult(device, "DEVICE_MULTIPLE_MATCHES", "", "")
@@ -1440,6 +1450,7 @@ Function DeviceResult(device, rows)
     Set result = NewResult(device, "QUERY_SUCCESS", ParseExpiryDate(Trim(value)), "")
     ' 附加信息只供展示与核对，不参与有效期判定
     result("management_number") = RowText(row, "yqbh")
+    result("matched_factory_number") = RowText(row, "ccbh")
     result("device_name") = RowText(row, "yqmc")
     result("calibration_date") = OptionalIsoDate(RowText(row, "jdrq"))
     result("sid") = RowScalarText(row, "sid")
@@ -1911,6 +1922,9 @@ Function ResultXml(result)
         "<date>" & XmlEscape(result("date")) & "</date>" & _
         "<message>" & XmlEscape(result("message")) & "</message>" & _
         "<management_number>" & XmlEscape(result("management_number")) & "</management_number>" & _
+        "<matched_factory_number>" & _
+        XmlEscape(Utf16Base64OrEmpty(result("matched_factory_number"))) & _
+        "</matched_factory_number>" & _
         "<device_name>" & XmlEscape(Utf16Base64OrEmpty(result("device_name"))) & "</device_name>" & _
         "<calibration_date>" & XmlEscape(result("calibration_date")) & "</calibration_date>" & _
         "<sid>" & XmlEscape(result("sid")) & "</sid>" & _
@@ -2070,6 +2084,7 @@ Sub Main()
         WScript.Echo "date=" & result("date")
         WScript.Echo "message=" & result("message")
         WScript.Echo "management_number=" & result("management_number")
+        WScript.Echo "matched_factory_number=" & result("matched_factory_number")
         WScript.Echo "device_name=" & result("device_name")
         WScript.Echo "calibration_date=" & result("calibration_date")
         WScript.Echo "sid=" & result("sid")

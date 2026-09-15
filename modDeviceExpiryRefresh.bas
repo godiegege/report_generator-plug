@@ -18,6 +18,8 @@ Option Private Module
 '     任何异常都不得回退到"模拟成功"，否则会把虚构日期写进记录单并解除出具阻断。
 '   - 一轮校对调用一次 InitializeDeviceRefreshRound；整轮时间预算在那里启动，
 '     区段入口只消费预算，不重置预算。
+'   - 出厂编号原样进入更新记录；只有 RDE 记录单区段按 ResolveDeviceQueryNumber 的
+'     主机前缀规则得出查询编号并归组，且记录里同时写明出厂编号与查询编号。
 '==========================================================================
 
 ' ---- 查询结果状态代码 ----
@@ -52,6 +54,9 @@ Public Const RECORD_CALIBRATION_SCAN_BUDGET_MS As Long = 30000
 
 ' ---- 整轮默认时间预算 ----
 Public Const DEFAULT_ROUND_BUDGET_MS As Long = 30000
+
+' ---- RDE 记录单区段的类别标识：与 modEmissionReportCore.GetRecordFormCategory 的返回值一致 ----
+Public Const RDE_RECORD_FORM_CATEGORY As String = "RDE"
 
 ' ---- 本轮扫描起点：整轮共用一个扫描截止时间 ----
 Private mScanRoundStartTime As Double
@@ -201,6 +206,8 @@ End Sub
 ' 主入口：对记录单中指定区段执行设备有效期自动更新
 ' 包括编号读取、查询、写回、重新校验及结果记录
 ' 返回是否至少有一个设备需要阻断（仍过期或失败）
+' recordFormCategory 为该区段对应报告的记录单类别（GetRecordFormCategory 的返回值）：
+' 只有 "RDE" 会启用按出厂编号前缀归组查询的规则，其余类别出厂编号原样送查。
 Public Function ExecuteDeviceExpiryRefresh( _
     ByVal recordWs As Worksheet, _
     ByVal sectionStartRow As Long, _
@@ -208,13 +215,15 @@ Public Function ExecuteDeviceExpiryRefresh( _
     ByVal reportSheetName As String, _
     ByVal reportNumber As String, _
     ByVal reportTestEnd As Date, _
-    Optional ByVal includeScanDiagnostics As Boolean = True) As Collection
+    Optional ByVal includeScanDiagnostics As Boolean = True, _
+    Optional ByVal recordFormCategory As String = vbNullString) As Collection
 
     Dim issues As Collection
     Dim expiredDevices As Collection
     Dim deviceIndex As Long
     Dim deviceInfo As Object
     Dim deviceNumber As String
+    Dim queryNumber As String
     Dim queryResult As Object
     Dim refreshResult As Object
     Dim budgetCheck As Object
@@ -254,29 +263,34 @@ Public Function ExecuteDeviceExpiryRefresh( _
     If expiredDevices Is Nothing Then Exit Function
     If expiredDevices.Count = 0 Then Exit Function
 
-    ' 第二步：按设备编号去重，逐台查询（受整轮预算控制）
+    ' 第二步：按查询编号去重，逐台查询（受整轮预算控制）
+    ' 查询编号通常就是出厂编号；RDE 区段按主机前缀归组（见 ResolveDeviceQueryNumber），
+    ' 同前缀的各行共用一次查询，因此拿到同一有效期。
     For deviceIndex = 1 To expiredDevices.Count
         Set deviceInfo = expiredDevices(deviceIndex)
         deviceNumber = CStr(deviceInfo("DeviceNumber"))
+        queryNumber = ResolveDeviceQueryNumber(deviceNumber, recordFormCategory)
+        deviceInfo("QueryNumber") = queryNumber
 
         budgetExhausted = False
 
-        If deviceNumber <> vbNullString And mRoundDeviceCache.Exists(deviceNumber) Then
+        If queryNumber <> vbNullString And mRoundDeviceCache.Exists(queryNumber) Then
             ' 同轮去重：已查询过的编号直接复用结果。
             ' 缓存命中不发起新查询，因此预算耗尽也不得丢弃本轮已经查到的结果。
-            Set queryResult = mRoundDeviceCache(deviceNumber)
+            Set queryResult = mRoundDeviceCache(queryNumber)
         Else
             ' ---- 预算检查点：耗尽后不再发起新查询，但仍逐台记录并保留阻断 ----
             Set budgetCheck = modQueryAdapter.CheckBudgetAtCheckpoint( _
-                deviceNumber, DecodeU("7B2C,0020") & CStr(deviceIndex) & DecodeU("0020,53F0,8BBE,5907,67E5,8BE2,524D"))
+                queryNumber, DecodeU("7B2C,0020") & CStr(deviceIndex) & _
+                DecodeU("0020,53F0,8BBE,5907,67E5,8BE2,524D"))
 
             If Not budgetCheck Is Nothing Then
                 Set queryResult = budgetCheck
                 budgetExhausted = True
             Else
-                Set queryResult = QueryDeviceExpiry(deviceNumber, deviceInfo)
-                If deviceNumber <> vbNullString And Not queryResult Is Nothing Then
-                    mRoundDeviceCache.Add deviceNumber, queryResult
+                Set queryResult = QueryDeviceExpiry(queryNumber, deviceInfo)
+                If queryNumber <> vbNullString And Not queryResult Is Nothing Then
+                    mRoundDeviceCache.Add queryNumber, queryResult
                 End If
             End If
         End If
@@ -362,6 +376,7 @@ Private Sub RegisterRoundWrittenCell( _
     End If
     entry("WrittenDate") = result("NewDate")
     entry("DeviceNumber") = CStr(result("DeviceNumber"))
+    If result.Exists("QueryNumber") Then entry("QueryNumber") = CStr(result("QueryNumber"))
     entry("DeviceName") = CStr(result("DeviceName"))
     entry("CellAddress") = CStr(result("CellAddress"))
     entry("Row") = valueCell.Row
@@ -376,6 +391,8 @@ Private Sub RegisterRoundWrittenCell( _
     entry("AdapterSource") = result("AdapterSource")
     If result.Exists("ManagementNumber") Then _
         entry("ManagementNumber") = result("ManagementNumber")
+    If result.Exists("MatchedFactoryNumber") Then _
+        entry("MatchedFactoryNumber") = result("MatchedFactoryNumber")
 End Sub
 
 ' 本轮已被其他报告写回、对本报告已不显示为过期的单元格，仍按本报告自身试验结束日重新判定；
@@ -440,6 +457,7 @@ Private Function BuildSharedCellVerdict( _
     Set result = CreateObject("Scripting.Dictionary")
     result.CompareMode = vbTextCompare
     result("DeviceNumber") = CStr(entry("DeviceNumber"))
+    If entry.Exists("QueryNumber") Then result("QueryNumber") = CStr(entry("QueryNumber"))
     result("DeviceName") = CStr(entry("DeviceName"))
     result("CellAddress") = CStr(entry("CellAddress"))
     result("OldDate") = entry("OriginalDate")
@@ -451,6 +469,8 @@ Private Function BuildSharedCellVerdict( _
     result("AdapterSource") = entry("AdapterSource")
     If entry.Exists("ManagementNumber") Then _
         result("ManagementNumber") = entry("ManagementNumber")
+    If entry.Exists("MatchedFactoryNumber") Then _
+        result("MatchedFactoryNumber") = entry("MatchedFactoryNumber")
     result("TestEndDate") = reportTestEnd
     result("SystemExpiryDate") = entry("SystemExpiryDate")
     result("CalibrationDate") = entry("CalibrationDate")
@@ -763,11 +783,73 @@ Private Function ReadDeviceNumber( _
 End Function
 
 ' 出厂编号只做首尾去空白，不剥离部件后缀、不截取前缀、不转数字：
-'   "VMJ9GFUB-PN" 原样送查；"51527065/0221" 斜杠是编号的一部分；"12100051-2" 是独立设备。
-' RDE 车载排放（PEMS）部件编号若需映射到主机编号，应作为明确的业务规则单独登记留痕，
-' 不能混进出厂编号精确匹配。
+'   "51527065/0221" 斜杠是编号的一部分；"12100051-2" 是独立设备。
+' 读到的出厂编号原样进入更新记录。RDE 车载排放设备按主机前缀查询是独立的业务规则，
+' 由 ResolveDeviceQueryNumber 另行得出查询编号并在记录中留痕，不在这里改写出厂编号。
 Private Function NormalizeDeviceNumberText(ByVal rawText As String) As String
     NormalizeDeviceNumberText = TrimDeviceNumberText(rawText)
+End Function
+
+' ---- RDE 试验设备：按出厂编号前缀归为同一套设备（用户 2026-09-15 给定的业务规则） ----
+' 车载排放测试系统（PEMS）在计量系统里登记为一套，出厂编号是主机编号（如 VMJ9GFUB）；
+' 记录单"编号"列按部件分行填写 "主机编号-部件代码"（VMJ9GFUB-GS、VMJ9GFUB-PN、VMJ9GFUB-FA），
+' 颗粒物系统一格还会用斜杠或换行附带各部件自己的编号。查询时统一用主机前缀 VMJ9GFUB；
+' 同一区段内出现相同前缀的各行视为同一套设备，共用一次查询、写回同一有效期。
+' 规则边界：
+'   - 只对 RDE 记录单区段生效（recordFormCategory = "RDE"），其他区段出厂编号原样送查；
+'   - 只看单元格的第一段（换行或斜杠之前），且第一段必须形如 "前缀-部件代码"，
+'     部件代码为 2 到 3 个英文字母（GS 气体分析、PN 颗粒计数、FA 碳氢分析、EFM 流量计…）；
+'   - "12100051-2"（数字后缀）、"JDHM241010-4-2" 之类不是部件编号，原样送查；
+'   - 更新记录同时登记原出厂编号与查询编号，不做无痕替换。
+Private Function ResolveDeviceQueryNumber( _
+    ByVal deviceNumber As String, _
+    ByVal recordFormCategory As String) As String
+
+    Dim firstSegment As String
+    Dim dashPos As Long
+    Dim prefixText As String
+
+    ResolveDeviceQueryNumber = deviceNumber
+    If deviceNumber = vbNullString Then Exit Function
+    If StrComp(Trim$(recordFormCategory), RDE_RECORD_FORM_CATEGORY, vbTextCompare) <> 0 Then
+        Exit Function
+    End If
+
+    firstSegment = FirstDeviceNumberSegment(deviceNumber)
+    dashPos = InStrRev(firstSegment, "-")
+    If dashPos <= 1 Then Exit Function
+    If Not IsRdeComponentSuffix(Mid$(firstSegment, dashPos + 1)) Then Exit Function
+
+    prefixText = TrimDeviceNumberText(Left$(firstSegment, dashPos - 1))
+    If prefixText = vbNullString Then Exit Function
+    ResolveDeviceQueryNumber = prefixText
+End Function
+
+' 取换行或斜杠（含全角斜杠）分隔的第一段，只供 RDE 前缀规则使用
+Private Function FirstDeviceNumberSegment(ByVal sourceText As String) As String
+    Dim working As String
+    Dim segments As Variant
+
+    working = Replace(sourceText, vbCrLf, vbLf)
+    working = Replace(working, vbCr, vbLf)
+    working = Replace(working, "/", vbLf)
+    working = Replace(working, ChrW$(&HFF0F), vbLf)
+    segments = Split(working, vbLf)
+    FirstDeviceNumberSegment = TrimDeviceNumberText(CStr(segments(LBound(segments))))
+End Function
+
+' RDE 部件代码：2 到 3 个英文字母；数字或更长的后缀不视为部件代码
+Private Function IsRdeComponentSuffix(ByVal suffixText As String) As Boolean
+    Dim i As Long
+    Dim code As Long
+
+    suffixText = TrimDeviceNumberText(suffixText)
+    If Len(suffixText) < 2 Or Len(suffixText) > 3 Then Exit Function
+    For i = 1 To Len(suffixText)
+        code = AscW(UCase$(Mid$(suffixText, i, 1)))
+        If code < 65 Or code > 90 Then Exit Function
+    Next i
+    IsRdeComponentSuffix = True
 End Function
 
 ' 去掉首尾的空格、制表符、换行、不换行空格和全角空格；中间字符一律保留
@@ -1329,6 +1411,9 @@ Private Function ApplyDeviceRefreshResult( _
     result.CompareMode = vbTextCompare
     result("DeviceNumber") = CStr(deviceInfo("DeviceNumber"))
     result("DeviceName") = CStr(deviceInfo("DeviceName"))
+    ' 查询编号：通常等于出厂编号；RDE 前缀规则生效时是主机前缀，更新记录要写明
+    If deviceInfo.Exists("QueryNumber") Then _
+        result("QueryNumber") = CStr(deviceInfo("QueryNumber"))
     result("CellAddress") = CStr(deviceInfo("CellAddress"))
     result("OldDate") = deviceInfo("ExpiryDate")
     result("NewDate") = Empty
@@ -1356,6 +1441,8 @@ Private Function ApplyDeviceRefreshResult( _
         ' 计量系统记录的管理编号与仪器名称：只用于更新记录展示，缺失时不写
         If queryResult.Exists("ManagementNumber") Then _
             result("ManagementNumber") = CStr(queryResult("ManagementNumber"))
+        If queryResult.Exists("MatchedFactoryNumber") Then _
+            result("MatchedFactoryNumber") = CStr(queryResult("MatchedFactoryNumber"))
         If queryResult.Exists("DeviceName") Then _
             result("DeviceName") = CStr(queryResult("DeviceName"))
     End If
@@ -1627,8 +1714,10 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
         deviceNum = DecodeU("FF08,672A,77E5,7F16,53F7,FF09")
     End If
 
-    ' 记录顺序：设备、计量系统记录（管理编号、仪器名称）、数据来源，再按处理结果登记各项日期
+    ' 记录顺序：设备、查询编号（仅 RDE 前缀规则生效时）、计量系统记录（管理编号、仪器名称）、
+    ' 数据来源，再按处理结果登记各项日期
     sb = DecodeU("8BBE,5907,FF1A") & deviceNum & "; " & _
+        BuildQueryNumberText(result) & _
         BuildMatchedRecordText(result) & _
         DecodeU("6570,636E,6765,6E90,FF1A") & _
         BuildAdapterSourceDescription(result) & "; "
@@ -1753,10 +1842,31 @@ Private Function BuildDateContextText(ByVal result As Object) As String
     BuildDateContextText = text
 End Function
 
+' "查询编号：VMJ9GFUB（RDE 车载排放设备，按出厂编号前缀归为同一套）; "：
+' 只在查询编号与出厂编号不同（即 RDE 前缀规则生效）时出现，留痕说明这次查的不是原编号
+Private Function BuildQueryNumberText(ByVal result As Object) As String
+    Dim queryNumber As String
+
+    If Not result.Exists("QueryNumber") Then Exit Function
+    queryNumber = CStr(result("QueryNumber"))
+    If queryNumber = vbNullString Then Exit Function
+    If StrComp(queryNumber, CStr(result("DeviceNumber")), vbBinaryCompare) = 0 Then Exit Function
+
+    BuildQueryNumberText = DecodeU("67E5,8BE2,7F16,53F7,FF1A") & queryNumber & _
+        DecodeU("FF08,0052,0044,0045,0020,8F66,8F7D,6392,653E,8BBE,5907,FF0C,6309,51FA,5382") & _
+        DecodeU("7F16,53F7,524D,7F00,5F52,4E3A,540C,4E00,5957,FF09") & "; "
+End Function
+
 ' "管理编号：BZ…; 仪器名称：…; "：只有查询命中且桥接回传了这些字段时才出现
 Private Function BuildMatchedRecordText(ByVal result As Object) As String
     Dim text As String
 
+    If result.Exists("MatchedFactoryNumber") Then
+        If Len(CStr(result("MatchedFactoryNumber"))) > 0 Then
+            text = text & DecodeU("8BA1,91CF,7CFB,7EDF,51FA,5382,7F16,53F7,FF1A") & _
+                CStr(result("MatchedFactoryNumber")) & "; "
+        End If
+    End If
     If result.Exists("ManagementNumber") Then
         If Len(CStr(result("ManagementNumber"))) > 0 Then
             text = text & DecodeU("7BA1,7406,7F16,53F7,FF1A") & _

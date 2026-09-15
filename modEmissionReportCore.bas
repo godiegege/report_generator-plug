@@ -5337,8 +5337,10 @@ Private Sub CheckRecordCalibrationValidityForReport( _
     checkedSections.Add sectionKey, True
 
     If reportTestEndFound Then
+        ' 记录单类别随区段传下去：只有 RDE 区段按出厂编号前缀把车载排放设备归为同一套查询
         RefreshRecordDevicesForProofreading recordWs, matchedTitle.Row, sectionEndRow, _
-            reportSheetName, reportNumber, testEnd, wsResult, outputRow, issueLog, issueCount
+            reportSheetName, reportNumber, testEnd, wsResult, outputRow, issueLog, issueCount, _
+            category
     End If
 
     ' 始终按实际单元格重新检查；缺失试验日期仍由原检查阻断。
@@ -5347,6 +5349,8 @@ Private Sub CheckRecordCalibrationValidityForReport( _
         wsResult, outputRow, issueLog, issueCount
 End Sub
 
+' recordFormCategory：该区段对应报告的记录单类别（GetRecordFormCategory 的返回值），
+' 缺省为空表示不启用任何类别专属规则；只有 "RDE" 会按出厂编号前缀归组查询。
 Public Function RefreshRecordDevicesForProofreading( _
     ByVal recordWs As Worksheet, _
     ByVal sectionStartRow As Long, _
@@ -5357,7 +5361,8 @@ Public Function RefreshRecordDevicesForProofreading( _
     ByVal wsResult As Worksheet, _
     ByRef outputRow As Long, _
     ByRef issueLog As String, _
-    ByRef issueCount As Long) As Boolean
+    ByRef issueCount As Long, _
+    Optional ByVal recordFormCategory As String = vbNullString) As Boolean
 
     Dim refreshIssues As Collection
     Dim refreshIssue As Variant
@@ -5366,7 +5371,7 @@ Public Function RefreshRecordDevicesForProofreading( _
     On Error GoTo RefreshFailed
     Set refreshIssues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
         recordWs, sectionStartRow, sectionEndRow, reportSheetName, reportNumber, _
-        reportTestEnd, False)
+        reportTestEnd, False, recordFormCategory)
     For Each refreshIssue In refreshIssues
         AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
             CStr(refreshIssue("Code")), CStr(refreshIssue("Location")), _

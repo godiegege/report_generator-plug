@@ -1,0 +1,30 @@
+﻿[
+    {
+        "test":  "RdePrefixProbe",
+        "result":  "PASS\nok   VMJ9GFUB-GS/\\n200702CL/\\n8060HT2286/\\n8060HT2286/\\nAA19093838 [RDE] -\u003e VMJ9GFUB\nok   VMJ9GFUB-PN [RDE] -\u003e VMJ9GFUB\nok   VMJ9GFUB-FA [RDE] -\u003e VMJ9GFUB\nok   UAYW1BJD-GS/200703CL/8060HT2086 [rde] -\u003e UAYW1BJD\nok   VMJ9GFUB-PN [] -\u003e VMJ9GFUB-PN\nok   VMJ9GFUB-PN [EXHAUST] -\u003e VMJ9GFUB-PN\nok   12100051-2 [RDE] -\u003e 12100051-2\nok   JDHM241010-4-2 [RDE] -\u003e JDHM241010-4-2\nok   51527065/0221 [RDE] -\u003e 51527065/0221\nok   0045502987 [RDE] -\u003e 0045502987\nok   DEV-SAME-EXPIRED [RDE] -\u003e DEV-SAME-EXPIRED\nok   DEV-001 [RDE] -\u003e DEV-001\nok   ABC-EFM [RDE] -\u003e ABC\nok   ABC-A [RDE] -\u003e ABC-A\nok   ABC-ABCD [RDE] -\u003e ABC-ABCD\nok   -GS [RDE] -\u003e -GS\nok   VMJ9GFUB- [RDE] -\u003e VMJ9GFUB-\nok   VMJ9GFUB - GS [RDE] -\u003e VMJ9GFUB\nok    [RDE] -\u003e \n"
+    },
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS"
+    }
+]

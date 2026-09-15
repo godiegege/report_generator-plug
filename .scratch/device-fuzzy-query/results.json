@@ -1,0 +1,50 @@
+﻿[
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunCredentialTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunAdapterInfoTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS"
+    },
+    {
+        "test":  "RunFuzzyMatchRecordProbe",
+        "result":  "PASS"
+    }
+]

@@ -1,6 +1,6 @@
-"""桥接脚本按出厂编号 ccbh 精确匹配的回环验证，不访问真实计量系统。
+"""桥接脚本按出厂编号 ccbh 字面包含匹配的回环验证，不访问真实计量系统。
 
-覆盖：查询条件只用 bzyqb.ccbh = :deviceNo、不再按管理编号 yqbh 匹配、
+覆盖：查询条件只用 ccbh 的参数化包含匹配、不按管理编号 yqbh 匹配、
 前导零与首尾空格处理、0/1/多条匹配的判定、返回记录 ccbh 不一致时拒绝，
 以及成功结果附带的管理编号、仪器名称、检定日期和 sid。
 """
@@ -145,16 +145,17 @@ def test_query_matches_factory_number_only_and_returns_record_details() -> None:
 
     assert len(bodies) == 1
     body = bodies[0]
-    assert b"where bzyqb.ccbh = :deviceNo" in body
+    assert b"where upper(bzyqb.ccbh) like upper(:deviceNo) escape '!'" in body
     assert b"bzyqb.yqbh = " not in body
     assert b":yqbh" not in body
     assert b"deviceNo" in body
-    assert b"0045502987" in body
+    assert b"%0045502987%" in body
 
     assert result.findtext("status") == "QUERY_SUCCESS"
     assert result.findtext("date") == "2026-08-26"
     assert utf16_text(result.findtext("device")) == "0045502987"
     assert result.findtext("management_number") == "BZ26090009"
+    assert utf16_text(result.findtext("matched_factory_number")) == "0045502987"
     assert utf16_text(result.findtext("device_name")) == "电子天平"
     assert result.findtext("calibration_date") == "2025-08-27"
     assert result.findtext("sid") == "1207"
@@ -186,7 +187,7 @@ def test_multiple_rows_are_ambiguous_and_not_chosen() -> None:
     assert result.findtext("date") == ""
 
 
-def test_returned_factory_number_must_equal_request() -> None:
+def test_returned_factory_number_must_contain_literal_request() -> None:
     stripped = ("BZ26090009", "45502987") + BALANCE[2:]
     result, _ = run_bridge("0045502987", [stripped])
 
@@ -197,5 +198,56 @@ def test_returned_factory_number_must_equal_request() -> None:
 def test_failure_result_keeps_detail_nodes_empty() -> None:
     result, _ = run_bridge("0045502987", [])
 
-    for name in ("management_number", "device_name", "calibration_date", "sid"):
+    for name in (
+        "management_number", "matched_factory_number", "device_name", "calibration_date", "sid"
+    ):
         assert result.findtext(name) == ""
+
+
+def test_combined_factory_number_matches_case_insensitive_fragment() -> None:
+    combined = "S210198728100001 / VMJ9GFUB\r\ncomponent-PN"
+    row = ("BZ24040040", combined, "车载式排放测试系统", "20260417", "20270416", "901")
+    result, bodies = run_bridge("  vmj9gfub  ", [row])
+
+    assert b"%vmj9gfub%" in bodies[0]
+    assert result.findtext("status") == "QUERY_SUCCESS"
+    assert utf16_text(result.findtext("device")) == "vmj9gfub"
+    assert utf16_text(result.findtext("matched_factory_number")) == combined
+    assert result.findtext("management_number") == "BZ24040040"
+    assert result.findtext("calibration_date") == "2026-04-17"
+    assert result.findtext("date") == "2027-04-16"
+
+
+def test_multiple_substring_matches_are_blocked_even_with_one_exact_match() -> None:
+    exact = ("BZ1", "VMJ9GFUB") + BALANCE[2:]
+    combined = ("BZ2", "other/VMJ9GFUB/PN") + BALANCE[2:]
+    result, _ = run_bridge("VMJ9GFUB", [exact, combined])
+
+    assert result.findtext("status") == "DEVICE_MULTIPLE_MATCHES"
+    assert result.findtext("date") == ""
+    assert result.findtext("matched_factory_number") == ""
+
+
+def test_wildcards_and_sql_text_are_literal_parameter_data() -> None:
+    device = "AA!_%' OR 1=1 --"
+    row = ("BZ1", "prefix/" + device + "/suffix") + BALANCE[2:]
+    result, bodies = run_bridge(device, [row])
+
+    assert b"%AA!!!_!%' OR 1=1 --%" in bodies[0]
+    assert result.findtext("status") == "QUERY_SUCCESS"
+    assert utf16_text(result.findtext("matched_factory_number")) == row[1]
+
+
+def test_server_wildcard_overmatch_is_rejected() -> None:
+    row = ("BZ1", "AA123") + BALANCE[2:]
+    result, _ = run_bridge("AA%", [row])
+
+    assert result.findtext("status") == "QUERY_FAILED"
+    assert result.findtext("message") == "DEVICE_NUMBER_MISMATCH"
+
+
+def test_management_number_alone_cannot_match() -> None:
+    result, _ = run_bridge("BZ26090009", [BALANCE])
+
+    assert result.findtext("status") == "QUERY_FAILED"
+    assert result.findtext("message") == "DEVICE_NUMBER_MISMATCH"

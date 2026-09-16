@@ -1,0 +1,97 @@
+﻿[
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  4644
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2342
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  542
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  235
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  1578
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  27
+    },
+    {
+        "test":  "RunAdapterInfoTests",
+        "result":  "PASS",
+        "elapsedMs":  793
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  477
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  984
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2129
+    },
+    {
+        "test":  "FixCrossRoundExpiry",
+        "result":  "HARNESS_ERROR: Exception calling \"Run\" with \"1\" argument(s): \"无法运行“\u0027工作簿1\u0027!FixCrossRoundExpiry”宏。可能是因为该宏在此工作簿中不可用，或者所有的宏都被禁用。\"",
+        "elapsedMs":  16
+    },
+    {
+        "test":  "FixLargeScopeCache",
+        "result":  "isDate=True;cappedSignatureCacheable=False;requiresProofreading=True;normalScopeCacheable=True;normalScopeReused=True",
+        "elapsedMs":  346
+    },
+    {
+        "test":  "unchanged",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=1;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "insertrow",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=0;nextLedgerNames=0;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "rename",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=0;nextLedgerNames=0;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "hidden",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=1;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "printarea",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=2;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "devicechanged",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=1;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "date1904",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=0;nextLedgerNames=0;queryCount=0",
+        "elapsedMs":  0
+    }
+]

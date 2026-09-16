@@ -1,0 +1,42 @@
+﻿[
+    {
+        "test":  "FixLargeScopeCache",
+        "result":  "isDate=True;cappedSignatureCacheable=False;requiresProofreading=True;normalScopeCacheable=True;normalScopeReused=True",
+        "elapsedMs":  395
+    },
+    {
+        "test":  "unchanged",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=1;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "insertrow",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=0;nextLedgerNames=0;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "rename",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=0;nextLedgerNames=0;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "hidden",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=1;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "printarea",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=2;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "devicechanged",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=1;nextSeverity=2;nextLedgerNames=1;queryCount=0",
+        "elapsedMs":  0
+    },
+    {
+        "test":  "date1904",
+        "result":  "initialIssues=1;ledgerNames=1;initialEarlyIssues=1;nextIssues=0;nextLedgerNames=0;queryCount=0",
+        "elapsedMs":  0
+    }
+]

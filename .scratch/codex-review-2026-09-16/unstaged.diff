@@ -1,0 +1,907 @@
+diff --git a/CONTEXT.md b/CONTEXT.md
+index 995c587..afa57b8 100644
+--- a/CONTEXT.md
++++ b/CONTEXT.md
+@@ -28,7 +28,7 @@ _避免_：启动软件全量更新、全部设备同步、按管理编号匹配
+ **RDE 试验设备前缀规则**：RDE 记录单区段内的车载排放测试设备（PEMS）在计量系统里登记为一套，出厂编号是主机编号；记录单“编号”列按部件填写“主机编号-部件代码”（如 VMJ9GFUB-GS、VMJ9GFUB-PN、VMJ9GFUB-FA，颗粒物系统一格还以斜杠或换行附带各部件编号）。查询时取单元格第一段“-”前的主机前缀（VMJ9GFUB）作为查询编号；同一区段内出现相同前缀的各行视为同一套设备，共用一次查询、写回同一有效期。只在记录单类别为 RDE 时生效，且部件代码须为 2 到 3 个英文字母；“12100051-2”“51527065/0221”等不是部件编号，原样送查。更新记录同时登记原出厂编号与查询编号。
+ _避免_：全局剥离编号后缀、按设备名称归组、无痕替换出厂编号
+ 
+-**更新后有效性判断**：以计量系统返回的最近校准日期和最新有效期与关联报告试验结束日期比较，校准日期 ≤ 试验结束日期 ≤ 有效期时才认定设备在该次试验有效并允许写回。报告里的日期陈旧但设备在试验当日实际有效的可以修正；最新校准发生在试验结束日期之后的，不得用事后校准追溯覆盖试验当日真实的过期状态；最新有效期仍早于试验结束日期的，设备在试验时确实已过期；计量系统未返回校准日期的无法确认。后三种情况均不写回，标记“检测时设备已过期”或“校准日期不可用”并阻断。同一记录单区段被多份报告共用时，各报告仍按各自的试验结束日期分别判定；本轮已由其他报告写回的有效期不得使另一份报告跳过判定。
++**更新后有效性判断**：以计量系统返回的最近校准日期和最新有效期与关联报告试验结束日期比较，校准日期 ≤ 试验结束日期 ≤ 有效期时才认定设备在该次试验有效并允许写回。报告里的日期陈旧但设备在试验当日实际有效的可以修正；最新校准发生在试验结束日期之后的，不得用事后校准追溯覆盖试验当日真实的过期状态；最新有效期仍早于试验结束日期的，设备在试验时确实已过期；计量系统未返回校准日期的无法确认。后三种情况均不写回，标记“检测时设备已过期”或“校准日期不可用”并阻断。同一记录单区段被多份报告共用时，各报告仍按各自的试验结束日期分别判定；已由其他报告写回的有效期不得使另一份报告跳过判定，该约束跨校对轮次和工作簿重新打开同样成立。
+ _避免_：事后校准追溯覆盖、无痕覆盖
+ 
+ **设备有效期更新记录**：设备有效期自动更新在校对结果中的记录，包含输入出厂编号、计量系统命中的完整出厂编号、管理编号、仪器名称、
+diff --git a/modDeviceExpiryRefresh.bas b/modDeviceExpiryRefresh.bas
+index d91844a..69dae3a 100644
+--- a/modDeviceExpiryRefresh.bas
++++ b/modDeviceExpiryRefresh.bas
+@@ -18,6 +18,8 @@ Option Private Module
+ '     任何异常都不得回退到"模拟成功"，否则会把虚构日期写进记录单并解除出具阻断。
+ '   - 一轮校对调用一次 InitializeDeviceRefreshRound；整轮时间预算在那里启动，
+ '     区段入口只消费预算，不重置预算。
++'   - 共享记录单的写回依据必须落到工作簿台账（隐藏定义名称）：轮次状态每轮清空，
++'     而单元格里已是新有效期，只靠进程内缓存会在下一轮和重开工作簿后丢掉阻断。
+ '   - 出厂编号原样进入更新记录；只有 RDE 记录单区段按 ResolveDeviceQueryNumber 的
+ '     主机前缀规则得出查询编号并归组，且记录里同时写明出厂编号与查询编号。
+ '==========================================================================
+@@ -44,9 +46,24 @@ Private Const WS_CONTROLLED_REJECTED As String = "CONTROLLED_WRITEBACK_REJECTED"
+ Private Const WS_EXPIRED_AT_TEST As String = "EXPIRED_AT_TEST_DATE"
+ ' 计量系统未返回最近校准日期，无法确认检测当日是否有效：不替换
+ Private Const WS_NO_CALIBRATION_DATE As String = "CALIBRATION_DATE_UNAVAILABLE"
+-' 共享记录单：本轮已由其他报告写回，对本报告检测结束日亦有效，不重复写回、不阻断
++' 共享记录单：已由其他报告写回，对本报告检测结束日亦有效，不重复写回、不阻断
+ Private Const WS_SHARED_VALID As String = "SHARED_UPDATE_VALID_AT_TEST"
+ 
++' ---- 写回台账：工作簿级隐藏定义名称 ----
++' 共享记录单的阻断结论必须跨轮、跨"关闭再打开"保留。轮次状态在
++' InitializeDeviceRefreshRound 会被清空，而单元格里已经是新有效期，较早的报告
++' 不再被判为过期，也就不会再核对最近校准日期，上一轮的阻断就此丢失。
++' 因此把原日期、写回日期和查询依据一并写进工作簿的隐藏定义名称，
++' 之后每一轮都重新载入，按各报告自己的试验结束日复判。
++Private Const WRITEBACK_LEDGER_PREFIX As String = "__DevExpiryWB_"
++' 分片标记用 Z：十六进制键里不会出现该字母，InStrRev 定位不会切错位置
++Private Const WRITEBACK_LEDGER_CHUNK_TAG As String = "_Z"
++Private Const WRITEBACK_LEDGER_CHUNK_LEN As Long = 180
++Private Const WRITEBACK_LEDGER_MAX_CHUNKS As Long = 64
++Private Const WRITEBACK_LEDGER_VERSION As String = "V1"
++Private Const WRITEBACK_LEDGER_SEPARATOR As String = "|"
++Private Const WRITEBACK_LEDGER_FIELD_COUNT As Long = 15
++
+ ' 记录单校准有效期扫描窗口的唯一来源；核心校对模块直接引用这些常量。
+ Public Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
+ Public Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
+@@ -64,8 +81,11 @@ Private mScanRoundStarted As Boolean
+ 
+ ' ---- 已检查设备缓存（同轮去重） ----
+ Private mRoundDeviceCache As Object
+-' 本轮已写回的单元格：原日期与查询依据，供共享记录单的其他报告按自身试验结束日重新判定
++' 已写回的单元格：原日期与查询依据，供共享记录单的其他报告按自身试验结束日重新判定。
++' 本轮登记的记录与从工作簿台账载入的历史记录都放在这里，两者结构一致
+ Private mRoundWrittenCells As Object
++' 本轮已载入过写回台账的工作簿：每个工作簿只枚举一次定义名称
++Private mLedgerLoadedWorkbooks As Object
+ 
+ ' ---- 区段表头位置缓存（每轮清空） ----
+ Private mSectionHeaderCache As Object
+@@ -171,6 +191,7 @@ Public Sub InitializeDeviceRefreshRound( _
+     mRoundDeviceCache.RemoveAll
+     mSectionHeaderCache.RemoveAll
+     mRoundWrittenCells.RemoveAll
++    mLedgerLoadedWorkbooks.RemoveAll
+     mControlledQueryCount = 0
+     mScanRoundStarted = False
+     EnsureScanRoundClock
+@@ -194,6 +215,10 @@ Private Sub EnsureRoundState()
+         Set mRoundWrittenCells = CreateObject("Scripting.Dictionary")
+         mRoundWrittenCells.CompareMode = vbTextCompare
+     End If
++    If mLedgerLoadedWorkbooks Is Nothing Then
++        Set mLedgerLoadedWorkbooks = CreateObject("Scripting.Dictionary")
++        mLedgerLoadedWorkbooks.CompareMode = vbTextCompare
++    End If
+ 
+     ' 调用方漏调 InitializeDeviceRefreshRound 时，仍按默认预算执行，
+     ' 否则预算总额为 0 会让所有设备立刻被判为"预算耗尽"
+@@ -255,8 +280,8 @@ Public Function ExecuteDeviceExpiryRefresh( _
+         End If
+     End If
+ 
+-    ' 共享记录单：本轮已被其他报告写回、对本报告已不显示为过期的单元格，
+-    ' 仍按本报告自身的试验结束日重新判定，不因本轮写回而跳过
++    ' 共享记录单：已被其他报告写回、对本报告已不显示为过期的单元格，
++    ' 仍按本报告自身的试验结束日重新判定，不因已写回而跳过
+     AppendSharedWrittenCellVerdicts issues, recordWs, sectionStartRow, sectionEndRow, _
+         reportNumber, reportTestEnd, expiredDevices
+ 
+@@ -349,12 +374,23 @@ Private Function EvaluateValidityAtTestDate( _
+ End Function
+ 
+ Private Function RoundCellKey(ByVal ws As Worksheet, ByVal cell As Range) As String
+-    RoundCellKey = ws.Parent.Name & "|" & ws.Name & "|" & cell.Address(False, False)
++    RoundCellKey = RoundCellKeyFromParts( _
++        ws.Parent.Name, ws.Name, cell.Address(False, False))
++End Function
++
++' 台账还原出来的记录没有 Range 对象，键必须按同一口径拼装
++Private Function RoundCellKeyFromParts( _
++    ByVal workbookName As String, _
++    ByVal sheetName As String, _
++    ByVal cellAddress As String) As String
++
++    RoundCellKeyFromParts = workbookName & "|" & sheetName & "|" & cellAddress
+ End Function
+ 
+-' 本轮写回登记：共享记录单的同一单元格被一份报告更新后，其他报告从单元格看不到原来的
+-' 过期日期，因此把原日期与查询依据留在轮次状态里，供其他报告按自身试验结束日重新判定。
+-' 同轮再次写回同一单元格时，原日期保持首次登记值。
++' 写回登记：共享记录单的同一单元格被一份报告更新后，其他报告从单元格看不到原来的
++' 过期日期，因此把原日期与查询依据同时留在轮次状态和工作簿台账里，
++' 供其他报告按自身试验结束日重新判定，下一轮和重开工作簿后同样有效。
++' 同一单元格再次写回时，原日期保持最早一次的登记值。
+ Private Sub RegisterRoundWrittenCell( _
+     ByVal ws As Worksheet, _
+     ByVal valueCell As Range, _
+@@ -365,6 +401,9 @@ Private Sub RegisterRoundWrittenCell( _
+     Dim entry As Object
+ 
+     EnsureRoundState
++    ' 先载入台账：同一单元格此前已被自动更新过时，原日期要沿用最早那次的值，
++    ' 否则试验结束日落在两次写回之间的报告会被当成"本来就有效"而漏判。
++    EnsureWorkbookLedgerLoaded ws.Parent
+     key = RoundCellKey(ws, valueCell)
+     If mRoundWrittenCells.Exists(key) Then
+         Set entry = mRoundWrittenCells(key)
+@@ -393,10 +432,14 @@ Private Sub RegisterRoundWrittenCell( _
+         entry("ManagementNumber") = result("ManagementNumber")
+     If result.Exists("MatchedFactoryNumber") Then _
+         entry("MatchedFactoryNumber") = result("MatchedFactoryNumber")
++
++    ' 同步写进工作簿台账：轮次状态下一轮就被清空，跨轮和重开后的复判只能靠它
++    PersistWrittenCellEntry ws, valueCell, entry
+ End Sub
+ 
+-' 本轮已被其他报告写回、对本报告已不显示为过期的单元格，仍按本报告自身试验结束日重新判定；
+-' 本报告自己刚写回的（同一报告、同一试验结束日）和本报告仍判为过期并正常处理的单元格不重复登记。
++' 已被其他报告写回（本轮或此前若干轮）、对本报告已不显示为过期的单元格，
++' 仍按本报告自身试验结束日重新判定；写回该单元格的那份报告本身（同一报告编号、
++' 同一试验结束日）和本报告仍判为过期并正常处理的单元格不重复登记。
+ ' 原日期本来就不早于本报告试验结束日的，设备对本报告本就有效，不登记。
+ Private Sub AppendSharedWrittenCellVerdicts( _
+     ByVal issues As Collection, _
+@@ -413,7 +456,11 @@ Private Sub AppendSharedWrittenCellVerdicts( _
+     Dim i As Long
+     Dim sameReport As Boolean
+ 
+-    If mRoundWrittenCells Is Nothing Then Exit Sub
++    EnsureRoundState
++    ' 上一轮（或上一次打开工作簿）写回的单元格已经不再显示为过期，
++    ' 只有工作簿台账能让本报告按自身试验结束日重新判定。
++    EnsureWorkbookLedgerLoaded recordWs.Parent
++
+     If mRoundWrittenCells.Count = 0 Then Exit Sub
+ 
+     Set processed = CreateObject("Scripting.Dictionary")
+@@ -445,7 +492,8 @@ Private Sub AppendSharedWrittenCellVerdicts( _
+     Next key
+ End Sub
+ 
+-' 共享单元格对本报告的判定结果：结构与 ApplyDeviceRefreshResult 一致，供更新记录登记
++' 共享单元格对本报告的判定结果：结构与 ApplyDeviceRefreshResult 一致，供更新记录登记。
++' 判定依据取自轮次状态或工作簿台账，与写回当时登记的原日期、校准日期和有效期一致。
+ Private Function BuildSharedCellVerdict( _
+     ByVal entry As Object, _
+     ByVal reportTestEnd As Date) As Object
+@@ -476,7 +524,7 @@ Private Function BuildSharedCellVerdict( _
+     result("CalibrationDate") = entry("CalibrationDate")
+     result("CalibrationDateAvailable") = entry("CalibrationDateAvailable")
+     result("SharedUpdateNote") = _
+-        DecodeU("672C,8F6E,5DF2,7531,62A5,544A,0020") & CStr(entry("ReportNumber")) & _
++        DecodeU("5DF2,7531,62A5,544A,0020") & CStr(entry("ReportNumber")) & _
+         DecodeU("0020,66F4,65B0,FF08") & FormatResultDate(entry("OriginalDate")) & " " & _
+         DecodeU("2192") & " " & FormatResultDate(entry("WrittenDate")) & DecodeU("FF09")
+ 
+@@ -493,6 +541,544 @@ Private Function BuildSharedCellVerdict( _
+     Set BuildSharedCellVerdict = result
+ End Function
+ 
++' ============ 写回台账：工作簿级持久化 ============
++
++' 一轮校对里每个工作簿只载入一次台账
++Private Sub EnsureWorkbookLedgerLoaded(ByVal wb As Workbook)
++
++    Dim workbookKey As String
++
++    If wb Is Nothing Then Exit Sub
++    EnsureRoundState
++
++    workbookKey = wb.Name & "|" & wb.Path
++    If mLedgerLoadedWorkbooks.Exists(workbookKey) Then Exit Sub
++    mLedgerLoadedWorkbooks.Add workbookKey, True
++
++    LoadWorkbookWritebackLedger wb
++End Sub
++
++' 从工作簿的隐藏定义名称还原写回记录：
++'   - 本轮已登记的单元格以本轮数据为准，台账不覆盖；
++'   - 单元格现值与登记的写回日期不一致（用户改过、或已被其他流程改写）的记录失效，
++'     连同分片缺失和工作表已不存在的记录一并清除，不做部分解析。
++Private Sub LoadWorkbookWritebackLedger(ByVal wb As Workbook)
++
++    Dim payloads As Object
++    Dim staleKeys As Collection
++    Dim baseKey As Variant
++    Dim entry As Object
++    Dim roundKey As String
++
++    Set staleKeys = New Collection
++    Set payloads = CollectWritebackLedgerPayloads(wb, staleKeys)
++
++    For Each baseKey In payloads.Keys
++        Set entry = Nothing
++        If TryBuildLedgerEntry(wb, CStr(baseKey), CStr(payloads(baseKey)), entry) Then
++            roundKey = RoundCellKeyFromParts( _
++                CStr(entry("WorkbookName")), CStr(entry("SheetName")), _
++                CStr(entry("CellRange")))
++            If Not mRoundWrittenCells.Exists(roundKey) Then
++                mRoundWrittenCells.Add roundKey, entry
++            End If
++        Else
++            staleKeys.Add CStr(baseKey)
++        End If
++    Next baseKey
++
++    For Each baseKey In staleKeys
++        DeleteLedgerChunks wb, CStr(baseKey)
++    Next baseKey
++End Sub
++
++' 枚举属于写回台账的隐藏定义名称，按单元格键把分片拼回完整载荷。
++' 分片不连续的键不解析，直接列入待清理。
++Private Function CollectWritebackLedgerPayloads( _
++    ByVal wb As Workbook, _
++    ByRef staleKeys As Collection) As Object
++
++    Dim payloads As Object
++    Dim chunkMap As Object
++    Dim chunkSet As Object
++    Dim definedName As Name
++    Dim nameText As String
++    Dim baseKey As String
++    Dim chunkIndex As Long
++    Dim tagPos As Long
++    Dim prefixLen As Long
++    Dim keyItem As Variant
++    Dim payload As String
++    Dim i As Long
++    Dim chunksComplete As Boolean
++
++    Set payloads = CreateObject("Scripting.Dictionary")
++    payloads.CompareMode = vbTextCompare
++    Set CollectWritebackLedgerPayloads = payloads
++
++    Set chunkMap = CreateObject("Scripting.Dictionary")
++    chunkMap.CompareMode = vbTextCompare
++    prefixLen = Len(WRITEBACK_LEDGER_PREFIX)
++
++    On Error GoTo LedgerUnavailable
++
++    For Each definedName In wb.Names
++        nameText = SafeDefinedNameText(definedName)
++        If StrComp(Left$(nameText, prefixLen), WRITEBACK_LEDGER_PREFIX, _
++            vbTextCompare) = 0 Then
++
++            tagPos = InStrRev(nameText, WRITEBACK_LEDGER_CHUNK_TAG)
++            If tagPos > prefixLen Then
++                baseKey = Mid$(nameText, prefixLen + 1, tagPos - prefixLen - 1)
++                If TryParseHexValue( _
++                    Mid$(nameText, tagPos + Len(WRITEBACK_LEDGER_CHUNK_TAG)), _
++                    chunkIndex) Then
++
++                    If Not chunkMap.Exists(baseKey) Then
++                        Set chunkSet = CreateObject("Scripting.Dictionary")
++                        chunkSet.CompareMode = vbTextCompare
++                        chunkMap.Add baseKey, chunkSet
++                    End If
++                    Set chunkSet = chunkMap(baseKey)
++                    chunkSet(CStr(chunkIndex)) = SafeDefinedNameTextValue(definedName)
++                End If
++            End If
++        End If
++    Next definedName
++
++    For Each keyItem In chunkMap.Keys
++        Set chunkSet = chunkMap(keyItem)
++        payload = vbNullString
++        chunksComplete = True
++        For i = 0 To chunkSet.Count - 1
++            If Not chunkSet.Exists(CStr(i)) Then
++                chunksComplete = False
++                Exit For
++            End If
++            payload = payload & CStr(chunkSet(CStr(i)))
++        Next i
++
++        If chunksComplete Then
++            payloads.Add CStr(keyItem), payload
++        Else
++            staleKeys.Add CStr(keyItem)
++        End If
++    Next keyItem
++    Exit Function
++
++LedgerUnavailable:
++    ' 定义名称不可枚举时按"没有台账"处理：宁可少一条复判记录，也不让校对入口报错
++    Err.Clear
++End Function
++
++' 由台账键与载荷还原一条写回记录。键给出工作表与行列，载荷给出原日期与查询依据。
++' 单元格现值不等于登记的写回日期时返回 False，由调用方清除该条记录。
++Private Function TryBuildLedgerEntry( _
++    ByVal wb As Workbook, _
++    ByVal baseKey As String, _
++    ByVal payload As String, _
++    ByRef entry As Object) As Boolean
++
++    Dim keyParts As Variant
++    Dim fields As Variant
++    Dim sheetName As String
++    Dim rowIndex As Long
++    Dim columnIndex As Long
++    Dim ws As Worksheet
++    Dim valueCell As Range
++    Dim originalSerial As Double
++    Dim writtenSerial As Double
++    Dim systemSerial As Double
++    Dim testEndSerial As Double
++    Dim cellSerial As Double
++
++    keyParts = Split(baseKey, "_")
++    If UBound(keyParts) - LBound(keyParts) <> 2 Then Exit Function
++
++    sheetName = HexDecodeText(CStr(keyParts(LBound(keyParts))))
++    If sheetName = vbNullString Then Exit Function
++    If Not TryParseHexValue(CStr(keyParts(LBound(keyParts) + 1)), rowIndex) Then Exit Function
++    If Not TryParseHexValue(CStr(keyParts(LBound(keyParts) + 2)), columnIndex) Then Exit Function
++    If rowIndex < 1 Or columnIndex < 1 Then Exit Function
++
++    On Error Resume Next
++    Set ws = wb.Worksheets(sheetName)
++    On Error GoTo 0
++    If ws Is Nothing Then Exit Function
++    If rowIndex > ws.Rows.Count Or columnIndex > ws.Columns.Count Then Exit Function
++
++    fields = Split(payload, WRITEBACK_LEDGER_SEPARATOR)
++    If UBound(fields) - LBound(fields) + 1 < WRITEBACK_LEDGER_FIELD_COUNT Then Exit Function
++    If StrComp(LedgerField(fields, 0), WRITEBACK_LEDGER_VERSION, vbBinaryCompare) <> 0 Then
++        Exit Function
++    End If
++
++    originalSerial = LedgerSerialValue(LedgerField(fields, 1))
++    writtenSerial = LedgerSerialValue(LedgerField(fields, 2))
++    systemSerial = LedgerSerialValue(LedgerField(fields, 3))
++    testEndSerial = LedgerSerialValue(LedgerField(fields, 7))
++    If originalSerial <= 0 Or writtenSerial <= 0 Or systemSerial <= 0 Or _
++       testEndSerial <= 0 Then Exit Function
++
++    ' 台账只在单元格仍保持登记的写回日期时有效：人工改过就不再代表本次自动更新
++    Set valueCell = ws.Cells(rowIndex, columnIndex)
++    If Not TryReadCellDateSerial(valueCell, cellSerial) Then Exit Function
++    If Int(cellSerial) <> Int(writtenSerial) Then Exit Function
++
++    Set entry = CreateObject("Scripting.Dictionary")
++    entry.CompareMode = vbTextCompare
++    entry("OriginalDate") = CDate(originalSerial)
++    entry("WrittenDate") = CDate(writtenSerial)
++    entry("SystemExpiryDate") = CDate(systemSerial)
++    If LedgerField(fields, 5) = "1" Then
++        entry("CalibrationDateAvailable") = True
++        entry("CalibrationDate") = CDate(LedgerSerialValue(LedgerField(fields, 4)))
++    Else
++        entry("CalibrationDateAvailable") = False
++        entry("CalibrationDate") = Empty
++    End If
++    entry("ReportNumber") = UnescapeLedgerText(LedgerField(fields, 6))
++    entry("ReportTestEnd") = CDate(testEndSerial)
++    entry("DeviceNumber") = UnescapeLedgerText(LedgerField(fields, 8))
++    If LedgerField(fields, 9) <> vbNullString Then _
++        entry("QueryNumber") = UnescapeLedgerText(LedgerField(fields, 9))
++    entry("DeviceName") = UnescapeLedgerText(LedgerField(fields, 10))
++    If LedgerField(fields, 11) <> vbNullString Then _
++        entry("ManagementNumber") = UnescapeLedgerText(LedgerField(fields, 11))
++    If LedgerField(fields, 12) <> vbNullString Then _
++        entry("MatchedFactoryNumber") = UnescapeLedgerText(LedgerField(fields, 12))
++    If LedgerField(fields, 13) <> vbNullString Then
++        entry("QueryTime") = CDate(LedgerSerialValue(LedgerField(fields, 13)))
++    Else
++        entry("QueryTime") = Empty
++    End If
++    entry("AdapterSource") = UnescapeLedgerText(LedgerField(fields, 14))
++
++    entry("CellRange") = valueCell.Address(False, False)
++    entry("CellAddress") = ws.Name & "!" & valueCell.Address(False, False)
++    entry("Row") = rowIndex
++    entry("SheetName") = ws.Name
++    entry("WorkbookName") = wb.Name
++
++    TryBuildLedgerEntry = True
++End Function
++
++' 把一条写回记录写进工作簿的隐藏定义名称。
++' 载荷超出分片上限时保留原记录不覆盖：宁可沿用更早的原日期，也不要丢掉复判依据。
++Private Sub PersistWrittenCellEntry( _
++    ByVal ws As Worksheet, _
++    ByVal valueCell As Range, _
++    ByVal entry As Object)
++
++    Dim baseKey As String
++    Dim payload As String
++    Dim chunkCount As Long
++    Dim i As Long
++
++    baseKey = BuildWritebackLedgerKey(ws, valueCell)
++    If baseKey = vbNullString Then Exit Sub
++
++    payload = EncodeWritebackEntry(entry)
++    If payload = vbNullString Then Exit Sub
++
++    chunkCount = -Int(-Len(payload) / WRITEBACK_LEDGER_CHUNK_LEN)
++    If chunkCount < 1 Then chunkCount = 1
++    If chunkCount > WRITEBACK_LEDGER_MAX_CHUNKS Then Exit Sub
++
++    DeleteLedgerChunks ws.Parent, baseKey
++    For i = 0 To chunkCount - 1
++        SetLedgerChunk ws.Parent, baseKey, i, Mid$(payload, _
++            i * WRITEBACK_LEDGER_CHUNK_LEN + 1, WRITEBACK_LEDGER_CHUNK_LEN)
++    Next i
++End Sub
++
++' 台账键：工作表名按 UTF-16 码元转十六进制，行列各自转十六进制，
++' 三段用下划线相连，保证定义名称只含合法字符且可逆。
++Private Function BuildWritebackLedgerKey( _
++    ByVal ws As Worksheet, _
++    ByVal valueCell As Range) As String
++
++    Dim sheetKey As String
++
++    If ws Is Nothing Then Exit Function
++    If valueCell Is Nothing Then Exit Function
++
++    sheetKey = HexEncodeText(ws.Name)
++    If sheetKey = vbNullString Then Exit Function
++
++    BuildWritebackLedgerKey = sheetKey & "_" & _
++        Hex$(valueCell.Row) & "_" & Hex$(valueCell.Column)
++End Function
++
++Private Function LedgerChunkName( _
++    ByVal baseKey As String, _
++    ByVal chunkIndex As Long) As String
++
++    LedgerChunkName = WRITEBACK_LEDGER_PREFIX & baseKey & _
++        WRITEBACK_LEDGER_CHUNK_TAG & Right$("00" & Hex$(chunkIndex), 2)
++End Function
++
++Private Sub SetLedgerChunk( _
++    ByVal wb As Workbook, _
++    ByVal baseKey As String, _
++    ByVal chunkIndex As Long, _
++    ByVal chunkText As String)
++
++    Dim markerName As String
++
++    markerName = LedgerChunkName(baseKey, chunkIndex)
++
++    ' 只读工作簿或名称受限时写不进去：此时有效期本来也没写回，没有要保留的结论
++    On Error Resume Next
++    wb.Names(markerName).Delete
++    Err.Clear
++    wb.Names.Add Name:=markerName, _
++        RefersTo:="=""" & Replace(chunkText, """", """""") & """", _
++        Visible:=False
++    Err.Clear
++    On Error GoTo 0
++End Sub
++
++Private Sub DeleteLedgerChunks(ByVal wb As Workbook, ByVal baseKey As String)
++
++    Dim i As Long
++
++    On Error Resume Next
++    For i = 0 To WRITEBACK_LEDGER_MAX_CHUNKS - 1
++        wb.Names(LedgerChunkName(baseKey, i)).Delete
++        Err.Clear
++    Next i
++    On Error GoTo 0
++End Sub
++
++' 台账载荷：版本 + 判定依据 + 更新记录展示字段，字段间用竖线分隔。
++' 日期一律存序列号，文本字段先转义，分隔符、方括号、引号和换行都不会原样出现。
++Private Function EncodeWritebackEntry(ByVal entry As Object) As String
++
++    Dim fields(0 To 14) As String
++
++    If entry Is Nothing Then Exit Function
++
++    fields(0) = WRITEBACK_LEDGER_VERSION
++    fields(1) = LedgerSerialText(entry("OriginalDate"))
++    fields(2) = LedgerSerialText(entry("WrittenDate"))
++    fields(3) = LedgerSerialText(entry("SystemExpiryDate"))
++    fields(4) = LedgerSerialText(entry("CalibrationDate"))
++    If CBool(entry("CalibrationDateAvailable")) Then
++        fields(5) = "1"
++    Else
++        fields(5) = "0"
++    End If
++    fields(6) = EscapeLedgerText(CStr(entry("ReportNumber")))
++    fields(7) = LedgerSerialText(entry("ReportTestEnd"))
++    fields(8) = EscapeLedgerText(CStr(entry("DeviceNumber")))
++    fields(9) = EscapeLedgerText(LedgerOptionalText(entry, "QueryNumber"))
++    fields(10) = EscapeLedgerText(CStr(entry("DeviceName")))
++    fields(11) = EscapeLedgerText(LedgerOptionalText(entry, "ManagementNumber"))
++    fields(12) = EscapeLedgerText(LedgerOptionalText(entry, "MatchedFactoryNumber"))
++    fields(13) = LedgerSerialText(entry("QueryTime"))
++    fields(14) = EscapeLedgerText(CStr(entry("AdapterSource")))
++
++    EncodeWritebackEntry = Join(fields, WRITEBACK_LEDGER_SEPARATOR)
++End Function
++
++Private Function LedgerField( _
++    ByVal fields As Variant, _
++    ByVal fieldIndex As Long) As String
++
++    If fieldIndex < LBound(fields) Then Exit Function
++    If fieldIndex > UBound(fields) Then Exit Function
++
++    LedgerField = CStr(fields(fieldIndex))
++End Function
++
++Private Function LedgerOptionalText( _
++    ByVal entry As Object, _
++    ByVal keyName As String) As String
++
++    If Not entry.Exists(keyName) Then Exit Function
++    If IsEmpty(entry(keyName)) Then Exit Function
++
++    LedgerOptionalText = CStr(entry(keyName))
++End Function
++
++' 日期按序列号存取，读写都不依赖区域设置的日期格式；Str$/Val 固定使用小数点
++Private Function LedgerSerialText(ByVal dateValue As Variant) As String
++    If IsEmpty(dateValue) Then Exit Function
++    If Not IsDate(dateValue) Then Exit Function
++
++    LedgerSerialText = Trim$(Str$(CDbl(CDate(dateValue))))
++End Function
++
++Private Function LedgerSerialValue(ByVal serialText As String) As Double
++    If serialText = vbNullString Then Exit Function
++
++    LedgerSerialValue = Val(serialText)
++End Function
++
++' 转义分隔符、方括号、引号和换行：
++' 方括号会被外链扫描当成外部引用，引号会破坏 RefersTo 里的字符串常量。
++Private Function EscapeLedgerText(ByVal sourceText As String) As String
++    Dim result As String
++
++    result = Replace(sourceText, "^", "^^")
++    result = Replace(result, WRITEBACK_LEDGER_SEPARATOR, "^p")
++    result = Replace(result, "[", "^b")
++    result = Replace(result, "]", "^d")
++    result = Replace(result, """", "^q")
++    result = Replace(result, vbCr, "^r")
++    result = Replace(result, vbLf, "^n")
++    result = Replace(result, vbTab, "^t")
++
++    EscapeLedgerText = result
++End Function
++
++Private Function UnescapeLedgerText(ByVal sourceText As String) As String
++    Dim result As String
++    Dim currentChar As String
++    Dim i As Long
++
++    i = 1
++    Do While i <= Len(sourceText)
++        currentChar = Mid$(sourceText, i, 1)
++        If currentChar = "^" And i < Len(sourceText) Then
++            i = i + 1
++            Select Case Mid$(sourceText, i, 1)
++                Case "^"
++                    result = result & "^"
++                Case "p"
++                    result = result & WRITEBACK_LEDGER_SEPARATOR
++                Case "b"
++                    result = result & "["
++                Case "d"
++                    result = result & "]"
++                Case "q"
++                    result = result & """"
++                Case "r"
++                    result = result & vbCr
++                Case "n"
++                    result = result & vbLf
++                Case "t"
++                    result = result & vbTab
++                Case Else
++                    result = result & "^" & Mid$(sourceText, i, 1)
++            End Select
++        Else
++            result = result & currentChar
++        End If
++        i = i + 1
++    Loop
++
++    UnescapeLedgerText = result
++End Function
++
++Private Function HexEncodeText(ByVal sourceText As String) As String
++    Dim result As String
++    Dim characterCode As Long
++    Dim i As Long
++
++    For i = 1 To Len(sourceText)
++        characterCode = AscW(Mid$(sourceText, i, 1))
++        If characterCode < 0 Then characterCode = characterCode + 65536
++        result = result & Right$("0000" & Hex$(characterCode), 4)
++    Next i
++
++    HexEncodeText = result
++End Function
++
++Private Function HexDecodeText(ByVal hexText As String) As String
++    Dim result As String
++    Dim unitValue As Long
++    Dim i As Long
++
++    If Len(hexText) = 0 Then Exit Function
++    If Len(hexText) Mod 4 <> 0 Then Exit Function
++
++    For i = 1 To Len(hexText) Step 4
++        If Not TryParseHexValue(Mid$(hexText, i, 4), unitValue) Then Exit Function
++        ' ChrW 只接受 Integer 范围，超出部分按补码还原
++        If unitValue > 32767 Then unitValue = unitValue - 65536
++        result = result & ChrW$(unitValue)
++    Next i
++
++    HexDecodeText = result
++End Function
++
++' 解析十六进制串；出现非法字符一律判为不属于台账，不抛错
++Private Function TryParseHexValue( _
++    ByVal hexText As String, _
++    ByRef parsedValue As Long) As Boolean
++
++    Dim characterCode As Long
++    Dim i As Long
++
++    If Len(hexText) = 0 Or Len(hexText) > 8 Then Exit Function
++    For i = 1 To Len(hexText)
++        characterCode = AscW(UCase$(Mid$(hexText, i, 1)))
++        If Not ((characterCode >= 48 And characterCode <= 57) Or _
++                (characterCode >= 65 And characterCode <= 70)) Then Exit Function
++    Next i
++
++    parsedValue = CLng("&H" & hexText)
++    TryParseHexValue = True
++End Function
++
++Private Function SafeDefinedNameText(ByVal definedName As Name) As String
++    On Error Resume Next
++    SafeDefinedNameText = CStr(definedName.Name)
++    If Err.Number <> 0 Then
++        Err.Clear
++        SafeDefinedNameText = vbNullString
++    End If
++    On Error GoTo 0
++End Function
++
++' 取定义名称里保存的文本载荷：RefersTo 形如 ="..."，按 Excel 规则还原成对的双引号
++Private Function SafeDefinedNameTextValue(ByVal definedName As Name) As String
++    Dim formulaText As String
++
++    On Error Resume Next
++    formulaText = CStr(definedName.RefersTo)
++    If Err.Number <> 0 Then
++        Err.Clear
++        formulaText = vbNullString
++    End If
++    On Error GoTo 0
++
++    formulaText = Trim$(formulaText)
++    If Left$(formulaText, 1) = "=" Then formulaText = Mid$(formulaText, 2)
++    If Len(formulaText) < 2 Then Exit Function
++    If Left$(formulaText, 1) <> """" Or Right$(formulaText, 1) <> """" Then Exit Function
++
++    formulaText = Mid$(formulaText, 2, Len(formulaText) - 2)
++    SafeDefinedNameTextValue = Replace(formulaText, """""", """")
++End Function
++
++' 读取单元格的日期序列号：错误值、文本和空单元格一律视为不可比较
++Private Function TryReadCellDateSerial( _
++    ByVal cell As Range, _
++    ByRef serialValue As Double) As Boolean
++
++    Dim cellValue As Variant
++
++    If cell Is Nothing Then Exit Function
++
++    On Error GoTo ReadFailed
++    If IsError(cell.Value2) Then Exit Function
++    cellValue = cell.Value2
++    If IsEmpty(cellValue) Then Exit Function
++
++    Select Case VarType(cellValue)
++        Case vbDouble, vbSingle, vbLong, vbInteger, vbCurrency, vbDecimal, vbDate
++            serialValue = CDbl(cellValue)
++            TryReadCellDateSerial = True
++    End Select
++    Exit Function
++
++ReadFailed:
++    TryReadCellDateSerial = False
++End Function
++
+ ' ============ 区段表头定位（票据 02） ============
+ 
+ ' 解析区段内的设备编号列、设备名称列和有效期表头，按区段缓存，避免逐行全列扫描
+@@ -1721,7 +2307,7 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
+         BuildMatchedRecordText(result) & _
+         DecodeU("6570,636E,6765,6E90,FF1A") & _
+         BuildAdapterSourceDescription(result) & "; "
+-    ' 共享记录单：本轮已由其他报告写回的单元格，写明是谁更新的、从什么改成什么
++    ' 共享记录单：已由其他报告写回的单元格，写明是谁更新的、从什么改成什么
+     If result.Exists("SharedUpdateNote") Then
+         If Len(CStr(result("SharedUpdateNote"))) > 0 Then
+             sb = sb & CStr(result("SharedUpdateNote")) & "; "
+diff --git a/modDeviceExpiryRefreshSelfTest.bas b/modDeviceExpiryRefreshSelfTest.bas
+index 342a419..3dbfce9 100644
+--- a/modDeviceExpiryRefreshSelfTest.bas
++++ b/modDeviceExpiryRefreshSelfTest.bas
+@@ -722,6 +722,34 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
+     AssertTest InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
+         "先晚后早：记录须写明本轮由哪份报告更新，当前=" & summaryText
+     AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "先晚后早：较晚报告写回的有效期应保留"
++
++    ' 下一轮校对：轮次状态已清空，单元格里是新有效期，较早报告不会再被判为过期，
++    ' 只有工作簿写回台账能让它继续按自身试验结束日复判（审查 2026-09-16 第 1 项）
++    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
++    modQueryAdapter.BeginControlledWritebackFixture
++    secondRoundRow = outputRow
++    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
++        Date - 1, outputRow, issueLog, issueCount)
++    AssertTest deviceRefreshResult, "跨轮：下一轮校对必须保留较早报告的阻断"
++    AssertTest outputRow > secondRoundRow, "跨轮：下一轮仍须登记一条复判记录"
++    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
++        "跨轮：复判走台账，不应重新发起查询，当前 = " & _
++        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
++    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
++    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0 And _
++        InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
++        "跨轮：记录须写明由 R-LATE 更新且仍标记检测时已过期，当前=" & summaryText
++    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "跨轮：不得改动已写回的有效期"
++
++    ' 有效期被人工改过之后台账失效：不得再凭旧依据阻断
++    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
++    modQueryAdapter.BeginControlledWritebackFixture
++    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Value = DateSerial(2030, 1, 1)
++    secondRoundRow = outputRow
++    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
++        Date - 1, outputRow, issueLog, issueCount)
++    AssertTest Not deviceRefreshResult, "台账失效：单元格被改过后不得再按旧依据阻断"
++    AssertTest outputRow = secondRoundRow, "台账失效：不应再登记共享判定记录"
+     CloseFixture fixtureWorkbook
+ 
+     ' ------- 测试 F：共享记录单先早后晚——结论与正序一致 ----------------
+diff --git a/modEmissionReportCore.bas b/modEmissionReportCore.bas
+index 677a8ed..1c7d773 100644
+--- a/modEmissionReportCore.bas
++++ b/modEmissionReportCore.bas
+@@ -4033,6 +4033,7 @@ Private Function BuildReportProofreadingFormulaSignature( _
+     Dim signatureValue As Double
+     Dim cellCount As Long
+     Dim scannedCells As Double
++    Dim signatureIncomplete As Boolean
+ 
+     If wb Is Nothing Then Exit Function
+ 
+@@ -4045,7 +4046,7 @@ Private Function BuildReportProofreadingFormulaSignature( _
+             signatureValue = HashReportProofreadingText(signatureValue, ws.Name)
+             signatureValue = HashReportProofreadingText(signatureValue, CStr(ws.Visible))
+             signatureValue = HashReportProofreadingScopeState( _
+-                ws, signatureValue, scannedCells)
++                ws, signatureValue, scannedCells, signatureIncomplete)
+             Set formulaCells = Nothing
+             On Error Resume Next
+             Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
+@@ -4069,6 +4070,11 @@ Private Function BuildReportProofreadingFormulaSignature( _
+         End If
+     Next ws
+ 
++    ' 扫描被截断或中途出错时签名已不能代表实际内容：返回空串表示"不可缓存"，
++    ' 由 IsReportProofreadingRequired 强制重新校对。否则超限区域只剩一个固定标记，
++    ' 把普通数字改成日期格式这类不触发单元格事件的修改会继续沿用上一次结论。
++    If signatureIncomplete Then Exit Function
++
+     BuildReportProofreadingFormulaSignature = CStr(cellCount) & ":" & _
+         Format$(signatureValue, "0")
+     Exit Function
+@@ -4081,10 +4087,13 @@ End Function
+ ' 打印区域调整、行列显隐（含筛选）和纯格式修改都不会触发单元格修改事件，
+ ' 因此必须由缓存签名自己纳入这些状态：否则取消隐藏过期设备行之后，
+ ' 上一次"零错误"的结论会被继续复用，新纳入范围的设备不再复查。
++' signatureIncomplete 为"本次签名不可代表实际内容"的出参：区域块数或单元格数
++' 超限、以及扫描中途出错时置 True，调用方据此把整个签名判为不可缓存。
+ Private Function HashReportProofreadingScopeState( _
+     ByVal ws As Worksheet, _
+     ByVal currentValue As Double, _
+-    ByRef scannedCells As Double) As Double
++    ByRef scannedCells As Double, _
++    ByRef signatureIncomplete As Boolean) As Double
+ 
+     Dim outputRange As Range
+     Dim visibleCells As Range
+@@ -4111,7 +4120,7 @@ Private Function HashReportProofreadingScopeState( _
+     ' 行列数相乘按 Double 计算，避免整表区域的单元格数超出 Long 范围。
+     If CDbl(outputRange.Rows.Count) * CDbl(outputRange.Columns.Count) = 1# Then
+         HashReportProofreadingScopeState = HashReportProofreadingScopeCellTypes( _
+-            outputRange, currentValue, scannedCells)
++            outputRange, currentValue, scannedCells, signatureIncomplete)
+         Exit Function
+     End If
+ 
+@@ -4132,6 +4141,8 @@ Private Function HashReportProofreadingScopeState( _
+ 
+     For areaIndex = 1 To visibleCells.Areas.Count
+         If areaIndex > PROOF_SCOPE_MAX_AREAS Then
++            ' 截断标记对所有未扫描区域都一样，无法反映其中的变化
++            signatureIncomplete = True
+             currentValue = HashReportProofreadingText(currentValue, "AREACAP")
+             Exit For
+         End If
+@@ -4141,13 +4152,14 @@ Private Function HashReportProofreadingScopeState( _
+             CStr(oneArea.Row) & ":" & CStr(oneArea.Column) & ":" & _
+             CStr(oneArea.Rows.Count) & ":" & CStr(oneArea.Columns.Count))
+         currentValue = HashReportProofreadingScopeCellTypes( _
+-            oneArea, currentValue, scannedCells)
++            oneArea, currentValue, scannedCells, signatureIncomplete)
+     Next areaIndex
+ 
+     HashReportProofreadingScopeState = currentValue
+     Exit Function
+ 
+ ScopeUnavailable:
++    signatureIncomplete = True
+     HashReportProofreadingScopeState = _
+         HashReportProofreadingText(currentValue, "SCOPEERROR")
+ End Function
+@@ -4158,7 +4170,8 @@ End Function
+ Private Function HashReportProofreadingScopeCellTypes( _
+     ByVal targetArea As Range, _
+     ByVal currentValue As Double, _
+-    ByRef scannedCells As Double) As Double
++    ByRef scannedCells As Double, _
++    ByRef signatureIncomplete As Boolean) As Double
+ 
+     Dim areaValues As Variant
+     Dim areaCellCount As Double
+@@ -4172,6 +4185,8 @@ Private Function HashReportProofreadingScopeCellTypes( _
+ 
+     areaCellCount = CDbl(targetArea.Rows.Count) * CDbl(targetArea.Columns.Count)
+     If scannedCells + areaCellCount > PROOF_SCOPE_MAX_CELLS Then
++        ' 超出扫描额度的区域没有登记任何日期格式，纯格式修改就看不出来
++        signatureIncomplete = True
+         HashReportProofreadingScopeCellTypes = _
+             HashReportProofreadingText(currentValue, "FMTCAP")
+         Exit Function
+@@ -4200,6 +4215,7 @@ Private Function HashReportProofreadingScopeCellTypes( _
+     Exit Function
+ 
+ CellTypesUnavailable:
++    signatureIncomplete = True
+     HashReportProofreadingScopeCellTypes = _
+         HashReportProofreadingText(currentValue, "FMTERROR")
+ End Function
+@@ -4459,6 +4475,22 @@ Public Function RunReportProofreadingCacheSelfTests() As String
+         U("6570,503C,6539,6210,65E5,671F,683C,5F0F,540E,5FC5,987B,91CD,65B0,8BC6,522B,6709,6548,671F,3002")
+     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+ 
++    ' 打印区域超出扫描额度时，超限区段只留一个固定截断标记，签名不再代表实际内容；
++    ' 纯格式修改不触发单元格事件，继续复用上一次结论就会漏掉新识别出来的有效期。
++    fixtureSheet.PageSetup.PrintArea = "$A$1:$CV$2500"
++    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
++    AssertProofreadingCacheCondition _
++        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
++        U("626B,63CF,989D,5EA6,7528,5C3D,540E,7B7E,540D,4E0D,53EF,590D,7528,FF0C") & _
++        U("5FC5,987B,91CD,65B0,6821,5BF9,3002")
++
++    fixtureSheet.PageSetup.PrintArea = vbNullString
++    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
++    AssertProofreadingCacheCondition _
++        Not IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
++        U("6253,5370,533A,57DF,6062,590D,6B63,5E38,540E") & _
++        U("6821,5BF9,7ED3,679C,5E94,91CD,65B0,53EF,7F13,5B58,3002")
++
+     proofSheet.Range("D5").Value2 = U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0")
+     proofSheet.Range("G5").Value2 = U("9519,8BEF")
+     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"

@@ -722,6 +722,310 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
         "先晚后早：记录须写明本轮由哪份报告更新，当前=" & summaryText
     AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "先晚后早：较晚报告写回的有效期应保留"
+
+    ' 下一轮校对：轮次状态已清空，单元格里是新有效期，较早报告不会再被判为过期，
+    ' 只有工作簿写回台账能让它继续按自身试验结束日复判（审查 2026-09-16 第 1 项）
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "跨轮：下一轮校对必须保留较早报告的阻断"
+    AssertTest outputRow > secondRoundRow, "跨轮：下一轮仍须登记一条复判记录"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "跨轮：复判走台账，不应重新发起查询，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "R-LATE", vbTextCompare) > 0, _
+        "跨轮：记录须写明由 R-LATE 更新且仍标记检测时已过期，当前=" & summaryText
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, "跨轮：不得改动已写回的有效期"
+
+    ' 有效期被人工改过之后台账失效：不得再凭旧依据阻断
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Value = DateSerial(2030, 1, 1)
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "台账失效：单元格被改过后不得再按旧依据阻断"
+    AssertTest outputRow = secondRoundRow, "台账失效：不应再登记共享判定记录"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E2：结构调整不等于人工修改——插行、改名后仍保留阻断 ----------------
+    ' 审查 2026-09-16 第 1 项：台账位置改由随结构调整的锚点引用给出
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        Date, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "插行：较晚报告应先写回新有效期"
+
+    ' 设备上方插入一行：设备与有效期都没有变，只是整行下移
+    recordSheet.Rows(2).Insert
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "插行：位置下移不得让较早报告的阻断丢失"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "插行：复判走台账，不应重新发起查询，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "E").Value2)
+    AssertTest InStr(1, summaryText, "C3", vbTextCompare) > 0, _
+        "插行：记录位置须跟到当前单元格，当前=" & summaryText
+    AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, "插行：不得改动已写回的有效期"
+
+    ' 工作表改名：台账键里登记的表名已失效，位置仍须由锚点给出
+    recordSheet.Name = "新记录单"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "改名：工作表改名不得让较早报告的阻断丢失"
+    AssertTest outputRow > secondRoundRow, "改名：仍须登记一条复判记录"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E3：历史台账不得绕过当前校对范围 ----------------
+    ' 审查 2026-09-16 第 3 项：复判复用设备扫描的隐藏行列与有效输出范围口径
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        Date, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "范围：较晚报告应先写回新有效期"
+
+    ' 设备行隐藏：隐藏行不参与校对，历史记录同样不得产生结论
+    recordSheet.Rows(2).Hidden = True
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "隐藏行：隐藏的设备行不得凭台账阻断"
+    AssertTest outputRow = secondRoundRow, "隐藏行：不应登记共享判定记录"
+    recordSheet.Rows(2).Hidden = False
+
+    ' 打印范围排除有效期列：该单元格已不在有效输出范围内
+    recordSheet.PageSetup.PrintArea = "$A$1:$B$20"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "打印范围：有效期列被排除后不得凭台账阻断"
+    AssertTest outputRow = secondRoundRow, "打印范围：不应登记共享判定记录"
+
+    ' 恢复范围后台账仍在：结论跟着校对范围回来，不是被永久丢弃
+    recordSheet.PageSetup.PrintArea = vbNullString
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "范围恢复：重新进入校对范围后必须恢复阻断"
+    AssertTest outputRow > secondRoundRow, "范围恢复：须重新登记复判记录"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E4：1904 日期系统工作簿——台账跨轮仍然有效 ----------------
+    ' 审查 2026-09-16 第 2 项：单元格序列须换算到 VBA 日期基准再与台账比较
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2023, 1, 1), True)
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        Date, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "1904：较晚报告应先写回新有效期"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "1904：写回的有效期应为新日期"
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "1904：日期基准不同不得让台账失效，必须保留阻断"
+    AssertTest outputRow > secondRoundRow, "1904：仍须登记一条复判记录"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "1904：复判走台账，不应重新发起查询，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E5：设备更换——不得继续套用旧设备的校准依据 ----------------
+    ' 审查 2026-09-16 第 4 项：台账复判须按当前行重新核对设备编号
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE", _
+        Date, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "换设备：较晚报告应先写回新有效期"
+
+    ' 同一行换成另一台设备，有效期数值保持不变——只比日期是看不出来的
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "NEW-DEVICE"
+    recordSheet.Range(FIXTURE_NAME_COL & "2").Value2 = "替换设备"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "换设备：不得按旧设备的校准依据阻断"
+    AssertTest outputRow = secondRoundRow, "换设备：不应登记旧设备的共享判定记录"
+
+    ' 设备名称被清空：该行已不是需校验的设备行，历史记录同样不得产生结论
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "DEV-LATE-CAL"
+    recordSheet.Range(FIXTURE_NAME_COL & "2").ClearContents
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "名称清空：该行不再参与校准判定，不得阻断"
+    AssertTest outputRow = secondRoundRow, "名称清空：不应登记共享判定记录"
+
+    ' 换回原设备：同一台设备的历史校准依据仍然成立
+    recordSheet.Range(FIXTURE_NAME_COL & "2").Value2 = "电子天平"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "换回原设备：历史校准依据仍须保留阻断"
+    AssertTest outputRow > secondRoundRow, "换回原设备：须重新登记复判记录"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "换回原设备：复判走台账，不应重新发起查询，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E6：同一套 RDE 设备换部件行——主机前缀不变，阻断不得丢 ----------------
+    ' 审查 2026-09-16 第 1 项：台账身份按“这一行现在会用哪个编号去查”判定，
+    ' RDE 区段同一套 PEMS 的各部件行解析出同一主机前缀，共用同一份校准依据
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-LATE-CAL-GS", "车载式排放气体分析仪", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-LATE", _
+        Date, "RDE", outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "RDE 换部件：较晚报告应先按主机前缀写回新有效期"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "RDE 换部件：应写回前缀查询到的有效期"
+
+    ' 同一行改填同一套设备的另一个部件编号：主机前缀没变，校准依据仍是同一份
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "DEV-LATE-CAL-PN"
+    recordSheet.Range(FIXTURE_NAME_COL & "2").Value2 = "车载式排放PN测试仪"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-EARLY", _
+        Date - 1, "RDE", outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, _
+        "RDE 换部件：同一套设备换部件编号不得让较早报告的阻断丢失"
+    AssertTest outputRow > secondRoundRow, "RDE 换部件：仍须登记一条复判记录"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "RDE 换部件：复判走台账，不应重新发起查询，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "RDE 换部件：须仍标记检测时已过期，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "设备：DEV-LATE-CAL-PN;", vbTextCompare) > 0, _
+        "RDE 换部件：记录须写当前行读到的出厂编号，当前=" & summaryText
+
+    ' 换成另一套设备：主机前缀变了，旧依据不再成立
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "OTHER-SET-PN"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-EARLY", _
+        Date - 1, "RDE", outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, _
+        "RDE 换整套：主机前缀不同不得沿用旧设备的校准依据"
+    AssertTest outputRow = secondRoundRow, "RDE 换整套：不应登记旧设备的共享判定记录"
+
+    ' 非 RDE 区段：同样的两个编号不归组，仍按整串出厂编号比对
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "DEV-LATE-CAL-PN"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-PLAIN-EARLY", _
+        Date - 1, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, _
+        "非 RDE 区段：前缀归组规则不生效，整串编号不同不得沿用旧依据"
+    AssertTest outputRow = secondRoundRow, "非 RDE 区段：不应登记共享判定记录"
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E7：同一单元格多次自动更新——按试验结束日挑校准区间 ----------------
+    ' 审查 2026-09-16 第 2 项：只保留最新一次校准区间，会把试验结束日落在更早区间里的
+    ' 报告误判为检测时已过期。DEV-RECAL 夹具先后给出两段区间：
+    '   第一段 2024-01-01 校准，有效期 2025-12-31
+    '   第二段 2026-03-01 校准，有效期 2028-12-31
+    modDeviceExpiryRefresh.ResetControlledRecalFixture
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-RECAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    ' 第一次自动更新：试验结束日落在第一段区间里
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-FIRST", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "多次更新：第一段区间覆盖首份报告，不应阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "多次更新：应写回第一段区间的有效期"
+
+    ' 第二次自动更新：设备重新校准，同一单元格被改写成第二段区间的有效期
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-SECOND", _
+        DateSerial(2027, 6, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "多次更新：第二段区间覆盖第二份报告，不应阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2028, 12, 31), _
+        "多次更新：应写回第二段区间的有效期"
+
+    ' 复判试验结束日落在第一段区间里的报告：不得拿第二次校准日期判它过期
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-MIDDLE", _
+        DateSerial(2025, 6, 2), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, _
+        "多次更新：试验结束日落在第一段区间内，设备检测当日有效，不得阻断"
+    AssertTest outputRow > secondRoundRow, "多次更新：仍须登记一条复判记录"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) = 0, _
+        "多次更新：不得按第二次校准日期判为检测时已过期，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "R-FIRST", vbTextCompare) > 0, _
+        "多次更新：记录须写明依据的是 R-FIRST 那次更新，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2028-12-31", vbTextCompare) > 0, _
+        "多次更新：记录须补一句单元格现值，当前=" & summaryText
+
+    ' 两段区间之间的空档：设备当时确实没有有效校准，仍须阻断
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-GAP", _
+        DateSerial(2026, 1, 15), outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, _
+        "多次更新：试验结束日落在两段区间的空档里，必须阻断"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "多次更新：空档须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "多次更新：复判走台账，不应重新发起查询，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     CloseFixture fixtureWorkbook
 
     ' ------- 测试 F：共享记录单先早后晚——结论与正序一致 ----------------
@@ -1291,13 +1595,16 @@ End Function
 Private Function CreateDeviceFixture( _
     ByVal deviceNumberValue As String, _
     ByVal deviceNameValue As String, _
-    ByVal expiryDate As Date) As Workbook
+    ByVal expiryDate As Date, _
+    Optional ByVal useDate1904 As Boolean = False) As Workbook
 
     Dim wb As Workbook
     Dim recordWs As Worksheet
     Dim reportWs As Worksheet
 
     Set wb = Workbooks.Add(xlWBATWorksheet)
+    ' 日期基准必须在写入任何日期之前切换，否则已有单元格会跟着位移
+    If useDate1904 Then wb.Date1904 = True
 
     Set recordWs = wb.Worksheets(1)
     recordWs.Name = "记录单"

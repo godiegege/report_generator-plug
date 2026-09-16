@@ -4033,6 +4033,7 @@ Private Function BuildReportProofreadingFormulaSignature( _
     Dim signatureValue As Double
     Dim cellCount As Long
     Dim scannedCells As Double
+    Dim signatureIncomplete As Boolean
 
     If wb Is Nothing Then Exit Function
 
@@ -4045,7 +4046,7 @@ Private Function BuildReportProofreadingFormulaSignature( _
             signatureValue = HashReportProofreadingText(signatureValue, ws.Name)
             signatureValue = HashReportProofreadingText(signatureValue, CStr(ws.Visible))
             signatureValue = HashReportProofreadingScopeState( _
-                ws, signatureValue, scannedCells)
+                ws, signatureValue, scannedCells, signatureIncomplete)
             Set formulaCells = Nothing
             On Error Resume Next
             Set formulaCells = ws.UsedRange.SpecialCells(xlCellTypeFormulas)
@@ -4069,6 +4070,11 @@ Private Function BuildReportProofreadingFormulaSignature( _
         End If
     Next ws
 
+    ' 扫描被截断或中途出错时签名已不能代表实际内容：返回空串表示"不可缓存"，
+    ' 由 IsReportProofreadingRequired 强制重新校对。否则超限区域只剩一个固定标记，
+    ' 把普通数字改成日期格式这类不触发单元格事件的修改会继续沿用上一次结论。
+    If signatureIncomplete Then Exit Function
+
     BuildReportProofreadingFormulaSignature = CStr(cellCount) & ":" & _
         Format$(signatureValue, "0")
     Exit Function
@@ -4081,10 +4087,13 @@ End Function
 ' 打印区域调整、行列显隐（含筛选）和纯格式修改都不会触发单元格修改事件，
 ' 因此必须由缓存签名自己纳入这些状态：否则取消隐藏过期设备行之后，
 ' 上一次"零错误"的结论会被继续复用，新纳入范围的设备不再复查。
+' signatureIncomplete 为"本次签名不可代表实际内容"的出参：区域块数或单元格数
+' 超限、以及扫描中途出错时置 True，调用方据此把整个签名判为不可缓存。
 Private Function HashReportProofreadingScopeState( _
     ByVal ws As Worksheet, _
     ByVal currentValue As Double, _
-    ByRef scannedCells As Double) As Double
+    ByRef scannedCells As Double, _
+    ByRef signatureIncomplete As Boolean) As Double
 
     Dim outputRange As Range
     Dim visibleCells As Range
@@ -4111,7 +4120,7 @@ Private Function HashReportProofreadingScopeState( _
     ' 行列数相乘按 Double 计算，避免整表区域的单元格数超出 Long 范围。
     If CDbl(outputRange.Rows.Count) * CDbl(outputRange.Columns.Count) = 1# Then
         HashReportProofreadingScopeState = HashReportProofreadingScopeCellTypes( _
-            outputRange, currentValue, scannedCells)
+            outputRange, currentValue, scannedCells, signatureIncomplete)
         Exit Function
     End If
 
@@ -4132,6 +4141,8 @@ Private Function HashReportProofreadingScopeState( _
 
     For areaIndex = 1 To visibleCells.Areas.Count
         If areaIndex > PROOF_SCOPE_MAX_AREAS Then
+            ' 截断标记对所有未扫描区域都一样，无法反映其中的变化
+            signatureIncomplete = True
             currentValue = HashReportProofreadingText(currentValue, "AREACAP")
             Exit For
         End If
@@ -4141,13 +4152,14 @@ Private Function HashReportProofreadingScopeState( _
             CStr(oneArea.Row) & ":" & CStr(oneArea.Column) & ":" & _
             CStr(oneArea.Rows.Count) & ":" & CStr(oneArea.Columns.Count))
         currentValue = HashReportProofreadingScopeCellTypes( _
-            oneArea, currentValue, scannedCells)
+            oneArea, currentValue, scannedCells, signatureIncomplete)
     Next areaIndex
 
     HashReportProofreadingScopeState = currentValue
     Exit Function
 
 ScopeUnavailable:
+    signatureIncomplete = True
     HashReportProofreadingScopeState = _
         HashReportProofreadingText(currentValue, "SCOPEERROR")
 End Function
@@ -4158,7 +4170,8 @@ End Function
 Private Function HashReportProofreadingScopeCellTypes( _
     ByVal targetArea As Range, _
     ByVal currentValue As Double, _
-    ByRef scannedCells As Double) As Double
+    ByRef scannedCells As Double, _
+    ByRef signatureIncomplete As Boolean) As Double
 
     Dim areaValues As Variant
     Dim areaCellCount As Double
@@ -4172,6 +4185,8 @@ Private Function HashReportProofreadingScopeCellTypes( _
 
     areaCellCount = CDbl(targetArea.Rows.Count) * CDbl(targetArea.Columns.Count)
     If scannedCells + areaCellCount > PROOF_SCOPE_MAX_CELLS Then
+        ' 超出扫描额度的区域没有登记任何日期格式，纯格式修改就看不出来
+        signatureIncomplete = True
         HashReportProofreadingScopeCellTypes = _
             HashReportProofreadingText(currentValue, "FMTCAP")
         Exit Function
@@ -4200,6 +4215,7 @@ Private Function HashReportProofreadingScopeCellTypes( _
     Exit Function
 
 CellTypesUnavailable:
+    signatureIncomplete = True
     HashReportProofreadingScopeCellTypes = _
         HashReportProofreadingText(currentValue, "FMTERROR")
 End Function
@@ -4458,6 +4474,22 @@ Public Function RunReportProofreadingCacheSelfTests() As String
         IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
         U("6570,503C,6539,6210,65E5,671F,683C,5F0F,540E,5FC5,987B,91CD,65B0,8BC6,522B,6709,6548,671F,3002")
     MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+
+    ' 打印区域超出扫描额度时，超限区段只留一个固定截断标记，签名不再代表实际内容；
+    ' 纯格式修改不触发单元格事件，继续复用上一次结论就会漏掉新识别出来的有效期。
+    fixtureSheet.PageSetup.PrintArea = "$A$1:$CV$2500"
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    AssertProofreadingCacheCondition _
+        IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        U("626B,63CF,989D,5EA6,7528,5C3D,540E,7B7E,540D,4E0D,53EF,590D,7528,FF0C") & _
+        U("5FC5,987B,91CD,65B0,6821,5BF9,3002")
+
+    fixtureSheet.PageSetup.PrintArea = vbNullString
+    MarkReportProofreadingCompleted fixtureWorkbook, "ReportA"
+    AssertProofreadingCacheCondition _
+        Not IsReportProofreadingRequired(fixtureWorkbook, "ReportA"), _
+        U("6253,5370,533A,57DF,6062,590D,6B63,5E38,540E") & _
+        U("6821,5BF9,7ED3,679C,5E94,91CD,65B0,53EF,7F13,5B58,3002")
 
     proofSheet.Range("D5").Value2 = U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0")
     proofSheet.Range("G5").Value2 = U("9519,8BEF")

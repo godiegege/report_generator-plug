@@ -1,0 +1,22 @@
+﻿[
+    {
+        "test":  "Round3DeviceReplaceProbe",
+        "result":  "deviceAIssues=1;deviceACell=2025-12-31;deviceBIssues=1;deviceBCell=2027-09-16;earlyBIssues=1;earlyBBlocked=True;earlyBExpiredMark=True;earlyBDevice=True"
+    },
+    {
+        "test":  "Round3DeviceChangeWithoutExpiryResetProbe",
+        "result":  "step1_cellC2=2025-12-31;issues=1;queries=1;finalC2=2025-12-31;blocked=True;expiredMark=True;device=True"
+    },
+    {
+        "test":  "Round3IntervalAuditProbe",
+        "result":  "firstCell=2025-12-31;secondCell=2028-12-31;firstIntervalActual=2023-01-01 → 2025-12-31;firstIntervalNoteCorrect=True;firstIntervalCurrentValNote=True;secondIntervalActual=2025-12-31 → 2028-12-31;secondIntervalNoOldYear=True;secondIntervalNoteCorrect=True"
+    },
+    {
+        "test":  "Round3ReopenProbe",
+        "result":  "reopenedIssues=1;reopenedBlocked=True;reopenedExpiredMark=True;reopenedDevice=True;reopenedQueries=0"
+    },
+    {
+        "test":  "Round3SameDateReplaceProbe",
+        "result":  "step1_cell=2027-09-16;step2_issues=1;step2_queries=1;step3_issues=1;step3_queries=0;step3_blocked=False;reopen_issues=1;reopen_queries=0;reopen_blocked=False"
+    }
+]

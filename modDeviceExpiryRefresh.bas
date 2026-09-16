@@ -284,12 +284,14 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Set ExecuteDeviceExpiryRefresh = issues
 
     EnsureRoundState
+    ' 提前载入工作簿台账：扫描区段时需检测单元格是否残留旧设备写回的未来有效期
+    EnsureWorkbookLedgerLoaded recordWs.Parent
 
     ' 第一步：收集本节中所有过期设备及编号
     Set expiredDevices = CollectExpiredDevicesInSection( _
         recordWs, sectionStartRow, sectionEndRow, _
         reportSheetName, reportNumber, reportTestEnd, _
-        scanWindowTruncated, scanTimedOut)
+        scanWindowTruncated, scanTimedOut, recordFormCategory)
 
     ' 校对入口会对同一区段另跑一遍有效期校验扫描并自行登记这两条诊断，
     ' 由调用方关掉这里的登记，避免同一区段出现两条相同的截断/超时结果。
@@ -411,12 +413,47 @@ Private Function RoundCellKeyFromParts( _
     RoundCellKeyFromParts = workbookName & "|" & sheetName & "|" & cellAddress
 End Function
 
-' 写回登记：共享记录单的同一单元格被一份报告更新后，其他报告从单元格看不到原来的
-' 过期日期，因此把原日期与查询依据同时留在轮次状态和工作簿台账里，
+' 稳定设备身份比对：
+'   - RDE 区段使用查询前缀（QueryNumber 为主机编号，VMJ9GFUB-GS 与 VMJ9GFUB-PN 属于同一套设备）；
+'   - 普通设备使用出厂编号（DeviceNumber，无 QueryNumber 时亦回退到 DeviceNumber）。
+' 身份相同时视为同一设备（累加校准区间、保留最早原日期）；身份不同时清空区间、重置原日期。
+Private Function IsSameDeviceIdentity( _
+    ByVal entry As Object, _
+    ByVal result As Object) As Boolean
+
+    Dim oldId As String
+    Dim newId As String
+
+    If entry Is Nothing Or result Is Nothing Then Exit Function
+
+    oldId = LedgerOptionalText(entry, "QueryNumber")
+    If oldId = vbNullString And entry.Exists("DeviceNumber") Then
+        oldId = CStr(entry("DeviceNumber"))
+    End If
+
+    If result.Exists("QueryNumber") Then
+        newId = CStr(result("QueryNumber"))
+    End If
+    If newId = vbNullString And result.Exists("DeviceNumber") Then
+        newId = CStr(result("DeviceNumber"))
+    End If
+
+    If oldId = vbNullString Or newId = vbNullString Then Exit Function
+
+    IsSameDeviceIdentity = (StrComp(Trim$(oldId), Trim$(newId), vbTextCompare) = 0)
+End Function
+
+' 台账登记（已验证设备依据登记）：共享记录单的同一单元格无论是因为新日期写回（WS_WRITTEN），
+' 还是因同日期换设备校验成功（WS_SAME_DATE），都将已验证的设备身份、查询编号与本次校准依据
+' 登记到轮次状态和工作簿台账里，并持久化到工作簿隐藏定义名称。
+' 该逻辑与“是否物理写入单元格”解耦：即使单元格已有相同日期无需写回，新设备的有效依据同样必须绑定。
 ' 供其他报告按自身试验结束日重新判定，下一轮和重开工作簿后同样有效。
-' 同一单元格再次写回时，原日期保持最早一次的登记值；顶层的写回日期、有效期和校准
-' 日期跟到最新一次（单元格现值就是它），历次校准区间另行逐段留存供复判挑选。
-Private Sub RegisterRoundWrittenCell( _
+' 同一单元格再次更新时，若稳定设备身份未变（同设备重新校准，或 RDE 同套设备换部件），
+' 原日期保持最早一次的登记值；顶层的写回日期、有效期和校准日期跟到最新一次，
+' 历次校准区间逐段留存供复判挑选。
+' 若单元格更换了设备（稳定设备身份改变），则清空历史区间，重置原日期为本次写回前日期，
+' 并覆盖设备元数据，避免新设备误沿用旧设备的校准区间。
+Private Sub RegisterVerifiedDeviceLedger( _
     ByVal ws As Worksheet, _
     ByVal valueCell As Range, _
     ByVal deviceInfo As Object, _
@@ -424,6 +461,8 @@ Private Sub RegisterRoundWrittenCell( _
 
     Dim key As String
     Dim entry As Object
+    Dim isNewOrReplaced As Boolean
+    Dim isReplacedWithOldDate As Boolean
 
     EnsureRoundState
     ' 先载入台账：同一单元格此前已被自动更新过时，原日期要沿用最早那次的值，
@@ -432,15 +471,43 @@ Private Sub RegisterRoundWrittenCell( _
     key = RoundCellKey(ws, valueCell)
     If mRoundWrittenCells.Exists(key) Then
         Set entry = mRoundWrittenCells(key)
+        If Not IsSameDeviceIdentity(entry, result) Then
+            isNewOrReplaced = True
+        End If
     Else
         Set entry = CreateObject("Scripting.Dictionary")
         entry.CompareMode = vbTextCompare
-        entry("OriginalDate") = deviceInfo("ExpiryDate")
         mRoundWrittenCells.Add key, entry
+        isNewOrReplaced = True
     End If
+
+    If isNewOrReplaced Then
+        isReplacedWithOldDate = False
+        If deviceInfo.Exists("DeviceReplacedWithOldWrittenDate") Then
+            isReplacedWithOldDate = CBool(deviceInfo("DeviceReplacedWithOldWrittenDate"))
+        ElseIf entry.Exists("WrittenDate") Then
+            isReplacedWithOldDate = (DateDiff("d", CDate(deviceInfo("ExpiryDate")), CDate(entry("WrittenDate"))) = 0)
+        End If
+
+        If isReplacedWithOldDate And entry.Exists("OriginalDate") Then
+            ' 单元格系更换设备且残留旧写回日期：沿用此单元格最初的原日期，
+            ' 避免将旧设备自动写回的未来日期误当做新设备的原始日期
+        Else
+            entry("OriginalDate") = deviceInfo("ExpiryDate")
+        End If
+        Set entry("Intervals") = New Collection
+        If entry.Exists("ManagementNumber") Then entry.Remove "ManagementNumber"
+        If entry.Exists("MatchedFactoryNumber") Then entry.Remove "MatchedFactoryNumber"
+        If entry.Exists("QueryNumber") Then entry.Remove "QueryNumber"
+    End If
+
     entry("WrittenDate") = result("NewDate")
     entry("DeviceNumber") = CStr(result("DeviceNumber"))
-    If result.Exists("QueryNumber") Then entry("QueryNumber") = CStr(result("QueryNumber"))
+    If result.Exists("QueryNumber") Then
+        entry("QueryNumber") = CStr(result("QueryNumber"))
+    ElseIf entry.Exists("QueryNumber") Then
+        entry.Remove "QueryNumber"
+    End If
     entry("DeviceName") = CStr(result("DeviceName"))
     entry("CellAddress") = CStr(result("CellAddress"))
     entry("CellRange") = valueCell.Address(False, False)
@@ -458,19 +525,40 @@ Private Sub RegisterRoundWrittenCell( _
     entry("CalibrationDateAvailable") = result("CalibrationDateAvailable")
     entry("QueryTime") = result("QueryTime")
     entry("AdapterSource") = result("AdapterSource")
-    If result.Exists("ManagementNumber") Then _
+    If result.Exists("ManagementNumber") Then
         entry("ManagementNumber") = result("ManagementNumber")
-    If result.Exists("MatchedFactoryNumber") Then _
+    ElseIf entry.Exists("ManagementNumber") Then
+        entry.Remove "ManagementNumber"
+    End If
+    If result.Exists("MatchedFactoryNumber") Then
         entry("MatchedFactoryNumber") = result("MatchedFactoryNumber")
+    ElseIf entry.Exists("MatchedFactoryNumber") Then
+        entry.Remove "MatchedFactoryNumber"
+    End If
 
     ' 本次写回对应计量系统里一段独立的校准区间（最近校准日 → 查到的有效期）：
     ' 逐段留存，复判时才能按报告自身的试验结束日挑出当时真正生效的那一段。
+    ' 保存写回前日期与查询元数据快照，确保各区间审计信息独立准确。
     RegisterWrittenCellInterval entry, result("CalibrationDate"), _
         CBool(result("CalibrationDateAvailable")), CDate(result("SystemExpiryDate")), _
-        CDate(result("NewDate")), CStr(deviceInfo("ReportNumber"))
+        CDate(result("NewDate")), CStr(deviceInfo("ReportNumber")), _
+        deviceInfo("ExpiryDate"), result("QueryTime"), _
+        CStr(result("AdapterSource")), CStr(result("DeviceName")), _
+        LedgerOptionalText(result, "ManagementNumber"), _
+        LedgerOptionalText(result, "MatchedFactoryNumber")
 
     ' 同步写进工作簿台账：轮次状态下一轮就被清空，跨轮和重开后的复判只能靠它
     PersistWrittenCellEntry ws, valueCell, entry
+End Sub
+
+' 兼容别名：保留原接口名，直接转发到解耦后的台账登记方法
+Private Sub RegisterRoundWrittenCell( _
+    ByVal ws As Worksheet, _
+    ByVal valueCell As Range, _
+    ByVal deviceInfo As Object, _
+    ByVal result As Object)
+
+    RegisterVerifiedDeviceLedger ws, valueCell, deviceInfo, result
 End Sub
 
 ' 已被其他报告写回（本轮或此前若干轮）、对本报告已不显示为过期的单元格，
@@ -500,6 +588,7 @@ Private Sub AppendSharedWrittenCellVerdicts( _
     Dim currentDeviceNumber As String
     Dim i As Long
     Dim sameReport As Boolean
+    Dim sharedVerdict As Object
 
     EnsureRoundState
     ' 上一轮（或上一次打开工作簿）写回的单元格已经不再显示为过期，
@@ -544,9 +633,9 @@ Private Sub AppendSharedWrittenCellVerdicts( _
                                 vbTextCompare) = 0) And _
                             (DateDiff("d", CDate(entry("ReportTestEnd")), reportTestEnd) = 0)
                         If Not sameReport Then
-                            If CDate(entry("OriginalDate")) < reportTestEnd Then
-                                issues.Add BuildRefreshIssue( _
-                                    BuildSharedCellVerdict(entry, reportTestEnd))
+                            Set sharedVerdict = BuildSharedCellVerdict(entry, reportTestEnd)
+                            If CBool(sharedVerdict("Blocking")) Or (CDate(entry("OriginalDate")) < reportTestEnd) Then
+                                issues.Add BuildRefreshIssue(sharedVerdict)
                             End If
                         End If
                     End If
@@ -667,27 +756,53 @@ Private Function BuildSharedCellVerdict( _
             BuildCalibrationInterval(entry("CalibrationDate"), _
                 CBool(entry("CalibrationDateAvailable")), _
                 CDate(entry("SystemExpiryDate")), CDate(entry("WrittenDate")), _
-                CStr(entry("ReportNumber")))
+                CStr(entry("ReportNumber")), entry("OriginalDate"), _
+                entry("QueryTime"), LedgerOptionalText(entry, "AdapterSource"), _
+                LedgerOptionalText(entry, "DeviceName"), _
+                LedgerOptionalText(entry, "ManagementNumber"), _
+                LedgerOptionalText(entry, "MatchedFactoryNumber"))
     End If
 
     Set result = CreateObject("Scripting.Dictionary")
     result.CompareMode = vbTextCompare
     result("DeviceNumber") = CStr(entry("DeviceNumber"))
     If entry.Exists("QueryNumber") Then result("QueryNumber") = CStr(entry("QueryNumber"))
-    result("DeviceName") = CStr(entry("DeviceName"))
+    If interval.Exists("DeviceName") And Len(CStr(interval("DeviceName"))) > 0 Then
+        result("DeviceName") = CStr(interval("DeviceName"))
+    Else
+        result("DeviceName") = CStr(entry("DeviceName"))
+    End If
     result("CellAddress") = CStr(entry("CellAddress"))
-    result("OldDate") = entry("OriginalDate")
+    If interval.Exists("BeforeWrittenDate") And Not IsEmpty(interval("BeforeWrittenDate")) Then
+        result("OldDate") = interval("BeforeWrittenDate")
+    Else
+        result("OldDate") = entry("OriginalDate")
+    End If
     ' 新日期取选中区间那一次写回的有效期：它才是本报告试验结束日所依据的那一段
     result("NewDate") = interval("WrittenDate")
     result("ErrorMessage") = vbNullString
     result("StatusDetail") = vbNullString
     result("TimedOut") = False
-    result("QueryTime") = entry("QueryTime")
-    result("AdapterSource") = entry("AdapterSource")
-    If entry.Exists("ManagementNumber") Then _
+    If interval.Exists("QueryTime") And Not IsEmpty(interval("QueryTime")) Then
+        result("QueryTime") = interval("QueryTime")
+    Else
+        result("QueryTime") = entry("QueryTime")
+    End If
+    If interval.Exists("AdapterSource") And Len(CStr(interval("AdapterSource"))) > 0 Then
+        result("AdapterSource") = CStr(interval("AdapterSource"))
+    Else
+        result("AdapterSource") = CStr(entry("AdapterSource"))
+    End If
+    If interval.Exists("ManagementNumber") Then
+        result("ManagementNumber") = interval("ManagementNumber")
+    ElseIf entry.Exists("ManagementNumber") Then
         result("ManagementNumber") = entry("ManagementNumber")
-    If entry.Exists("MatchedFactoryNumber") Then _
+    End If
+    If interval.Exists("MatchedFactoryNumber") Then
+        result("MatchedFactoryNumber") = interval("MatchedFactoryNumber")
+    ElseIf entry.Exists("MatchedFactoryNumber") Then
         result("MatchedFactoryNumber") = entry("MatchedFactoryNumber")
+    End If
     result("TestEndDate") = reportTestEnd
     result("SystemExpiryDate") = interval("SystemExpiryDate")
     result("CalibrationDate") = interval("CalibrationDate")
@@ -710,14 +825,21 @@ End Function
 ' ============ 共享单元格的历次校准区间 ============
 
 ' 一段校准区间：计量系统某一次查询给出的“最近校准日 → 有效期”，外加那次写回的
-' 有效期和发起写回的报告编号。同一单元格被先后多份报告自动更新时，每次写回都对应
-' 这样一段独立依据；复判必须按报告自身的试验结束日挑段，不能一律用最新那一段。
+' 有效期、发起写回的报告编号，以及写回前日期、查询时间与来源元数据快照。
+' 同一单元格被先后多份报告自动更新时，每次写回都对应这样一段独立依据；
+' 复判必须按报告自身的试验结束日挑段，不能一律用最新那一段。
 Private Function BuildCalibrationInterval( _
     ByVal calibrationDate As Variant, _
     ByVal calibrationAvailable As Boolean, _
     ByVal systemExpiryDate As Date, _
     ByVal writtenDate As Date, _
-    ByVal reportNumber As String) As Object
+    ByVal reportNumber As String, _
+    Optional ByVal beforeWrittenDate As Variant, _
+    Optional ByVal queryTime As Variant, _
+    Optional ByVal adapterSource As String = vbNullString, _
+    Optional ByVal deviceName As String = vbNullString, _
+    Optional ByVal managementNumber As String = vbNullString, _
+    Optional ByVal matchedFactoryNumber As String = vbNullString) As Object
 
     Dim interval As Object
 
@@ -732,6 +854,28 @@ Private Function BuildCalibrationInterval( _
     interval("SystemExpiryDate") = systemExpiryDate
     interval("WrittenDate") = writtenDate
     interval("ReportNumber") = reportNumber
+
+    If Not IsMissing(beforeWrittenDate) Then
+        If Not IsEmpty(beforeWrittenDate) Then
+            If IsDate(beforeWrittenDate) Then
+                interval("BeforeWrittenDate") = CDate(beforeWrittenDate)
+            End If
+        End If
+    End If
+
+    If Not IsMissing(queryTime) Then
+        If Not IsEmpty(queryTime) Then
+            If IsDate(queryTime) Then
+                interval("QueryTime") = CDate(queryTime)
+            End If
+        End If
+    End If
+
+    If adapterSource <> vbNullString Then interval("AdapterSource") = adapterSource
+    If deviceName <> vbNullString Then interval("DeviceName") = deviceName
+    If managementNumber <> vbNullString Then interval("ManagementNumber") = managementNumber
+    If matchedFactoryNumber <> vbNullString Then interval("MatchedFactoryNumber") = matchedFactoryNumber
+
     Set BuildCalibrationInterval = interval
 End Function
 
@@ -758,7 +902,13 @@ Private Sub RegisterWrittenCellInterval( _
     ByVal calibrationAvailable As Boolean, _
     ByVal systemExpiryDate As Date, _
     ByVal writtenDate As Date, _
-    ByVal reportNumber As String)
+    ByVal reportNumber As String, _
+    Optional ByVal beforeWrittenDate As Variant, _
+    Optional ByVal queryTime As Variant, _
+    Optional ByVal adapterSource As String = vbNullString, _
+    Optional ByVal deviceName As String = vbNullString, _
+    Optional ByVal managementNumber As String = vbNullString, _
+    Optional ByVal matchedFactoryNumber As String = vbNullString)
 
     Dim intervals As Collection
     Dim i As Long
@@ -771,7 +921,8 @@ Private Sub RegisterWrittenCellInterval( _
     Next i
 
     intervals.Add BuildCalibrationInterval(calibrationDate, calibrationAvailable, _
-        systemExpiryDate, writtenDate, reportNumber)
+        systemExpiryDate, writtenDate, reportNumber, beforeWrittenDate, _
+        queryTime, adapterSource, deviceName, managementNumber, matchedFactoryNumber)
 
     Do While intervals.Count > WRITEBACK_LEDGER_MAX_INTERVALS
         intervals.Remove 1
@@ -889,16 +1040,23 @@ Private Function IsFailingIntervalPreferred( _
     End Select
 End Function
 
-' 更新说明：写明本报告依据的是哪一次自动更新（原日期 → 那次写回的有效期）。
+' 更新说明：写明本报告依据的是哪一次自动更新（该次写回前日期 → 那次写回的有效期）。
 ' 之后该单元格又被改写过时补一句现值，免得记录与操作员看到的单元格对不上。
 Private Function BuildSharedUpdateNote( _
     ByVal entry As Object, _
     ByVal interval As Object) As String
 
     Dim noteText As String
+    Dim intervalOldDate As Variant
+
+    If interval.Exists("BeforeWrittenDate") And Not IsEmpty(interval("BeforeWrittenDate")) Then
+        intervalOldDate = interval("BeforeWrittenDate")
+    Else
+        intervalOldDate = entry("OriginalDate")
+    End If
 
     noteText = DecodeU("5DF2,7531,62A5,544A,0020") & CStr(interval("ReportNumber")) & _
-        DecodeU("0020,66F4,65B0,FF08") & FormatResultDate(entry("OriginalDate")) & " " & _
+        DecodeU("0020,66F4,65B0,FF08") & FormatResultDate(intervalOldDate) & " " & _
         DecodeU("2192") & " " & FormatResultDate(interval("WrittenDate")) & DecodeU("FF09")
 
     If DateDiff("d", CDate(interval("WrittenDate")), CDate(entry("WrittenDate"))) <> 0 Then
@@ -1124,7 +1282,11 @@ Private Function TryBuildLedgerEntry( _
         RegisterWrittenCellInterval entry, entry("CalibrationDate"), _
             CBool(entry("CalibrationDateAvailable")), _
             CDate(entry("SystemExpiryDate")), CDate(entry("WrittenDate")), _
-            CStr(entry("ReportNumber"))
+            CStr(entry("ReportNumber")), entry("OriginalDate"), _
+            entry("QueryTime"), LedgerOptionalText(entry, "AdapterSource"), _
+            LedgerOptionalText(entry, "DeviceName"), _
+            LedgerOptionalText(entry, "ManagementNumber"), _
+            LedgerOptionalText(entry, "MatchedFactoryNumber")
     End If
 
     entry("CellRange") = valueCell.Address(False, False)
@@ -1357,14 +1519,15 @@ End Function
 
 
 ' 历次校准区间表：各段之间用分号，段内字段依次是
-' 校准日期序列号、校准日期是否拿到、有效期序列号、该次写回的有效期序列号、报告编号。
-' 日期一律存序列号；报告编号里的分号和逗号由 EscapeLedgerText 一并转义。
+' 校准日期序列号、校准日期是否拿到、有效期序列号、该次写回的有效期序列号、报告编号、
+' 写回前日期序列号、查询时间序列号、数据来源、设备名称、管理编号、匹配出厂编号。
+' 日期与时间一律存序列号；文本字段由 EscapeLedgerText 转义。
 Private Function EncodeWritebackIntervals(ByVal entry As Object) As String
 
     Dim intervals As Collection
     Dim interval As Object
     Dim parts() As String
-    Dim fields(0 To 4) As String
+    Dim fields(0 To 10) As String
     Dim i As Long
 
     Set intervals = WrittenCellIntervals(entry)
@@ -1382,6 +1545,12 @@ Private Function EncodeWritebackIntervals(ByVal entry As Object) As String
         fields(2) = LedgerSerialText(interval("SystemExpiryDate"))
         fields(3) = LedgerSerialText(interval("WrittenDate"))
         fields(4) = EscapeLedgerText(CStr(interval("ReportNumber")))
+        fields(5) = LedgerSerialText(IntervalOptionalDate(interval, "BeforeWrittenDate"))
+        fields(6) = LedgerSerialText(IntervalOptionalDate(interval, "QueryTime"))
+        fields(7) = EscapeLedgerText(LedgerOptionalText(interval, "AdapterSource"))
+        fields(8) = EscapeLedgerText(LedgerOptionalText(interval, "DeviceName"))
+        fields(9) = EscapeLedgerText(LedgerOptionalText(interval, "ManagementNumber"))
+        fields(10) = EscapeLedgerText(LedgerOptionalText(interval, "MatchedFactoryNumber"))
         parts(i - 1) = Join(fields, WRITEBACK_LEDGER_INTERVAL_FIELD_SEPARATOR)
     Next i
 
@@ -1399,6 +1568,14 @@ Private Function DecodeWritebackIntervals(ByVal intervalsText As String) As Coll
     Dim writtenSerial As Double
     Dim calibrationSerial As Double
     Dim calibrationAvailable As Boolean
+    Dim beforeWrittenSerial As Double
+    Dim queryTimeSerial As Double
+    Dim beforeWrittenDateVal As Variant
+    Dim queryTimeVal As Variant
+    Dim adapterSourceVal As String
+    Dim deviceNameVal As String
+    Dim managementNumberVal As String
+    Dim matchedFactoryNumberVal As String
     Dim i As Long
 
     Set intervals = New Collection
@@ -1418,9 +1595,39 @@ Private Function DecodeWritebackIntervals(ByVal intervalsText As String) As Coll
             If expirySerial > 0 And writtenSerial > 0 And _
                (calibrationSerial > 0 Or Not calibrationAvailable) Then
 
+                beforeWrittenDateVal = Empty
+                queryTimeVal = Empty
+                adapterSourceVal = vbNullString
+                deviceNameVal = vbNullString
+                managementNumberVal = vbNullString
+                matchedFactoryNumberVal = vbNullString
+
+                If UBound(fields) - LBound(fields) + 1 >= 6 Then
+                    beforeWrittenSerial = LedgerSerialValue(LedgerField(fields, 5))
+                    If beforeWrittenSerial > 0 Then beforeWrittenDateVal = CDate(beforeWrittenSerial)
+                End If
+                If UBound(fields) - LBound(fields) + 1 >= 7 Then
+                    queryTimeSerial = LedgerSerialValue(LedgerField(fields, 6))
+                    If queryTimeSerial > 0 Then queryTimeVal = CDate(queryTimeSerial)
+                End If
+                If UBound(fields) - LBound(fields) + 1 >= 8 Then
+                    adapterSourceVal = UnescapeLedgerText(LedgerField(fields, 7))
+                End If
+                If UBound(fields) - LBound(fields) + 1 >= 9 Then
+                    deviceNameVal = UnescapeLedgerText(LedgerField(fields, 8))
+                End If
+                If UBound(fields) - LBound(fields) + 1 >= 10 Then
+                    managementNumberVal = UnescapeLedgerText(LedgerField(fields, 9))
+                End If
+                If UBound(fields) - LBound(fields) + 1 >= 11 Then
+                    matchedFactoryNumberVal = UnescapeLedgerText(LedgerField(fields, 10))
+                End If
+
                 intervals.Add BuildCalibrationInterval(CDate(calibrationSerial), _
                     calibrationAvailable, CDate(expirySerial), CDate(writtenSerial), _
-                    UnescapeLedgerText(LedgerField(fields, 4)))
+                    UnescapeLedgerText(LedgerField(fields, 4)), beforeWrittenDateVal, _
+                    queryTimeVal, adapterSourceVal, deviceNameVal, managementNumberVal, _
+                    matchedFactoryNumberVal)
             End If
         End If
     Next i
@@ -1440,10 +1647,35 @@ Private Function LedgerOptionalText( _
     ByVal entry As Object, _
     ByVal keyName As String) As String
 
+    If entry Is Nothing Then Exit Function
     If Not entry.Exists(keyName) Then Exit Function
     If IsEmpty(entry(keyName)) Then Exit Function
 
     LedgerOptionalText = CStr(entry(keyName))
+End Function
+
+Private Function IntervalOptionalDate( _
+    ByVal interval As Object, _
+    ByVal keyName As String) As Variant
+
+    If interval Is Nothing Then
+        IntervalOptionalDate = Empty
+        Exit Function
+    End If
+    If Not interval.Exists(keyName) Then
+        IntervalOptionalDate = Empty
+        Exit Function
+    End If
+    If IsEmpty(interval(keyName)) Then
+        IntervalOptionalDate = Empty
+        Exit Function
+    End If
+    If Not IsDate(interval(keyName)) Then
+        IntervalOptionalDate = Empty
+        Exit Function
+    End If
+
+    IntervalOptionalDate = interval(keyName)
 End Function
 
 ' 日期按序列号存取，读写都不依赖区域设置的日期格式；Str$/Val 固定使用小数点
@@ -2084,7 +2316,8 @@ Private Function CollectExpiredDevicesInSection( _
     ByVal reportNumber As String, _
     ByVal reportTestEnd As Date, _
     ByRef scanWindowTruncated As Boolean, _
-    ByRef scanTimedOut As Boolean) As Collection
+    ByRef scanTimedOut As Boolean, _
+    Optional ByVal recordFormCategory As String = vbNullString) As Collection
 
     Dim results As New Collection
     Dim printableRange As Range
@@ -2135,7 +2368,8 @@ Private Function CollectExpiredDevicesInSection( _
                         sectionStartRow, sectionEndRow, _
                         reportName, reportNumber, reportTestEnd, _
                         sectionRange.Column + sectionRange.Columns.Count - 1, _
-                        seenDateCells, results, scanWindowTruncated, scanTimedOut
+                        seenDateCells, results, scanWindowTruncated, scanTimedOut, _
+                        recordFormCategory
                 End If
             End If
         End If
@@ -2196,7 +2430,8 @@ Private Sub CollectExpiredFromHeader( _
     ByRef seenDateCells As Object, _
     ByRef results As Collection, _
     ByRef scanWindowTruncated As Boolean, _
-    ByRef scanTimedOut As Boolean)
+    ByRef scanTimedOut As Boolean, _
+    Optional ByVal recordFormCategory As String = vbNullString)
 
     Dim firstCol As Long
     Dim lastCol As Long
@@ -2214,7 +2449,7 @@ Private Sub CollectExpiredFromHeader( _
 
     ' 检查表头本身
     CollectExpiredFromCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
-        reportName, reportNumber, reportTestEnd, seenDateCells, results
+        reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
 
     ' 向右扫描
     scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
@@ -2227,7 +2462,7 @@ Private Sub CollectExpiredFromHeader( _
         End If
         CollectExpiredFromCell ws, headerCell, ws.Cells(headerCell.Row, c), _
             sectionStartRow, sectionEndRow, _
-            reportName, reportNumber, reportTestEnd, seenDateCells, results
+            reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
     Next c
 
     ' 向下扫描
@@ -2242,10 +2477,61 @@ Private Sub CollectExpiredFromHeader( _
             End If
             CollectExpiredFromCell ws, headerCell, ws.Cells(r, c), _
                 sectionStartRow, sectionEndRow, _
-                reportName, reportNumber, reportTestEnd, seenDateCells, results
+                reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
         Next c
     Next r
 End Sub
+
+' 判定单元格是否属于"更换了设备但仍残留旧设备自动写回的未来有效期"：
+' 若单元格在工作簿写回台账中有记录，且当前行的设备身份（QueryNumber / DeviceNumber）与
+' 台账已不一致，且单元格现值仍等于旧台账的写回日期，则该日期并非新设备的真实校准依据，
+' 绝不能按"未过期"放行，必须强制将新设备加入待查询集合进行刷新核对。
+Private Function IsCellHoldingReplacedDeviceOldDate( _
+    ByVal ws As Worksheet, _
+    ByVal valueCell As Range, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal expiryDate As Date, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByVal recordFormCategory As String) As Boolean
+
+    Dim roundKey As String
+    Dim ledgerEntry As Object
+    Dim ledgerQueryNumber As String
+    Dim currentDeviceNumber As String
+    Dim currentQueryNumber As String
+
+    If mRoundWrittenCells Is Nothing Then Exit Function
+    If mRoundWrittenCells.Count = 0 Then Exit Function
+
+    roundKey = RoundCellKey(ws, valueCell)
+    If Not mRoundWrittenCells.Exists(roundKey) Then Exit Function
+
+    Set ledgerEntry = mRoundWrittenCells(roundKey)
+    If ledgerEntry Is Nothing Then Exit Function
+    If Not ledgerEntry.Exists("WrittenDate") Then Exit Function
+
+    ' 仅当单元格现值仍等于旧台账登记的写回日期时，才属于残留旧写回日期
+    If DateDiff("d", expiryDate, CDate(ledgerEntry("WrittenDate"))) <> 0 Then Exit Function
+
+    currentDeviceNumber = ReadDeviceNumber(ws, valueCell.Row, _
+        sectionStartRow, sectionEndRow, _
+        expiryHeaderCell.Row, expiryHeaderCell.Column)
+    If currentDeviceNumber = vbNullString Then Exit Function
+
+    currentQueryNumber = ResolveDeviceQueryNumber(currentDeviceNumber, recordFormCategory)
+    ledgerQueryNumber = LedgerOptionalText(ledgerEntry, "QueryNumber")
+    If ledgerQueryNumber = vbNullString And ledgerEntry.Exists("DeviceNumber") Then
+        ledgerQueryNumber = CStr(ledgerEntry("DeviceNumber"))
+    End If
+
+    If currentQueryNumber = vbNullString Or ledgerQueryNumber = vbNullString Then Exit Function
+
+    ' 稳定设备身份不一致：说明发生了设备更换
+    If StrComp(Trim$(currentQueryNumber), Trim$(ledgerQueryNumber), vbTextCompare) <> 0 Then
+        IsCellHoldingReplacedDeviceOldDate = True
+    End If
+End Function
 
 ' 检查单个单元格是否是过期设备
 Private Sub CollectExpiredFromCell( _
@@ -2258,7 +2544,8 @@ Private Sub CollectExpiredFromCell( _
     ByVal reportNumber As String, _
     ByVal reportTestEnd As Date, _
     ByRef seenDateCells As Object, _
-    ByRef results As Collection)
+    ByRef results As Collection, _
+    Optional ByVal recordFormCategory As String = vbNullString)
 
     Dim valueCell As Range
     Dim cellKey As String
@@ -2266,6 +2553,7 @@ Private Sub CollectExpiredFromCell( _
     Dim deviceName As String
     Dim deviceNumber As String
     Dim deviceInfo As Object
+    Dim isDeviceReplacedWithOldWrittenDate As Boolean
 
     Set valueCell = candidateCell
     If candidateCell.MergeCells Then _
@@ -2283,8 +2571,12 @@ Private Sub CollectExpiredFromCell( _
 
     seenDateCells.Add cellKey, True
 
-    ' 过期判断
-    If expiryDate < reportTestEnd Then
+    isDeviceReplacedWithOldWrittenDate = IsCellHoldingReplacedDeviceOldDate( _
+        ws, valueCell, expiryHeaderCell, expiryDate, _
+        sectionStartRow, sectionEndRow, recordFormCategory)
+
+    ' 过期判断或更换设备残留旧写回日期判断
+    If expiryDate < reportTestEnd Or isDeviceReplacedWithOldWrittenDate Then
         ' 以本设备所属的有效期表头为锚点取号，避免并排设备表串列
         deviceName = ReadDeviceNameAtRow(ws, valueCell.Row, _
             sectionStartRow, sectionEndRow, _
@@ -2308,6 +2600,9 @@ Private Sub CollectExpiredFromCell( _
         deviceInfo("ReportNumber") = reportNumber
         deviceInfo("SectionStartRow") = sectionStartRow
         deviceInfo("SectionEndRow") = sectionEndRow
+        If isDeviceReplacedWithOldWrittenDate Then
+            deviceInfo("DeviceReplacedWithOldWrittenDate") = True
+        End If
 
         results.Add deviceInfo
     End If
@@ -2569,6 +2864,7 @@ Private Function ApplyDeviceRefreshResult( _
     Dim writeStatus As String
     Dim gateStatus As String
     Dim gateDetail As String
+    Dim isReplacedWithOldDate As Boolean
 
     Set result = CreateObject("Scripting.Dictionary")
     result.CompareMode = vbTextCompare
@@ -2662,7 +2958,37 @@ Private Function ApplyDeviceRefreshResult( _
             End If
 
             ' ---- 日期比较：按实际日期比较，显示格式不同不算变化 ----
+            ' 若属于更换设备但单元格残留旧设备写回日期，当前日期并不代表新设备的有效依据，
+            ' 必须严格核验新设备在检测当日是否有效；若核验不通过（如最新校准晚于检测日），必须阻断
+            isReplacedWithOldDate = False
+            If deviceInfo.Exists("DeviceReplacedWithOldWrittenDate") Then
+                isReplacedWithOldDate = CBool(deviceInfo("DeviceReplacedWithOldWrittenDate"))
+            End If
+
             If DateDiff("d", expiryDate, newExpiryDate) = 0 Then
+                If isReplacedWithOldDate Then
+                    If Not EvaluateValidityAtTestDate( _
+                        CBool(result("CalibrationDateAvailable")), result("CalibrationDate"), _
+                        newExpiryDate, reportTestEnd, gateStatus, gateDetail) Then
+                        result("WriteStatus") = gateStatus
+                        result("StatusDetail") = gateDetail
+                        result("Blocking") = True
+                        Set ApplyDeviceRefreshResult = result
+                        Exit Function
+                    End If
+
+                    ' 同日期换设备校验成功：单元格已有该日期，不需物理写回单元格，
+                    ' 但必须将新设备身份、查询编号与校准区间绑定到新设备并持久化台账，
+                    ' 避免下一轮或重新打开后仍被视为残留旧设备写回日期而重复强制查询
+                    result("NewDate") = newExpiryDate
+                    result("WriteStatus") = WS_SAME_DATE
+                    result("StatusDetail") = DecodeU("65E5,671F,76F8,540C,672A,8986,76D6,3002")
+                    result("Blocking") = False
+                    RegisterVerifiedDeviceLedger ws, valueCell, deviceInfo, result
+                    Set ApplyDeviceRefreshResult = result
+                    Exit Function
+                End If
+
                 ' 日期相同——不写回
                 result("NewDate") = newExpiryDate
                 result("WriteStatus") = WS_SAME_DATE
@@ -2732,7 +3058,7 @@ Private Function ApplyDeviceRefreshResult( _
             End If
 
             result("NewDate") = actualExpiryDate
-            RegisterRoundWrittenCell ws, valueCell, deviceInfo, result
+            RegisterVerifiedDeviceLedger ws, valueCell, deviceInfo, result
 
             If actualExpiryDate < reportTestEnd Then
                 result("Blocking") = True

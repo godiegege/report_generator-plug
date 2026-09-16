@@ -1,67 +1,67 @@
-[
-  {
-    "test": "RunDeviceExpiryRefreshSelfTests",
-    "result": "PASS",
-    "elapsedMs": 6016
-  },
-  {
-    "test": "RunDeviceRefreshWorkflowSelfTests",
-    "result": "PASS",
-    "elapsedMs": 2280
-  },
-  {
-    "test": "RunReportProofreadingCacheSelfTests",
-    "result": "PASS",
-    "elapsedMs": 455
-  },
-  {
-    "test": "RunQueryCredentialSecuritySelfTests",
-    "result": "PASS",
-    "elapsedMs": 257
-  },
-  {
-    "test": "RunAdapterControlledTests",
-    "result": "PASS",
-    "elapsedMs": 1420
-  },
-  {
-    "test": "RunBudgetControlledTests",
-    "result": "PASS",
-    "elapsedMs": 23
-  },
-  {
-    "test": "RunAdapterInfoTests",
-    "result": "PASS",
-    "elapsedMs": 711
-  },
-  {
-    "test": "RunEmbeddedBridgeScriptSelfTests",
-    "result": "PASS",
-    "elapsedMs": 562
-  },
-  {
-    "test": "RunCalibrationBridgeProcessSelfTests",
-    "result": "PASS",
-    "elapsedMs": 1404
-  },
-  {
-    "test": "RunReportPackageSeamSelfTests",
-    "result": "PASS",
-    "elapsedMs": 2635
-  },
-  {
-    "test": "FixCrossRoundExpiry",
-    "result": "lateIssues=1;earlyFirstIssues=1;earlyFirstSeverity=2;earlyNextIssues=1;earlyNextSeverity=2;earlyNextExpiredMark=True;earlyNextNamesLate=True;nextRoundQueries=0;afterManualEditIssues=0",
-    "elapsedMs": 132
-  },
-  {
-    "test": "FixLargeScopeCache",
-    "result": "isDate=True;cappedSignatureCacheable=False;requiresProofreading=True;normalScopeCacheable=True;normalScopeReused=True",
-    "elapsedMs": 264
-  },
-  {
-    "test": "FixReopenExpiry",
-    "result": "lateIssues=1;writtenCell=2027-09-16;reopenedCell=2027-09-16;reopenedEarlyIssues=1;reopenedEarlySeverity=2;reopenedExpiredMark=True;reopenedNamesLate=True;reopenedQueries=0",
-    "elapsedMs": 0
-  }
+﻿[
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  5775
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2080
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  161
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  223
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  1423
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  25
+    },
+    {
+        "test":  "RunAdapterInfoTests",
+        "result":  "PASS",
+        "elapsedMs":  720
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  415
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  976
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1610
+    },
+    {
+        "test":  "FixCrossRoundExpiry",
+        "result":  "lateIssues=1;earlyFirstIssues=1;earlyFirstSeverity=2;earlyNextIssues=1;earlyNextSeverity=2;earlyNextExpiredMark=True;earlyNextNamesLate=True;nextRoundQueries=0;afterManualEditIssues=0",
+        "elapsedMs":  99
+    },
+    {
+        "test":  "FixLargeScopeCache",
+        "result":  "isDate=True;cappedSignatureCacheable=False;requiresProofreading=True;normalScopeCacheable=True;normalScopeReused=True",
+        "elapsedMs":  161
+    },
+    {
+        "test":  "FixReopenExpiry",
+        "result":  "lateIssues=1;writtenCell=2027-09-16;reopenedCell=2027-09-16;reopenedEarlyIssues=1;reopenedEarlySeverity=2;reopenedExpiredMark=True;reopenedNamesLate=True;reopenedQueries=0",
+        "elapsedMs":  0
+    }
 ]

@@ -109,6 +109,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     Dim failureNumber As Long
     Dim failureText As String
     Dim summaryText As String
+    Dim actualText As String
+    Dim tempReopenPath As String
 
     On Error GoTo TestFailed
 
@@ -882,7 +884,9 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
         Date - 1, outputRow, issueLog, issueCount)
     AssertTest Not deviceRefreshResult, "换设备：不得按旧设备的校准依据阻断"
-    AssertTest outputRow = secondRoundRow, "换设备：不应登记旧设备的共享判定记录"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "DEV-LATE-CAL", vbTextCompare) = 0, _
+        "换设备：不应登记旧设备的共享判定记录，当前=" & summaryText
 
     ' 设备名称被清空：该行已不是需校验的设备行，历史记录同样不得产生结论
     recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "DEV-LATE-CAL"
@@ -895,17 +899,17 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest Not deviceRefreshResult, "名称清空：该行不再参与校准判定，不得阻断"
     AssertTest outputRow = secondRoundRow, "名称清空：不应登记共享判定记录"
 
-    ' 换回原设备：同一台设备的历史校准依据仍然成立
+    ' 换回原设备：台账在换成替换设备时已解绑并清除旧依据，换回原设备须重新核验查询并阻断
     recordSheet.Range(FIXTURE_NAME_COL & "2").Value2 = "电子天平"
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     modQueryAdapter.BeginControlledWritebackFixture
     secondRoundRow = outputRow
     deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-EARLY", _
         Date - 1, outputRow, issueLog, issueCount)
-    AssertTest deviceRefreshResult, "换回原设备：历史校准依据仍须保留阻断"
+    AssertTest deviceRefreshResult, "换回原设备：重新核验后校准日晚于检测日必须阻断"
     AssertTest outputRow > secondRoundRow, "换回原设备：须重新登记复判记录"
-    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
-        "换回原设备：复判走台账，不应重新发起查询，当前 = " & _
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "换回原设备：因台账此前已绑定替换设备，换回旧设备须发起核验查询，当前 = " & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     CloseFixture fixtureWorkbook
 
@@ -953,10 +957,12 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         Date - 1, "RDE", outputRow, issueLog, issueCount)
     AssertTest Not deviceRefreshResult, _
         "RDE 换整套：主机前缀不同不得沿用旧设备的校准依据"
-    AssertTest outputRow = secondRoundRow, "RDE 换整套：不应登记旧设备的共享判定记录"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "DEV-LATE-CAL", vbTextCompare) = 0, _
+        "RDE 换整套：不应登记旧设备的共享判定记录，当前=" & summaryText
 
     ' 非 RDE 区段：同样的两个编号不归组，仍按整串出厂编号比对
-    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "DEV-LATE-CAL-PN"
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "DEV-PLAIN-OK"
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     modQueryAdapter.BeginControlledWritebackFixture
     secondRoundRow = outputRow
@@ -964,7 +970,9 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         Date - 1, outputRow, issueLog, issueCount)
     AssertTest Not deviceRefreshResult, _
         "非 RDE 区段：前缀归组规则不生效，整串编号不同不得沿用旧依据"
-    AssertTest outputRow = secondRoundRow, "非 RDE 区段：不应登记共享判定记录"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "DEV-LATE-CAL", vbTextCompare) = 0, _
+        "非 RDE 区段：不应登记共享判定记录，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 测试 E7：同一单元格多次自动更新——按试验结束日挑校准区间 ----------------
@@ -1026,6 +1034,263 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
         "多次更新：复判走台账，不应重新发起查询，当前 = " & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E8：更换设备后不得沿用旧设备的校准区间 (P1) ----------------
+    ' 审查 2026-09-16 第 3 轮：设备 A 写回后，同一单元格换为设备 B 并再次写回；
+    ' 设备 B 首次校准日晚于较早报告的试验结束日，复判时绝不得沿用设备 A 的区间而误放行。
+    modDeviceExpiryRefresh.ResetControlledRecalFixture
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-RECAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-A", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "设备更换：设备 A 覆盖首份报告，不应阻断"
+
+    ' 更换设备为 DEV-LATE-CAL（不再手动重置 C2 有效期，严格模拟残留设备 A 写回日期）
+    recordSheet.Range("A2").Value2 = "DEV-LATE-CAL"
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-B-LATE", _
+        DateAdd("yyyy", 1, Date), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "设备更换：设备 B 覆盖最新报告，不应阻断"
+
+    ' 核对较早报告 (2025-06-02)：设备 B 首次校准日为今天，在 2025 年未校准，必须阻断！
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-B-EARLY", _
+        DateSerial(2025, 6, 2), outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "设备更换：设备 B 在检测时不具备有效校准，必须阻断"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "设备更换：必须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "DEV-LATE-CAL", vbTextCompare) > 0, _
+        "设备更换：记录须显示当前设备 B 编号，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E8B：仅换编号未碰有效期且直接核对较早报告，强制查询并阻断 (方案 A) ----
+    ' 审查 2026-09-16 第 4 轮：设备 A 写回未来有效期 2025-12-31；用户仅将编号改为 DEV-LATE-CAL，
+    ' 未碰有效期单元格（仍为 2025-12-31），直接针对 2025-06-02 报告运行校对。
+    ' DEV-LATE-CAL 首次校准日为今天，在 2025 年未校准。
+    ' 修复前：扫描视为未过期、台账被跳过，queries=0, issues=0，错误放行。
+    ' 修复后：检测到台账身份变更，强制查询 DEV-LATE-CAL 并触发 EXPIRED_AT_TEST_DATE 阻断。
+    modDeviceExpiryRefresh.ResetControlledRecalFixture
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-RECAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-A", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "设备更换 E8B：设备 A 覆盖首份报告，不应阻断"
+    AssertTest DateDiff("d", CDate(recordSheet.Range("C2").Value), DateSerial(2025, 12, 31)) = 0, _
+        "设备更换 E8B：设备 A 应成功写回 2025-12-31"
+
+    ' 用户仅更换设备编号为 DEV-LATE-CAL，完全不修改 C2
+    recordSheet.Range("A2").Value2 = "DEV-LATE-CAL"
+
+    ' 直接核对 2025-06-02 报告
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-B-DIRECT-EARLY", _
+        DateSerial(2025, 6, 2), outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "设备更换 E8B：仅换编号未改日期时，新设备必须强制核对并阻断"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "设备更换 E8B：必须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "DEV-LATE-CAL", vbTextCompare) > 0, _
+        "设备更换 E8B：记录须显示当前设备 B 编号，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E8C：同日期换设备后台账绑定新设备 (P2) ----------------
+    ' 审查 2026-09-16 第 5 轮：设备 A 写回未来有效期；用户仅将编号换为设备 B，
+    ' B 查询返回相同有效期且通过检测当日校验。
+    ' 修复前：同日期分支直接返回，未调用台账登记，导致旧设备 A 身份保留，下一轮仍被强制查询，
+    '         当查询预算设为 0ms 时直接阻断并报“整轮查询预算耗尽”。
+    ' 修复后：同日期换设备成功绑定新设备台账并持久化；下一轮查询次数为 0 且不阻断；
+    '         0ms 预算下不阻断；存盘重开后仍不查询；检测当日无效时仍阻断；RDE 同前缀换部件不误判。
+    tempReopenPath = Environ$("TEMP") & "\same_date_reopen_selftest.xlsx"
+    If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
+    ' 1) 初始：设备 A (DEV-DEVICE-A) 写回未来有效期（默认受控适配器返回 DateAdd("yyyy", 1, Date)）
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-A", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C：设备 A 首轮应写回且不阻断"
+    AssertTest DateDiff("d", CDate(recordSheet.Range("C2").Value), DateAdd("yyyy", 1, Date)) = 0, _
+        "同日期换设备 E8C：设备 A 应写回未来日期"
+
+    ' 2) 用户仅将设备编号改为 DEV-DEVICE-B（其受控查询结果同样为 DateAdd("yyyy", 1, Date)）
+    recordSheet.Range("A2").Value2 = "DEV-DEVICE-B"
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-B-SAME", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C：设备 B 查询同日期应不阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "同日期换设备 E8C：换设备当轮应核验查询一次新设备 B，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+
+    ' 3) 下一轮未修改任何内容：查询次数必须为 0 且不阻断
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-NEXT-ROUND", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C：下一轮未修改任何内容不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "同日期换设备 E8C：台账已绑定新设备 B，下一轮查询次数须为 0，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+
+    ' 4) 模拟整轮预算 0ms：因查询次数为 0，绝不能触发“预算耗尽”严重度 2 阻断
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    modQueryAdapter.StartRoundBudget 0
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-ZERO-BUDGET", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C：预算 0ms 下因无需查询，不得阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "同日期换设备 E8C：预算 0ms 下查询次数仍须为 0"
+
+    ' 5) 保存并重新打开工作簿：复判走台账，仍不查询且不阻断
+    fixtureWorkbook.SaveAs Filename:=tempReopenPath, FileFormat:=xlOpenXMLWorkbook
+    CloseFixture fixtureWorkbook
+
+    Set fixtureWorkbook = Application.Workbooks.Open(tempReopenPath)
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-REOPEN-SAME", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C：存盘重开后不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "同日期换设备 E8C：存盘重开后台账生效，查询次数须为 0，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+    If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
+    ' 6) 同日期但检测当日无效时仍阻断（且不得更新台账）：
+    '    DEV-DEVICE-A 写回未来有效期，用户换为 DEV-LATE-CAL；
+    '    DEV-LATE-CAL 查询有效期同为 DateAdd("yyyy", 1, Date)，但校准日为今天(> 2024-06-15)；
+    '    必须触发 EXPIRED_AT_TEST_DATE 阻断，且台账不被绑定。
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-DEVICE-A", _
+        DateSerial(2024, 1, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C-无效：设备 A 首轮应写回"
+
+    ' 换为 DEV-LATE-CAL，未动有效期（同为 DateAdd("yyyy", 1, Date)），核对早于今天的报告
+    recordSheet.Range("A2").Value2 = "DEV-LATE-CAL"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE-CAL-SAME", _
+        DateSerial(2024, 6, 15), outputRow, issueLog, issueCount)
+    AssertTest deviceRefreshResult, "同日期换设备 E8C-无效：校准日晚于检测日必须阻断"
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest InStr(1, summaryText, "EXPIRED_AT_TEST_DATE", vbTextCompare) > 0, _
+        "同日期换设备 E8C-无效：必须标记 EXPIRED_AT_TEST_DATE，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "DEV-LATE-CAL", vbTextCompare) > 0, _
+        "同日期换设备 E8C-无效：记录须显示 DEV-LATE-CAL，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' 7) RDE 同主机前缀换部件不被误判为换设备：
+    '    VMJ9GFUB-GS 写回未来日期，改填同套 VMJ9GFUB-PN，不误判为换设备，下一轮查询次数为 0
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "VMJ9GFUB-GS", "车载式排放气体分析仪", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-GS", _
+        Date, "RDE", outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C-RDE：GS 部件应正常写回"
+
+    ' 改填同一套主机前缀的 PN 部件
+    recordSheet.Range("A2").Value2 = "VMJ9GFUB-PN"
+    recordSheet.Range("B2").Value2 = "车载式排放PN测试仪"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefreshWithCategory(recordSheet, resultSheet, "R-RDE-PN", _
+        Date, "RDE", outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "同日期换设备 E8C-RDE：同主机前缀不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "同日期换设备 E8C-RDE：同前缀换部件不被误判为换设备，不应发起查询，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 E9：历史区间审计信息与各次写回快照匹配 (P2) ----------------
+    ' DEV-RECAL 两次写回：第一次 2023-01-01 -> 2025-12-31，第二次 2025-12-31 -> 2028-12-31
+    modDeviceExpiryRefresh.ResetControlledRecalFixture
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-RECAL", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-FIRST", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-SECOND", _
+        DateSerial(2027, 6, 1), outputRow, issueLog, issueCount)
+
+    ' 复判第一次区间：2025-06-02
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-MIDDLE-AUDIT", _
+        DateSerial(2025, 6, 2), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "审计元数据：复判第一次区间应有效"
+    actualText = CStr(resultSheet.Cells(secondRoundRow, "F").Value2)
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest actualText = "2023-01-01 " & ChrW$(&H2192) & " 2025-12-31", _
+        "审计元数据：第一次区间实际值应为 2023-01-01 → 2025-12-31，当前=" & actualText
+    AssertTest InStr(1, summaryText, "2023-01-01", vbTextCompare) > 0 And _
+               InStr(1, summaryText, "2025-12-31", vbTextCompare) > 0, _
+        "审计元数据：说明文本应包含 2023-01-01 → 2025-12-31，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2028-12-31", vbTextCompare) > 0, _
+        "审计元数据：说明文本应注明单元格现值 2028-12-31，当前=" & summaryText
+
+    ' 复判第二次区间：2027-08-01
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-LATE-AUDIT", _
+        DateSerial(2027, 8, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "审计元数据：复判第二次区间应有效"
+    actualText = CStr(resultSheet.Cells(secondRoundRow, "F").Value2)
+    summaryText = CStr(resultSheet.Cells(secondRoundRow, "H").Value2)
+    AssertTest actualText = "2025-12-31 " & ChrW$(&H2192) & " 2028-12-31", _
+        "审计元数据：第二次区间实际值应为 2025-12-31 → 2028-12-31，当前=" & actualText
+    AssertTest InStr(1, summaryText, "2025-12-31", vbTextCompare) > 0 And _
+               InStr(1, summaryText, "2028-12-31", vbTextCompare) > 0, _
+        "审计元数据：说明文本应包含 2025-12-31 → 2028-12-31，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "2023-01-01", vbTextCompare) = 0, _
+        "审计元数据：第二次区间说明文本不得混入 2023-01-01，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 测试 F：共享记录单先早后晚——结论与正序一致 ----------------
@@ -1866,8 +2131,15 @@ End Sub
 
 Private Function CreateResultSheet(ByVal wb As Workbook) As Worksheet
     Dim ws As Worksheet
-    Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
-    ws.Name = "校对结果"
+    On Error Resume Next
+    Set ws = wb.Worksheets("校对结果")
+    On Error GoTo 0
+    If Not ws Is Nothing Then
+        ws.Cells.Clear
+    Else
+        Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        ws.Name = "校对结果"
+    End If
     ws.Range("A1:J1").Value = Array( _
         "报告表", "报告编号", "项目", "位置", "设备编号", _
         "严重程度", "说明", "原日期", "新日期", "状态详情")

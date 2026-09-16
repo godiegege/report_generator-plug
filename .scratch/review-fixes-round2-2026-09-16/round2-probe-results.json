@@ -1,10 +1,10 @@
-[
-  {
-    "test": "Round2RdeComponentSwap",
-    "result": "lateIssues=1;reopenedIssues=1;blocking=2;expiredMark=True;currentNumber=True;reopenedQueries=0"
-  },
-  {
-    "test": "Round2MultiInterval",
-    "result": "firstIssues=1;firstCell=2025-12-31;secondIssues=1;secondCell=2028-12-31;middleIssues=1;middleBlocking=0;middleExpiredMark=False;middleNamesFirst=True;gapIssues=1;gapBlocking=2;gapExpiredMark=True;reopenedQueries=0"
-  }
+﻿[
+    {
+        "test":  "Round2RdeComponentSwap",
+        "result":  "lateIssues=1;reopenedIssues=1;blocking=2;expiredMark=True;currentNumber=True;reopenedQueries=0"
+    },
+    {
+        "test":  "Round2MultiInterval",
+        "result":  "firstIssues=1;firstCell=2025-12-31;secondIssues=1;secondCell=2028-12-31;middleIssues=1;middleBlocking=0;middleExpiredMark=False;middleNamesFirst=True;gapIssues=1;gapBlocking=2;gapExpiredMark=True;reopenedQueries=0"
+    }
 ]

@@ -6305,8 +6305,8 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
 
     Dim valueText As String
     Dim formatText As String
-    Dim datesFound As Collection
-    Dim yearMonthDate As Date
+    Dim parsedTextDate As Date
+    Dim isYearMonthOnly As Boolean
 
     If candidateCell Is Nothing Then Exit Function
     If IsError(candidateCell.Value2) Or IsEmpty(candidateCell.Value2) Then Exit Function
@@ -6329,23 +6329,13 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
     valueText = Trim$(CStr(candidateCell.Value2))
     If valueText = vbNullString Then Exit Function
 
-    Set datesFound = ExtractDatesFromText(valueText)
-    If datesFound.Count > 0 Then
-        CalibrationExpiryCellHasDateSemantic = True
-        Exit Function
-    End If
-
-    If TryParseYearMonth(valueText, yearMonthDate) Then
-        CalibrationExpiryCellHasDateSemantic = True
-        Exit Function
-    End If
-
-    ' 2026-09-17 复审裁定：原 IsDate 文本解析分支整段删除后，连「9/17/2020」
-    ' 这类自带四位年的明确文本日期也失去日期语义，过期设备被静默跳过。
-    ' 现按收紧口径恢复：文本必须含四位年才允许按系统区域解析，
-    ' 「1-2」「1/2」这类无年份串保持无日期语义。
+    ' 2026-09-17 复审（第三轮）修正：扫描侧不再自带一套文本日期判定。
+    ' 此前扫描侧「正则 + 中文年月 + 四位年 CDate 兜底」与台账侧
+    ' （TryReadCellDateSerial → TryParseCalibrationExpiryValue）各判各的，
+    ' 纯数字文本（如 2020.09）在台账侧被放宽成日期、在扫描侧仍被数值闸门挡下，
+    ' 同一格两条路径结论相反。现两侧共用 TryParseCalibrationExpiryText 一个入口。
     CalibrationExpiryCellHasDateSemantic = _
-        TryParseFourDigitYearTextDate(valueText, yearMonthDate)
+        TryParseCalibrationExpiryText(valueText, parsedTextDate, isYearMonthOnly)
 End Function
 
 Private Function CalibrationExpiryRowHasEquipmentName( _
@@ -6404,8 +6394,8 @@ Public Function TryParseCalibrationExpiryValue( _
     ByRef expiryDate As Date) As Boolean
 
     Dim sourceText As String
-    Dim datesFound As Collection
-    Dim yearMonthDate As Date
+    Dim parsedTextDate As Date
+    Dim isYearMonthOnly As Boolean
 
     On Error GoTo InvalidDate
 
@@ -6430,26 +6420,22 @@ Public Function TryParseCalibrationExpiryValue( _
     sourceText = Trim$(CStr(sourceValue))
     If sourceText = vbNullString Then Exit Function
 
-    Set datesFound = ExtractDatesFromText(sourceText)
-    If datesFound.Count > 0 Then
-        expiryDate = CDate(datesFound(datesFound.Count))
-        TryParseCalibrationExpiryValue = True
+    ' 2026-09-17 复审（第三轮）修正：文本判定统一走 TryParseCalibrationExpiryText。
+    ' 台账重开复判（TryReadCellDateSerial 的 vbString 分支）直接转发本函数，
+    ' 与扫描侧共用同一套「什么算日期、日期取哪一天」的口径；
+    ' 「1-2」「1/2」这类无年份串、以及 46647、2020.09 这类纯数字文本，
+    ' 两侧一律不得获得日期语义。
+    If Not TryParseCalibrationExpiryText(sourceText, parsedTextDate, isYearMonthOnly) Then
         Exit Function
     End If
 
-    If TryParseYearMonth(sourceText, yearMonthDate) Then
-        expiryDate = DateSerial(Year(yearMonthDate), Month(yearMonthDate) + 1, 0)
-        TryParseCalibrationExpiryValue = True
-        Exit Function
+    If isYearMonthOnly Then
+        ' 年月精度沿用既有有效期语义：取当月最后一天（2020年9月 → 2020-09-30）
+        expiryDate = DateSerial(Year(parsedTextDate), Month(parsedTextDate) + 1, 0)
+    Else
+        expiryDate = parsedTextDate
     End If
-
-    ' 2026-09-17 复审裁定：带四位年的明确文本日期（如 9/17/2020）恢复可解析；
-    ' 台账重开复判经 TryReadCellDateSerial 与本口径保持一致，
-    ' 「1-2」「1/2」这类无年份串仍不得解析为日期。
-    If TryParseFourDigitYearTextDate(sourceText, yearMonthDate) Then
-        expiryDate = yearMonthDate
-        TryParseCalibrationExpiryValue = True
-    End If
+    TryParseCalibrationExpiryValue = True
     Exit Function
 
 InvalidDate:
@@ -7948,39 +7934,145 @@ Private Sub AddValidDateToCollection( _
 InvalidDate:
 End Sub
 
-' 2026-09-17 复审裁定恢复的文本日期兜底（原 IsDate+CDate 分支的收紧版）：
-' 仅当文本自带四位年（如 9/17/2020、17/9/2020）时才交给系统区域解析，
-' 「1-2」「1/2」这类无年份串即使区域可解析也不得获得日期语义——同一文本
-' 在不同区域设置下会落到不同日期，语义并不明确。解析结果沿用记录单校验的
-' PROOF_MIN_YEAR..2099 年份窗；「2020-09」这类数字年月由 TryParseYearMonth
-' 的数字分支按年月语义处理，不经过本函数。
-Private Function TryParseFourDigitYearTextDate( _
+' 扫描侧与台账侧共用的文本日期判定：返回该文本是否具有明确日期语义，
+' 并给出它代表的日期（isYearMonthOnly 为真表示只精确到年月，调用方按需取月末日）。
+' 这是核心模块里唯一的文本日期入口：CalibrationExpiryCellHasDateSemantic 与
+' TryParseCalibrationExpiryValue（台账 TryReadCellDateSerial 转发）都走这里，
+' 同一格在扫描与台账复判两条路径上必须得到同一结论。
+' 判定顺序：中文/ISO 正则 → 中文年月 → 数字年月 → 无歧义的「日/月/四位年」。
+' 纯数字文本（IsNumeric，如 46647、2020.09、20200917）没有日期语义：扫描侧本来就
+' 由数值闸门挡下，这里用同一口径挡下，台账侧才不会比扫描侧放宽。
+Private Function TryParseCalibrationExpiryText( _
+    ByVal sourceText As String, _
+    ByRef parsedDate As Date, _
+    ByRef isYearMonthOnly As Boolean) As Boolean
+
+    Dim datesFound As Collection
+    Dim yearMonthDate As Date
+
+    isYearMonthOnly = False
+    If sourceText = vbNullString Then Exit Function
+    If IsNumeric(sourceText) Then Exit Function
+
+    Set datesFound = ExtractDatesFromText(sourceText)
+    If datesFound.Count > 0 Then
+        parsedDate = CDate(datesFound(datesFound.Count))
+        TryParseCalibrationExpiryText = True
+        Exit Function
+    End If
+
+    If TryParseYearMonth(sourceText, yearMonthDate) Then
+        parsedDate = yearMonthDate
+        isYearMonthOnly = True
+        TryParseCalibrationExpiryText = True
+        Exit Function
+    End If
+
+    If TryParseNumericYearMonth(sourceText, yearMonthDate) Then
+        parsedDate = yearMonthDate
+        isYearMonthOnly = True
+        TryParseCalibrationExpiryText = True
+        Exit Function
+    End If
+
+    If TryParseUnambiguousTextDate(sourceText, yearMonthDate) Then
+        parsedDate = yearMonthDate
+        TryParseCalibrationExpiryText = True
+    End If
+End Function
+
+' 无歧义的「日/月/四位年」文本日期（如 9/17/2020、17/9/2020）：
+' 只接受月、日位置唯一可判定的写法——两段都 <= 12 时（如 3/4/2020）
+' 在 en-US 与 en-GB 会落到不同日期，语义并不明确，一律拒绝。
+' 全程不使用 CDate/IsDate 等区域相关解析，同一文本在任何机器上结果一致；
+' 「必须含四位年」只是必要条件，消除区域歧义靠的是这里的位置判定，
+' 而不是把区域解析的结论写死在门禁里。年份窗沿用记录单校验的
+' PROOF_MIN_YEAR..2099；「2020-09」这类数字年月由 TryParseNumericYearMonth
+' 按年月语义处理，不经过本函数。
+Private Function TryParseUnambiguousTextDate( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date) As Boolean
 
-    Static regexFourDigitYear As Object
+    Static regexObject As Object
+    Dim matches As Object
+    Dim firstValue As Long
+    Dim secondValue As Long
+    Dim yearValue As Long
+    Dim monthValue As Long
+    Dim dayValue As Long
     Dim candidateDate As Date
 
-    If regexFourDigitYear Is Nothing Then
-        Set regexFourDigitYear = CreateObject("VBScript.RegExp")
-        regexFourDigitYear.Global = False
-        regexFourDigitYear.IgnoreCase = True
-        regexFourDigitYear.Pattern = "(^|[^0-9])[0-9]{4}([^0-9]|$)"
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = _
+            "^[ ]*([0-9]{1,2})[ ]*[-/.][ ]*([0-9]{1,2})[ ]*[-/.][ ]*([0-9]{4})[ ]*$"
+    End If
+
+    Set matches = regexObject.Execute(sourceText)
+    If matches.Count = 0 Then Exit Function
+
+    firstValue = CLng(matches(0).SubMatches(0))
+    secondValue = CLng(matches(0).SubMatches(1))
+    yearValue = CLng(matches(0).SubMatches(2))
+    If yearValue < PROOF_MIN_YEAR Or yearValue > 2099 Then Exit Function
+
+    If firstValue > 12 And secondValue <= 12 Then
+        dayValue = firstValue
+        monthValue = secondValue
+    ElseIf secondValue > 12 And firstValue <= 12 Then
+        monthValue = firstValue
+        dayValue = secondValue
+    Else
+        Exit Function
     End If
 
     On Error GoTo InvalidDate
-
-    If Not regexFourDigitYear.Test(sourceText) Then Exit Function
-
-    candidateDate = CDate(sourceText)
-    If Year(candidateDate) < PROOF_MIN_YEAR Or Year(candidateDate) > 2099 Then Exit Function
+    candidateDate = DateSerial(yearValue, monthValue, dayValue)
+    If Year(candidateDate) <> yearValue Or Month(candidateDate) <> monthValue Or _
+       Day(candidateDate) <> dayValue Then Exit Function
 
     parsedDate = candidateDate
-    TryParseFourDigitYearTextDate = True
+    TryParseUnambiguousTextDate = True
     Exit Function
 
 InvalidDate:
-    TryParseFourDigitYearTextDate = False
+    TryParseUnambiguousTextDate = False
+End Function
+
+' 数字年月（2020-09、2020/9）与中文「2020年9月」同义：按年月语义返回当月 1 日，
+' 由调用方决定取月末还是别的精度。整串锚定，避免把「2020-09-17」这类完整日期
+' 或设备编号里的数字段误读成年月；不收「2020.09」——那是纯数字（小数）文本，
+' 由 TryParseCalibrationExpiryText 的 IsNumeric 闸门挡下，与扫描侧口径一致。
+' 2026-09-17 复审（第三轮）：该分支不得并进共用的 TryParseYearMonth——
+' 报告检测日期链路 TryParseDateValue（TryGetReportTestEndForCalibration 取校准
+' 基准日）也调用 TryParseYearMonth，并入会连带改变基准日口径，超出本次修复范围。
+Private Function TryParseNumericYearMonth( _
+    ByVal sourceText As String, _
+    ByRef parsedDate As Date) As Boolean
+
+    Static regexNumeric As Object
+    Dim matches As Object
+    Dim yearValue As Long
+    Dim monthValue As Long
+
+    If regexNumeric Is Nothing Then
+        Set regexNumeric = CreateObject("VBScript.RegExp")
+        regexNumeric.Global = False
+        regexNumeric.IgnoreCase = True
+        regexNumeric.Pattern = "^[ ]*([0-9]{4})[-/]([0-9]{1,2})[ ]*$"
+    End If
+
+    Set matches = regexNumeric.Execute(sourceText)
+    If matches.Count = 0 Then Exit Function
+
+    yearValue = CLng(matches(0).SubMatches(0))
+    monthValue = CLng(matches(0).SubMatches(1))
+    If monthValue < 1 Or monthValue > 12 Then Exit Function
+
+    parsedDate = DateSerial(yearValue, monthValue, 1)
+    TryParseNumericYearMonth = True
 End Function
 
 Private Function TryParseYearMonth( _
@@ -7988,7 +8080,6 @@ Private Function TryParseYearMonth( _
     ByRef parsedDate As Date) As Boolean
 
     Static regexObject As Object
-    Static regexNumeric As Object
     Dim matches As Object
     Dim yearValue As Long
     Dim monthValue As Long
@@ -8002,28 +8093,6 @@ Private Function TryParseYearMonth( _
     End If
 
     Set matches = regexObject.Execute(sourceText)
-    If matches.Count > 0 Then
-        yearValue = CLng(matches(0).SubMatches(0))
-        monthValue = CLng(matches(0).SubMatches(1))
-
-        If monthValue >= 1 And monthValue <= 12 Then
-            parsedDate = DateSerial(yearValue, monthValue, 1)
-            TryParseYearMonth = True
-        End If
-        Exit Function
-    End If
-
-    ' 2026-09-17 复审裁定补口：「2020-09」「2020/9」这类数字年月与
-    ' 「2020年9月」同义，同样按年月语义（当月 1 日）返回；整串锚定，
-    ' 避免把「2020-09-17」这类完整日期或设备编号里的数字段误读成年月。
-    If regexNumeric Is Nothing Then
-        Set regexNumeric = CreateObject("VBScript.RegExp")
-        regexNumeric.Global = False
-        regexNumeric.IgnoreCase = True
-        regexNumeric.Pattern = "^[ ]*([0-9]{4})[-/.]([0-9]{1,2})[ ]*$"
-    End If
-
-    Set matches = regexNumeric.Execute(sourceText)
     If matches.Count > 0 Then
         yearValue = CLng(matches(0).SubMatches(0))
         monthValue = CLng(matches(0).SubMatches(1))

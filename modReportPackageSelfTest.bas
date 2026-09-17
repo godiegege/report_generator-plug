@@ -423,6 +423,73 @@ Public Function RunReportPackageSeamSelfTests() As String
         calibrationExpiryWorkbook.Worksheets(1).Range("R4"), _
         calibrationExpiryDate), _
         "A textual expiry date with a preceding equipment name must be accepted."
+
+    ' 2026-09-17 第三轮：恢复的文本日期分支与新增的数字年月分支必须有入库自测。
+    ' 扫描侧走真实单元格读取路径（CalibrationExpiryCellHasDateSemantic）。
+    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        calibrationExpiryWorkbook.Worksheets(1), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R5"), _
+        calibrationExpiryDate), _
+        "An unambiguous manual text date (9/17/2020) must be accepted."
+    AssertEqual "2020-09-17", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "An unambiguous manual text date must keep the same day on every locale."
+    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        calibrationExpiryWorkbook.Worksheets(1), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R6"), _
+        calibrationExpiryDate), _
+        "A month/day text date that differs per locale (3/4/2020) must not be accepted."
+    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        calibrationExpiryWorkbook.Worksheets(1), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R7"), _
+        calibrationExpiryDate), _
+        "A numeric year-month text (2020-09) must be accepted as an expiry date."
+    AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A year-month expiry must keep the end-of-month convention."
+    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        calibrationExpiryWorkbook.Worksheets(1), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R8"), _
+        calibrationExpiryDate), _
+        "A plain numeric text (2020.09) must not gain date semantics."
+
+    ' 同一解析入口也是台账重开复判的口径（modDeviceExpiryRefresh.TryReadCellDateSerial
+    ' 的 vbString 分支直接转发 TryParseCalibrationExpiryValue），因此在此用固定文本
+    ' 锁定「什么算日期、取哪一天」，与扫描侧结论必须一致。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "9/17/2020", calibrationExpiryDate), _
+        "The shared expiry parser must accept an unambiguous manual text date."
+    AssertEqual "2020-09-17", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The shared expiry parser must not depend on the machine locale."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "3/4/2020", calibrationExpiryDate), _
+        "The shared expiry parser must reject a month/day text date that differs per locale."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "1-2", calibrationExpiryDate), _
+        "The shared expiry parser must reject a year-less text date."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2020", calibrationExpiryDate), _
+        "The shared expiry parser must reject a bare four-digit number."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2020.09", calibrationExpiryDate), _
+        "The shared expiry parser must reject a plain numeric text."
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2020-09", calibrationExpiryDate), _
+        "The shared expiry parser must accept a numeric year-month text."
+    AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A numeric year-month expiry must keep the end-of-month convention."
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2020" & ChrW$(&H5E74) & "9" & ChrW$(&H6708), calibrationExpiryDate), _
+        "The Chinese year-month text must keep its existing meaning."
+    AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The Chinese year-month expiry must keep the end-of-month convention."
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2023-01-01", calibrationExpiryDate), _
+        "The ISO text date must keep its existing meaning."
+    AssertEqual "2023-01-01", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The ISO text date must keep its exact value."
     calibrationExpiryWorkbook.Close SaveChanges:=False
     Set calibrationExpiryWorkbook = Nothing
 
@@ -584,6 +651,18 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
     recordSheet.Range("D4").Value2 = ChrW$(&H79F0) & ChrW$(&H91CD) & _
         ChrW$(&H8BBE) & ChrW$(&H5907)
     recordSheet.Range("R4").Value2 = "2028/01/31"
+
+    ' 2026-09-17 第三轮：文本日期分支的固定日期用例。文本单元格一律先设 "@"，
+    ' 避免 Excel 在赋值时把日期写法自动转成真实日期序列而绕过文本解析。
+    recordSheet.Range("D5:D8").Value2 = recordSheet.Range("D2").Value2
+    recordSheet.Range("R5").NumberFormat = "@"
+    recordSheet.Range("R5").Value2 = "9/17/2020"
+    recordSheet.Range("R6").NumberFormat = "@"
+    recordSheet.Range("R6").Value2 = "3/4/2020"
+    recordSheet.Range("R7").NumberFormat = "@"
+    recordSheet.Range("R7").Value2 = "2020-09"
+    recordSheet.Range("R8").NumberFormat = "@"
+    recordSheet.Range("R8").Value2 = "2020.09"
 
     Set CreateCalibrationExpiryFixture = workbook
 End Function

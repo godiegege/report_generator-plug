@@ -8,6 +8,7 @@ $watchdogScript = Join-Path $root '.scratch/sheet-credential-input/dialog-watchd
 $pidFile  = Join-Path $PSScriptRoot 'excel-pid.txt'
 $stopFile = Join-Path $PSScriptRoot 'watchdog-stop.txt'
 $dlgLog   = Join-Path $PSScriptRoot 'dialogs.log'
+. (Join-Path $PSScriptRoot 'assert-expectations.ps1')
 Remove-Item $pidFile, $stopFile, $dlgLog -ErrorAction SilentlyContinue
 
 Add-Type @"
@@ -74,20 +75,21 @@ try {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try   { $value = $excel.Run("'$($book.Name)'!$test") }
         catch { $value = "HARNESS_ERROR: " + ($_.Exception.Message -replace '\s+',' ') }
-        $results.Add([pscustomobject]@{
-            test = $test; result = "$value"; elapsedMs = $watch.ElapsedMilliseconds })
-        Write-Host ("{0,-38} {1}" -f $test, $value)
+        # 结果 JSON 只登记结论：耗时每次都变，写进入库文件必然留下脏树。
+        # 耗时只打屏，供人看运行开销。
+        $results.Add([pscustomobject]@{ test = $test; result = "$value" })
+        Write-Host ("{0,-38} {1} ({2} ms)" -f $test, $value, $watch.ElapsedMilliseconds)
     }
 
     $reopenPath = Join-Path $probeDir 'reopen-fixture.xlsx'
     try   { $value = $excel.Run("'$($book.Name)'!FixReopenExpiry", $reopenPath) }
     catch { $value = "HARNESS_ERROR: " + ($_.Exception.Message -replace '\s+',' ') }
-    $results.Add([pscustomobject]@{ test = 'FixReopenExpiry'; result = "$value"; elapsedMs = 0 })
+    $results.Add([pscustomobject]@{ test = 'FixReopenExpiry'; result = "$value" })
     Write-Host ("{0,-38} {1}" -f 'FixReopenExpiry', $value)
 } catch {
     Write-Host "FATAL: $($_.Exception.Message)"
     $failed = $true
-    $results.Add([pscustomobject]@{ test='FATAL'; result="$($_.Exception.Message)"; elapsedMs=0 })
+    $results.Add([pscustomobject]@{ test='FATAL'; result="$($_.Exception.Message)" })
 } finally {
     if ($null -ne $book) { try { $book.Close($false) } catch {} }
     try { $excel.Quit() } catch {}
@@ -95,8 +97,11 @@ try {
     Set-Content -LiteralPath $stopFile -Value 'stop' -Encoding ascii
     Start-Sleep -Milliseconds 900
     if (-not $watchdog.HasExited) { Stop-Process -Id $watchdog.Id -Force -ErrorAction SilentlyContinue }
-    $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (
-        Join-Path $PSScriptRoot 'fix-results-2026-09-17.json')
+    # 结果文件按 UTF-8 BOM + LF 写出：Set-Content 会把行尾统一成 CRLF，
+    # 每次运行都让入库文件整篇变脏；这里固定行尾，运行结果可逐字复现。
+    $jsonText = ($results | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"
+    $jsonPath = Join-Path $PSScriptRoot 'fix-results-2026-09-17.json'
+    [IO.File]::WriteAllText($jsonPath, $jsonText, (New-Object Text.UTF8Encoding($true)))
     if (Test-Path $dlgLog) { Write-Host "`n--- dialogs ---"; Get-Content $dlgLog }
 }
 
@@ -118,29 +123,11 @@ $expectedFragments = @{
     'FixReopenExpiry'                      = @('writtenCell=([0-9-]{10});reopenedCell=\1', 'reopenedQueries=0')
 }
 
-# 逐项核对期望结论；任何一项不满足（或 FATAL/HARNESS_ERROR/空结果）即置失败。
-foreach ($item in $results) {
-    $name = [string]$item.test
-    $value = [string]$item.result
-    if ($name -eq 'FATAL' -or $value -match 'HARNESS_ERROR' -or
-        [string]::IsNullOrWhiteSpace($value)) {
-        Write-Host ("EXPECT FAIL {0}: {1}" -f $name, $value)
-        $failed = $true
-        continue
-    }
-    if (-not $expectedFragments.ContainsKey($name)) {
-        Write-Host ("EXPECT FAIL {0}: no expectation registered" -f $name)
-        $failed = $true
-        continue
-    }
-    foreach ($fragment in $expectedFragments[$name]) {
-        if ($value -notmatch $fragment) {
-            Write-Host ("EXPECT FAIL {0}: missing '{1}' in {2}" -f $name, $fragment, $value)
-            $failed = $true
-        }
-    }
-}
+# 逐项核对期望结论（含「期望项缺席」与「结果未登记期望」），并判定弹窗日志；
+# 任何一项不满足即 exit 1。校验逻辑与 run-review.ps1 共用同一份实现。
+$failed = -not (Test-ReviewExpectations -Results $results -ExpectedFragments $expectedFragments)
+if (-not (Test-NoUnexpectedDialogs -LogPath $dlgLog)) { $failed = $true }
 
 if ($failed) { exit 1 }
-Write-Host "RESULT: all 13 expectations satisfied"
+Write-Host ("RESULT: all {0} expectations satisfied" -f $expectedFragments.Count)
 exit 0

@@ -134,3 +134,85 @@ E8D2 首跑失败于「换设备后查询次数须为 0，当前=1」。诊断�
 | run-review-fix-checks.ps1（13 项期望） | 全满足，退出码 0 |
 | `python tools/build_bridge_script_module.py --check` | 一致（SHA-1 b4f99633…） |
 | `git diff --check` | 无告警；改动文件保持纯 CRLF |
+
+## 七、2026-09-17 第三轮审查修复（本次）
+
+复审裁定：E8D2 期望覆写、探针形参类型、退出码登记三项修得对；但「恢复文本日期解析」
+的主改动留下真实缺口，根因是核心模块存在三套并行的文本日期判定，彼此对「什么算日期、
+日期取哪一天」给出不同答案。本轮按裁定逐项修复，不改动其他功能。
+
+### 1. 扫描侧与台账侧统一为同一个文本日期入口（裁定 ①）
+
+`modEmissionReportCore.bas` 新增 `TryParseCalibrationExpiryText`，成为核心模块
+**唯一**的文本日期判定入口：
+
+- `CalibrationExpiryCellHasDateSemantic`（扫描侧）删掉自带的「正则 + 中文年月 +
+  四位年兜底」，改为调用该入口；
+- `TryParseCalibrationExpiryValue`（台账侧经 `TryReadCellDateSerial` 的 vbString
+  分支转发）的文本分支同样调用该入口。
+
+入口第一步用 `IsNumeric(sourceText)` 挡下纯数字文本——与扫描侧 `IsNumeric(Value2)`
+闸门是同一表达式、同一口径。修复前 `2020.09` 这类文本在台账侧被放宽成 2020-09-30、
+在扫描侧仍被数值闸门挡下，同一格两条路径结论相反；现在两侧一致判为「无日期语义」。
+
+### 2. 消除区域歧义：确定性解析 + 拒绝月日不唯一（裁定 ②）
+
+原 `TryParseFourDigitYearTextDate` 的「必须含四位年 + `CDate` 按系统区域解析」并没有
+消除区域歧义：`3/4/2020` 在 en-US 是 3 月 4 日、在 en-GB 是 4 月 3 日，门禁写死的
+`date9_17_2020=2020-09-17` 换机器必然判失败。现改为 `TryParseUnambiguousTextDate`：
+
+- 只接受「日/月/四位年」或「月/日/四位年」且**位置唯一可判定**的写法：两段中必须有一段
+  > 12。`9/17/2020`、`17/9/2020` 照常解析；`3/4/2020`、`12/12/2020` 两段都 ≤ 12，
+  语义不明确，一律拒绝；
+- 全程只用正则 + `DateSerial`，不再调用 `CDate`/`IsDate`，同一文本在任何区域设置下
+  结果一致，门禁期望因此不再依赖运行机器的区域；
+- 年份窗沿用 `PROOF_MIN_YEAR..2099`；`2020-09` 这类数字年月由 `TryParseNumericYearMonth`
+  处理，不经过本函数。
+- 由此收窄的口径（有意为之，符合 `CONTEXT.md` L22「仅解析具有明确日期语义的有效期值」）：
+  `17-Sep-2020`、`Sep 17, 2020` 这类含英文月份名的写法不再被接受——它们同样依赖区域，
+  且仓库写入侧统一 `yyyy-mm-dd`，人工录入场景由 ISO、中文、数字三种明确写法覆盖。
+
+### 3. 数字年月分支从共用 `TryParseYearMonth` 拆出（裁定 ③）
+
+`TryParseYearMonth` 逐字还原为改动前（`fe0cfb9^`）的纯中文「年月」实现；新增
+`TryParseNumericYearMonth`（`^[ ]*([0-9]{4})[-/]([0-9]{1,2})[ ]*$`，整串锚定），
+只由 `TryParseCalibrationExpiryText` 调用。`TryParseDateValue` → `ReadDateFromAddress`
+→ `TryGetReportTestEndForCalibration` 这条取校准基准日的链路因此完全不受本次改动影响。
+
+数字年月不收「2020.09」：那是纯数字（小数）文本，由第 1 项的 `IsNumeric` 闸门挡下，
+与扫描侧口径一致（原实现把它当成年月放宽，正是两条路径结论相反的例子）。
+
+### 4. 新分支入库自测覆盖与 E8D2 期望断言（裁定 ④）
+
+- `modDeviceExpiryRefreshSelfTest.bas` E8D2：首轮手输文本由 `yyyy-mm-dd` 改为非 ISO 的
+  `1/31/2023`（31 > 12，月日位置唯一），真正走到新增的无歧义文本日期分支；取到
+  `e8d2ExpectedDate` 后立即断言它等于受控查询返回的未来有效期
+  （`DateAdd("yyyy", 1, Date)`），不再「取值后从不断言」。重录点保留 ISO 写法并注明
+  理由：写回值是「今天 + 1 年」，月日可能都 ≤ 12，非 ISO 写法在那种情况下按无歧义
+  口径必须被拒绝，用例不能随运行日期漂移。
+- `modReportPackageSelfTest.bas`：`CreateCalibrationExpiryFixture` 增补 R5–R8 四个文本
+  单元格（`9/17/2020`、`3/4/2020`、`2020-09`、`2020.09`，均先设 `NumberFormat = "@"`
+  以免被 Excel 自动转成日期序列），经 `TryGetCalibrationExpiryDateForValidation` 走真实
+  单元格读取路径断言扫描侧结论；并对台账侧转发的同一入口
+  `TryParseCalibrationExpiryValue` 用固定文本锁定「什么算日期、取哪一天」
+  （含 `1-2`、`2020`、`2020.09` 拒绝，中文年月与 ISO 回归）。
+
+### 5. 门禁与整洁项（裁定 ⑤⑥⑦⑧）
+
+- 新增 `assert-expectations.ps1`，把两个脚本里整段重复的期望校验抽成
+  `Test-ReviewExpectations`，并补两项此前漏判：**期望项缺席**（登记了期望却没有结果）
+  算失败、**结果未登记期望**算失败；
+- 汇总行不再硬编码「13」，改为 `$expectedFragments.Count`；
+- `dialogs.log` 非空即判失败（`Test-NoUnexpectedDialogs`），不再只打印；
+- 结果 JSON 不再写入 `elapsedMs`（耗时只打屏），入库文件不再必然脏树。
+
+### 6. 验证（2026-09-17 第三轮实测）
+
+| 项 | 结果 |
+|---|---|
+| run-review.ps1（13 项期望） | 全满足，退出码 0 |
+| run-review-fix-checks.ps1（13 项期望） | 全满足，退出码 0 |
+| 探针 1 新增判据 | `parsed3_4_2020=False;semantic3_4_2020=False`；`parsed2020_09dot=False;semantic2020_09dot=False`；`date9_17_2020=2020-09-17`（确定性解析，不再依赖区域） |
+| 门禁自测（脚本内直调共用校验） | 期望缺席/未登记期望/片段不符/弹窗日志非空 4 种情况均判失败；全满足时返回真 |
+| `python tools/build_bridge_script_module.py --check` | 一致（SHA-1 b4f99633…） |
+| `git diff --check` | 无告警；改动文件保持纯 CRLF，脚本与探针 .bas 保持 UTF-8 BOM |

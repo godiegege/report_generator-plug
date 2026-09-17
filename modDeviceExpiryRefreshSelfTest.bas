@@ -1300,15 +1300,19 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     ' 写撇号文本，用例就不是注释口径的「General 单元格」；因此两个手输点都必须
     ' 先显式复位 NumberFormat = "General"。首轮写回会把 C2 变成真实日期序列
     ' （Excel 自动套日期格式），重录前同样先复位 General。
+    ' 第三轮补强：首轮手输文本改为非 ISO 的「月/日/四位年」写法 1/31/2023。
+    ' 此前用 yyyy-mm-dd，改动前 ExtractDatesFromText 就已接走，走不到新增的
+    ' 无歧义文本日期分支；1/31/2023 的两段中 31 > 12，月日位置唯一，必须由
+    ' TryParseUnambiguousTextDate 解析为 2023-01-31（与机器区域设置无关）。
     ' 本用例的期望值一律读写 e8d2ExpectedDate，不得触碰共用 expectedNewDate。
     tempReopenPath = Environ$("TEMP") & "\manual_text_cell_reopen_selftest.xlsx"
     If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
 
     Set fixtureWorkbook = CreateDeviceFixture( _
-        "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 1))
+        "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 31))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
     recordSheet.Range("C2").NumberFormat = "General"
-    recordSheet.Range("C2").Value = "'" & Format$(DateSerial(2023, 1, 1), "yyyy-mm-dd")
+    recordSheet.Range("C2").Value = "'1/31/2023"
     Set resultSheet = CreateResultSheet(fixtureWorkbook)
     PrepareControlledRound outputRow, issueLog, issueCount
 
@@ -1319,8 +1323,15 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "手输文本日期 E8D2：首轮应恰好查询一次，当前=" & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     e8d2ExpectedDate = recordSheet.Range("C2").Value
+    AssertTest DateDiff("d", e8d2ExpectedDate, DateAdd("yyyy", 1, Date)) = 0, _
+        "手输文本日期 E8D2：首轮写回值须等于受控查询返回的未来有效期，当前=" & _
+        Format$(e8d2ExpectedDate, "yyyy-mm-dd")
 
-    ' 改换设备并手工重录同一日期的文本，台账比对仍应按文本解析日期保留
+    ' 改换设备并手工重录同一日期的文本，台账比对仍应按文本解析日期保留。
+    ' 重录刻意沿用 ISO 写法：写回值是「今天 + 1 年」，月日可能都 <= 12
+    ' （例如 10/5/2027），此时月/日写法按无歧义口径必须被拒绝，用例不能
+    ' 随运行日期漂移；新增分支的固定日期覆盖见首轮 1/31/2023 与
+    ' modReportPackageSelfTest 的校准有效期文本日期用例。
     recordSheet.Range("A2").Value2 = "DEV-DEVICE-B"
     recordSheet.Range("C2").NumberFormat = "General"
     recordSheet.Range("C2").Value = "'" & Format$(e8d2ExpectedDate, "yyyy-mm-dd")

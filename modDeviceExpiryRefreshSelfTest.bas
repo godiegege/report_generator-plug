@@ -1288,6 +1288,60 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     CloseFixture fixtureWorkbook
     If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
 
+    ' ------- 测试 E8D2：普通格式单元格手工输入文本日期，台账重开保留 (P1 修复补例) ----------------
+    ' 审查 2026-09-17 补例：非文本格式（General）单元格以撇号前缀手工输入文本日期，
+    ' 扫描与台账读取同样走 vbString 分支：首轮按过期识别并写回；换设备走同日期换设备流程
+    ' （新设备不能沿用旧设备依据，按 Round3SameDateReplace step2 同口径自证查询一次，
+    ' 返回同日不写回不阻断）；存盘重开后台账保留，不再查询。
+    tempReopenPath = Environ$("TEMP") & "\manual_text_cell_reopen_selftest.xlsx"
+    If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range("C2").Value = "'" & Format$(DateSerial(2023, 1, 1), "yyyy-mm-dd")
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-MTEXT-A", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "手输文本日期 E8D2：首轮应写回且不阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "手输文本日期 E8D2：首轮应恰好查询一次，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    expectedNewDate = recordSheet.Range("C2").Value
+
+    ' 改换设备并手工重录同一日期的文本，台账比对仍应按文本解析日期保留
+    recordSheet.Range("A2").Value2 = "DEV-DEVICE-B"
+    recordSheet.Range("C2").Value = "'" & Format$(expectedNewDate, "yyyy-mm-dd")
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-MTEXT-B", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "手输文本日期 E8D2：换设备后同日期校验应不阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "手输文本日期 E8D2：换设备后新设备须自证查询一次，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+
+    fixtureWorkbook.SaveAs Filename:=tempReopenPath, FileFormat:=xlOpenXMLWorkbook
+    CloseFixture fixtureWorkbook
+
+    Set fixtureWorkbook = Application.Workbooks.Open(tempReopenPath)
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-MTEXT-REOPEN", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "手输文本日期 E8D2：存盘重开后台账保留，不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "手输文本日期 E8D2：存盘重开后台账生效，查询次数须为 0，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+    If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
     ' ------- 测试 E9：历史区间审计信息与各次写回快照匹配 (P2) ----------------
     ' DEV-RECAL 两次写回：第一次 2023-01-01 -> 2025-12-31，第二次 2025-12-31 -> 2028-12-31
     modDeviceExpiryRefresh.ResetControlledRecalFixture

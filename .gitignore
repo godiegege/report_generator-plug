@@ -26,6 +26,8 @@ __pycache__/
 # 弹窗看门狗与运行脚本之间的运行期握手文件：进程号与停止标记，不入库
 .scratch/**/excel-pid.txt
 .scratch/**/watchdog-stop.txt
+.scratch/**/probe-pid.txt
+.scratch/**/probe-stop.txt
 
 # 复审工具留存的源码快照：与仓库历史里的同一版本逐字重复，不入库
 .scratch/**/snapshot/

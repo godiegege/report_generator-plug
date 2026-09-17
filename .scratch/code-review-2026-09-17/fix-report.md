@@ -65,3 +65,72 @@ E8D2 首跑失败于「换设备后查询次数须为 0，当前=1」。诊断�
 - `python tools/build_bridge_script_module.py --check`：一致（SHA-1 b4f99633…，与修复前相同）。
 - `git diff --check`：无空白/语法告警；三个 `.bas` 文件保持纯 CRLF。
 - 说明：首轮回归因 C:/D: 盘满报「内存或磁盘空间不足」，属环境问题；磁盘恢复后重跑通过，与代码无关。
+
+## 五、2026-09-17 复审复核修正（第二轮）
+
+复审裁定：首轮「整段删除 IsDate 文本解析分支」矫枉过正——`ExtractDatesFromText`
+的 ISO 正则要求四位年在前、`TryParseYearMonth` 只认中文「年/月」，`9/17/2020`、
+`2020-09` 这类带四位年、语义明确的文本日期一并被排除：扫描侧过期设备被静默跳过，
+台账侧重开工作簿时写回记录被判失效并永久删除，正是 7565b3d 要修的 P1 换了一种
+文本写法复发。审查要挡的是 `1-2`、`1/2` 这类无年份串，收紧条件应是「必须含四位年」，
+而不是整段删除。另指出 E8D2 用例两处缺陷、探针类型错误与证据链缺口。
+
+### 1. 恢复文本日期解析，收紧为「必须含四位年」（modEmissionReportCore.bas）
+
+- 新增共享谓词 `TryParseFourDigitYearTextDate`：文本必须含独立四位年数字段
+  （正则 `(^|[^0-9])[0-9]{4}([^0-9]|$)`）才允许走系统区域解析（`CDate`），
+  年份窗沿用 `PROOF_MIN_YEAR..2099`；`1-2`、`1/2`、`01-02`、`3` 这类无年份串
+  即使区域可解析也不获得日期语义。
+- `CalibrationExpiryCellHasDateSemantic` 与 `TryParseCalibrationExpiryValue`
+  在既有正则与年月解析之后恢复该文本日期兜底，扫描侧与台账复判
+  （`TryReadCellDateSerial` vbString 分支）口径重新一致。
+- `TryParseYearMonth` 补数字年月分支（`^[0-9]{4}[-/.][0-9]{1,2}$`，整串锚定）：
+  `2020-09`、`2020/9` 与 `2020年9月` 同义，按年月语义当月 1 日返回，有效期
+  路径照旧取月末日；锚定避免把 `2020-09-17` 或设备编号数字段误读成年月。
+- 实测（探针 1，zh-CN 本机）：`1-2`/`1/2`/`01-02`/`3` 全部不可解析且无日期语义；
+  `9/17/2020` → 2020-09-17，有日期语义；`2020-09` → 2020-09-30（月末），
+  有日期语义；`2023-01-01` 照常解析。
+
+### 2. E8D2 用例两处缺陷（modDeviceExpiryRefreshSelfTest.bas）
+
+- 新增独立期望变量 `e8d2ExpectedDate`，E8D2 不再覆写整个自测函数共用的
+  `expectedNewDate`；其后 F/G/H 四处断言（写回值比对）恢复独立判据，
+  不再以 E8D2 夹具读回值为基准。
+- 两个手输点先显式复位 `NumberFormat = "General"`：夹具 `AppendDeviceRow`
+  把 C 列设成了 `yyyy-mm-dd` 且从未复位，首轮按注释口径的「普通格式（General）
+  单元格」并未真正覆盖；复位后撇号前缀手输文本与注释一致。
+
+### 3. 探针证据链（core-probes.bas / review-probes.bas）
+
+- `ReviewDateSemanticPrivate` 形参由 `String` 改为 `Range`：原实现把 String
+  传给 `ByVal candidateCell As Range` 形参，轻则探针 1 语义结论取不到值，
+  重则整个工程编译失败、12 项全 HARNESS_ERROR。
+- 语义探针把文本落到临时工作表文本单元格（`NumberFormat="@"`），按真实
+  Range 读取路径转调；并新增 `9/17/2020`、`2020-09` 两个恢复用例。
+- 探针 2 基线（实测）：本机 Excel 构建下，`@` 与 General 混用后合并，
+  合并区域 `NumberFormat` 返回左上角格式 `"@"`，不产生 Null / Error 94；
+  生产代码对 `NumberFormat` 的读取均为单格（`MergeArea.Cells(1,1)`），
+  无该暴露。基线按实测登记 `isNull=False;cstrThrowsError94=False`。
+
+### 4. 退出码与结果落盘（run-review.ps1 / run-review-fix-checks.ps1）
+
+- 两个脚本逐项登记期望结论，任何一项不满足（FAIL / HARNESS_ERROR / 空结果 /
+  FATAL）以 `exit 1` 结束，成功 `exit 0`，杜绝「脚本失败时退出码仍为 0」。
+  首轮实跑曾按笔误的探针 2 期望判失败并正确退出 1，退出码修复得到实测演示。
+- `review-results.json`（13 项：10 项 VBA 自测 + 探针 1/2 + 凭据模块探针）
+  本轮起随修复提交；`fix-results-2026-09-17.json` 重跑刷新。
+
+### 5. 低风险项
+
+- `.gitignore` 补 `dialogs.log` / `probe-dialogs.log`（三个脚本经弹窗看门狗都会写）。
+- `run-review-fix-checks.ps1`、`run-e8d2-probe.ps1` 补 UTF-8 BOM；
+  `run-review.ps1` 原有 BOM 在编辑中丢失，连同两个探针 `.bas` 一并恢复。
+
+### 6. 验证（2026-09-17 第二轮实测）
+
+| 项 | 结果 |
+|---|---|
+| run-review.ps1（13 项期望） | 全满足，退出码 0 |
+| run-review-fix-checks.ps1（13 项期望） | 全满足，退出码 0 |
+| `python tools/build_bridge_script_module.py --check` | 一致（SHA-1 b4f99633…） |
+| `git diff --check` | 无告警；改动文件保持纯 CRLF |

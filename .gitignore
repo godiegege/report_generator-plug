@@ -29,5 +29,9 @@ __pycache__/
 .scratch/**/probe-pid.txt
 .scratch/**/probe-stop.txt
 
+# 弹窗看门狗记录的弹窗日志：脚本运行期产物，不入库
+.scratch/**/dialogs.log
+.scratch/**/probe-dialogs.log
+
 # 复审工具留存的源码快照：与仓库历史里的同一版本逐字重复，不入库
 .scratch/**/snapshot/

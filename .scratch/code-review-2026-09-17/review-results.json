@@ -1,0 +1,67 @@
+﻿[
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  5718
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2118
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  204
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  215
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  1000
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  23
+    },
+    {
+        "test":  "RunAdapterInfoTests",
+        "result":  "PASS",
+        "elapsedMs":  468
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  219
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  702
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1809
+    },
+    {
+        "test":  "ProbeAmbiguousDateParsing",
+        "result":  "parsed1_2=False;date1_2=;semantic1_2=False;parsed1_div_2=False;date1_div_2=;semantic1_div_2=False;parsed01_02=False;date01_02=;parsed3=False;parsed2023=True;parsed9_17_2020=True;date9_17_2020=2020-09-17;semantic9_17_2020=True;parsed2020_09=True;date2020_09=2020-09-30;semantic2020_09=True",
+        "elapsedMs":  23
+    },
+    {
+        "test":  "ProbeMergedCellNumberFormat",
+        "result":  "isNull=False;cstrThrowsError94=False",
+        "elapsedMs":  8
+    },
+    {
+        "test":  "ReviewCredentialModuleCopy",
+        "result":  "cellVerification=PASS;localModuleRetained=True;saved=True",
+        "elapsedMs":  0
+    }
+]

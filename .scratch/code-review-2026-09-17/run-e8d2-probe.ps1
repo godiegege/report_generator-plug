@@ -1,4 +1,4 @@
-# E8D2 诊断探针运行器：全新 Excel 实例导入仓库模块与探针，输出探针日志。
+﻿# E8D2 诊断探针运行器：全新 Excel 实例导入仓库模块与探针，输出探针日志。
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $probeFile = Join-Path $PSScriptRoot 'modE8D2Probe.bas'

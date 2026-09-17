@@ -2,62 +2,62 @@
     {
         "test":  "RunDeviceExpiryRefreshSelfTests",
         "result":  "PASS",
-        "elapsedMs":  5918
+        "elapsedMs":  5739
     },
     {
         "test":  "RunDeviceRefreshWorkflowSelfTests",
         "result":  "PASS",
-        "elapsedMs":  2124
+        "elapsedMs":  3164
     },
     {
         "test":  "RunReportProofreadingCacheSelfTests",
         "result":  "PASS",
-        "elapsedMs":  323
+        "elapsedMs":  335
     },
     {
         "test":  "RunQueryCredentialSecuritySelfTests",
         "result":  "PASS",
-        "elapsedMs":  216
+        "elapsedMs":  234
     },
     {
         "test":  "RunAdapterControlledTests",
         "result":  "PASS",
-        "elapsedMs":  955
+        "elapsedMs":  984
     },
     {
         "test":  "RunBudgetControlledTests",
         "result":  "PASS",
-        "elapsedMs":  25
+        "elapsedMs":  28
     },
     {
         "test":  "RunAdapterInfoTests",
         "result":  "PASS",
-        "elapsedMs":  550
+        "elapsedMs":  489
     },
     {
         "test":  "RunEmbeddedBridgeScriptSelfTests",
         "result":  "PASS",
-        "elapsedMs":  260
+        "elapsedMs":  205
     },
     {
         "test":  "RunCalibrationBridgeProcessSelfTests",
         "result":  "PASS",
-        "elapsedMs":  724
+        "elapsedMs":  681
     },
     {
         "test":  "RunReportPackageSeamSelfTests",
         "result":  "PASS",
-        "elapsedMs":  2021
+        "elapsedMs":  1775
     },
     {
         "test":  "FixCrossRoundExpiry",
         "result":  "lateIssues=1;earlyFirstIssues=1;earlyFirstSeverity=2;earlyNextIssues=1;earlyNextSeverity=2;earlyNextExpiredMark=True;earlyNextNamesLate=True;nextRoundQueries=0;afterManualEditIssues=0",
-        "elapsedMs":  111
+        "elapsedMs":  90
     },
     {
         "test":  "FixLargeScopeCache",
         "result":  "isDate=True;cappedSignatureCacheable=False;requiresProofreading=True;normalScopeCacheable=True;normalScopeReused=True",
-        "elapsedMs":  245
+        "elapsedMs":  242
     },
     {
         "test":  "FixReopenExpiry",

@@ -30,6 +30,9 @@ Failed:
     ReviewCredentialModuleCopy = "ERROR: " & Err.Number & " " & Err.Description
 End Function
 
-Public Function ReviewDateSemanticPrivate(ByVal textVal As String) As Boolean
-    ReviewDateSemanticPrivate = CalibrationExpiryCellHasDateSemantic(textVal)
+' 探针 1 语义入口：CalibrationExpiryCellHasDateSemantic 的形参是 Range，
+' 必须传单元格而不是文本；语义判定以单元格 Value2 的文本为准。
+Public Function ReviewDateSemanticPrivate(ByVal candidateCell As Range) As Boolean
+    ReviewDateSemanticPrivate = _
+        CalibrationExpiryCellHasDateSemantic(candidateCell)
 End Function

@@ -106,6 +106,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     Dim secondRoundResult As Boolean
     Dim testEndDate As Date
     Dim expectedNewDate As Date
+    Dim e8d2ExpectedDate As Date
     Dim failureNumber As Long
     Dim failureText As String
     Dim summaryText As String
@@ -116,6 +117,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
 
     testEndDate = DateSerial(2024, 6, 15)
     expectedNewDate = DateAdd("yyyy", 1, Date)
+    ' E8D2 用例必须独立于共用 expectedNewDate：其后 F/G/H 等多处断言以
+    ' expectedNewDate 为基准，E8D2 只能读写自己的期望值变量 e8d2ExpectedDate。
 
     ' ------- 测试 1：编号缺失保留阻断 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
@@ -1293,12 +1296,18 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     ' 扫描与台账读取同样走 vbString 分支：首轮按过期识别并写回；换设备走同日期换设备流程
     ' （新设备不能沿用旧设备依据，按 Round3SameDateReplace step2 同口径自证查询一次，
     ' 返回同日不写回不阻断）；存盘重开后台账保留，不再查询。
+    ' 注意：夹具 AppendDeviceRow 已把 C 列设为 yyyy-mm-dd 且从未复位，若直接
+    ' 写撇号文本，用例就不是注释口径的「General 单元格」；因此两个手输点都必须
+    ' 先显式复位 NumberFormat = "General"。首轮写回会把 C2 变成真实日期序列
+    ' （Excel 自动套日期格式），重录前同样先复位 General。
+    ' 本用例的期望值一律读写 e8d2ExpectedDate，不得触碰共用 expectedNewDate。
     tempReopenPath = Environ$("TEMP") & "\manual_text_cell_reopen_selftest.xlsx"
     If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
 
     Set fixtureWorkbook = CreateDeviceFixture( _
         "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range("C2").NumberFormat = "General"
     recordSheet.Range("C2").Value = "'" & Format$(DateSerial(2023, 1, 1), "yyyy-mm-dd")
     Set resultSheet = CreateResultSheet(fixtureWorkbook)
     PrepareControlledRound outputRow, issueLog, issueCount
@@ -1309,11 +1318,12 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
         "手输文本日期 E8D2：首轮应恰好查询一次，当前=" & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
-    expectedNewDate = recordSheet.Range("C2").Value
+    e8d2ExpectedDate = recordSheet.Range("C2").Value
 
     ' 改换设备并手工重录同一日期的文本，台账比对仍应按文本解析日期保留
     recordSheet.Range("A2").Value2 = "DEV-DEVICE-B"
-    recordSheet.Range("C2").Value = "'" & Format$(expectedNewDate, "yyyy-mm-dd")
+    recordSheet.Range("C2").NumberFormat = "General"
+    recordSheet.Range("C2").Value = "'" & Format$(e8d2ExpectedDate, "yyyy-mm-dd")
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     modQueryAdapter.BeginControlledWritebackFixture
     deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-MTEXT-B", _

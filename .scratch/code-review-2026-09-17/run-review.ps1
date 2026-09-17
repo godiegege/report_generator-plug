@@ -16,6 +16,7 @@ $watchdog = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList
     '-PidFile', $pidFile, '-StopFile', $stopFile, '-LogFile', $dlgLog)
 
 $results = [Collections.Generic.List[object]]::new()
+$failed = $false
 $excel = New-Object -ComObject Excel.Application
 $book = $null
 try {
@@ -82,6 +83,7 @@ try {
     Write-Host "ReviewCredentialModuleCopy : $value"
 } catch {
     Write-Host "FATAL: $($_.Exception.Message)"
+    $failed = $true
     $results.Add([pscustomobject]@{ test='FATAL'; result="$($_.Exception.Message)"; elapsedMs=0 })
 } finally {
     if ($null -ne $book) { try { $book.Close($false) } catch {} }
@@ -95,4 +97,52 @@ try {
     if (Test-Path $dlgLog) { Write-Host "`n--- dialogs ---"; Get-Content $dlgLog }
 }
 
-Write-Host "`nDONE"
+# 审查裁定 2026-09-17：每项测试都登记期望结论，任何一项不满足（含 HARNESS_ERROR、
+# 空结果、FATAL）都以非零退出码结束，杜绝「脚本失败时退出码仍为 0」。
+$expectedFragments = @{
+    'RunDeviceExpiryRefreshSelfTests'      = @('^PASS')
+    'RunDeviceRefreshWorkflowSelfTests'    = @('^PASS')
+    'RunReportProofreadingCacheSelfTests'  = @('^PASS')
+    'RunQueryCredentialSecuritySelfTests'  = @('^PASS')
+    'RunAdapterControlledTests'            = @('^PASS')
+    'RunBudgetControlledTests'             = @('^PASS')
+    'RunAdapterInfoTests'                  = @('^PASS')
+    'RunEmbeddedBridgeScriptSelfTests'     = @('^PASS')
+    'RunCalibrationBridgeProcessSelfTests' = @('^PASS')
+    'RunReportPackageSeamSelfTests'        = @('^PASS')
+    'ProbeAmbiguousDateParsing'            = @(
+        'parsed1_2=False', 'parsed1_div_2=False', 'parsed01_02=False',
+        'parsed3=False', 'parsed2023=True',
+        'parsed9_17_2020=True', 'date9_17_2020=2020-09-17', 'semantic9_17_2020=True',
+        'parsed2020_09=True', 'date2020_09=2020-09-30', 'semantic2020_09=True',
+        'semantic1_2=False', 'semantic1_div_2=False')
+    'ProbeMergedCellNumberFormat'          = @('isNull=False', 'cstrThrowsError94=False')
+    'ReviewCredentialModuleCopy'           = @('cellVerification=PASS', 'localModuleRetained=True')
+}
+
+# 逐项核对期望结论；任何一项不满足（或 FATAL/HARNESS_ERROR/空结果）即置失败。
+foreach ($item in $results) {
+    $name = [string]$item.test
+    $value = [string]$item.result
+    if ($name -eq 'FATAL' -or $value -match 'HARNESS_ERROR' -or
+        [string]::IsNullOrWhiteSpace($value)) {
+        Write-Host ("EXPECT FAIL {0}: {1}" -f $name, $value)
+        $failed = $true
+        continue
+    }
+    if (-not $expectedFragments.ContainsKey($name)) {
+        Write-Host ("EXPECT FAIL {0}: no expectation registered" -f $name)
+        $failed = $true
+        continue
+    }
+    foreach ($fragment in $expectedFragments[$name]) {
+        if ($value -notmatch $fragment) {
+            Write-Host ("EXPECT FAIL {0}: missing '{1}' in {2}" -f $name, $fragment, $value)
+            $failed = $true
+        }
+    }
+}
+
+if ($failed) { exit 1 }
+Write-Host "RESULT: all 13 expectations satisfied"
+exit 0

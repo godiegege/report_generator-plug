@@ -6335,20 +6335,6 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
         Exit Function
     End If
 
-    If IsDate(valueText) Then
-        Dim testDate As Date
-        On Error Resume Next
-        testDate = CDate(valueText)
-        If Err.Number = 0 Then
-            If Year(testDate) >= 2000 And Year(testDate) <= 2099 Then
-                CalibrationExpiryCellHasDateSemantic = True
-                Exit Function
-            End If
-        End If
-        Err.Clear
-        On Error GoTo 0
-    End If
-
     CalibrationExpiryCellHasDateSemantic = _
         TryParseYearMonth(valueText, yearMonthDate)
 End Function
@@ -6440,21 +6426,6 @@ Public Function TryParseCalibrationExpiryValue( _
         expiryDate = CDate(datesFound(datesFound.Count))
         TryParseCalibrationExpiryValue = True
         Exit Function
-    End If
-
-    If IsDate(sourceText) Then
-        Dim candidateDate As Date
-        On Error Resume Next
-        candidateDate = CDate(sourceText)
-        If Err.Number = 0 Then
-            If Year(candidateDate) >= 2000 And Year(candidateDate) <= 2099 Then
-                expiryDate = candidateDate
-                TryParseCalibrationExpiryValue = True
-                Exit Function
-            End If
-        End If
-        Err.Clear
-        On Error GoTo InvalidDate
     End If
 
     If TryParseYearMonth(sourceText, yearMonthDate) Then

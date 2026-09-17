@@ -1,7 +1,7 @@
 ﻿[
     {
         "test":  "Round3DeviceReplaceProbe",
-        "result":  "deviceAIssues=1;deviceACell=2025-12-31;deviceBIssues=1;deviceBCell=2027-09-16;earlyBIssues=1;earlyBBlocked=True;earlyBExpiredMark=True;earlyBDevice=True"
+        "result":  "deviceAIssues=1;deviceACell=2025-12-31;deviceBIssues=1;deviceBCell=2027-09-17;earlyBIssues=1;earlyBBlocked=True;earlyBExpiredMark=True;earlyBDevice=True"
     },
     {
         "test":  "Round3DeviceChangeWithoutExpiryResetProbe",
@@ -17,6 +17,6 @@
     },
     {
         "test":  "Round3SameDateReplaceProbe",
-        "result":  "step1_cell=2027-09-16;step2_issues=1;step2_queries=1;step3_issues=1;step3_queries=0;step3_blocked=False;reopen_issues=1;reopen_queries=0;reopen_blocked=False"
+        "result":  "step1_cell=2027-09-17;step2_issues=1;step2_queries=1;step3_issues=1;step3_queries=0;step3_blocked=False;reopen_issues=1;reopen_queries=0;reopen_blocked=False"
     }
 ]

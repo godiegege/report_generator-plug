@@ -1242,6 +1242,52 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     CloseFixture fixtureWorkbook
 
+    ' ------- 测试 E8D：文本格式单元格在同日期换设备与重开后台账保留 (P1 修复) ----------------
+    ' 审查 2026-09-17 P1 缺陷：单元格为文本格式（NumberFormat = "@"）或文本输入日期，
+    ' 同日期换设备或写回后，存盘并重新打开工作簿，TryReadCellDateSerial 须正确解析文本日期，
+    ' 不得将有效台账误判为失效并从工作簿隐藏定义名称中删除。
+    tempReopenPath = Environ$("TEMP") & "\text_cell_reopen_selftest.xlsx"
+    If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-DEVICE-A", "电子天平", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range("C2").NumberFormat = "@"
+    recordSheet.Range("C2").Value = "2023-01-01"
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-TEXT-A", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "文本单元格 E8D：首轮应写回且不阻断"
+
+    recordSheet.Range("A2").Value2 = "DEV-DEVICE-B"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    secondRoundRow = outputRow
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-TEXT-B-SAME", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "文本单元格 E8D：同日期换设备应不阻断"
+
+    fixtureWorkbook.SaveAs Filename:=tempReopenPath, FileFormat:=xlOpenXMLWorkbook
+    CloseFixture fixtureWorkbook
+
+    Set fixtureWorkbook = Application.Workbooks.Open(tempReopenPath)
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-TEXT-REOPEN", _
+        DateSerial(2025, 3, 1), outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "文本单元格 E8D：存盘重开后台账保留，不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "文本单元格 E8D：存盘重开后台账生效，查询次数须为 0，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+    If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
     ' ------- 测试 E9：历史区间审计信息与各次写回快照匹配 (P2) ----------------
     ' DEV-RECAL 两次写回：第一次 2023-01-01 -> 2025-12-31，第二次 2025-12-31 -> 2028-12-31
     modDeviceExpiryRefresh.ResetControlledRecalFixture

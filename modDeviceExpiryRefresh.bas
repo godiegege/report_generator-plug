@@ -1819,14 +1819,17 @@ Private Function SafeDefinedNameTextValue(ByVal definedName As Name) As String
     SafeDefinedNameTextValue = Replace(formulaText, """""", """")
 End Function
 
-' 读取单元格的日期序列号：错误值、文本和空单元格一律视为不可比较。
+' 读取单元格的日期序列号：错误值与空单元格一律视为不可比较。
 ' Value2 给出的是工作簿日期基准下的原始序列；1904 日期系统与 VBA 日期相差 1462 天，
 ' 台账存的是 VBA 序列，必须先换算到同一基准再比较，否则正常日期会被误判为人工改过。
+' 文本格式单元格（如 NumberFormat="@"）或文本输入日期由 TryParseCalibrationExpiryValue 解析为 Date，
+' 其序列值统一采用 VBA 基准，与台账序列完全一致。
 Private Function TryReadCellDateSerial( _
     ByVal cell As Range, _
     ByRef serialValue As Double) As Boolean
 
     Dim cellValue As Variant
+    Dim parsedDate As Date
 
     If cell Is Nothing Then Exit Function
 
@@ -1843,6 +1846,11 @@ Private Function TryReadCellDateSerial( _
         Case vbDouble, vbSingle, vbLong, vbInteger, vbCurrency, vbDecimal
             serialValue = CDbl(cellValue) + WorkbookDateBaseOffset(cell)
             TryReadCellDateSerial = True
+        Case vbString
+            If modEmissionReportCore.TryParseCalibrationExpiryValue(CStr(cellValue), parsedDate) Then
+                serialValue = CDbl(parsedDate)
+                TryReadCellDateSerial = True
+            End If
     End Select
     Exit Function
 
@@ -3108,8 +3116,13 @@ Private Function TryWriteExpiryDate( _
         End If
     End If
 
-    ' 直接写日期，由单元格既有格式决定显示，不改写 NumberFormat
-    targetCell.Value = newExpiryDate
+    ' 文本格式单元格写入标准 yyyy-mm-dd 字符串，避免受区域设置影响产生非标准日期格式；
+    ' 其余单元格直接写日期，由既有格式决定显示，不改写 NumberFormat
+    If CStr(targetCell.NumberFormat) = "@" Then
+        targetCell.Value = Format$(newExpiryDate, "yyyy-mm-dd")
+    Else
+        targetCell.Value = newExpiryDate
+    End If
 
     TryWriteExpiryDate = True
     Exit Function

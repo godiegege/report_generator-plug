@@ -455,6 +455,22 @@ Public Function RunReportPackageSeamSelfTests() As String
         calibrationExpiryDate), _
         "A plain numeric text (2020.09) must not gain date semantics."
 
+    ' 2026-09-18 审查修复（P0 年份窗上界）：扫描侧的两条真实路径都必须拒绝越界年份。
+    ' R9 是真实日期序列（NumberFormat = "yyyy-mm-dd"，走 vbDate 短路），
+    ' R10 是 ISO 文本（NumberFormat = "@"，走 ISO 正则），两者原先都只查年份下限。
+    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        calibrationExpiryWorkbook.Worksheets(1), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R9"), _
+        calibrationExpiryDate), _
+        "A date serial beyond the year window (9999-08-19) must not be accepted."
+    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+        calibrationExpiryWorkbook.Worksheets(1), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+        calibrationExpiryWorkbook.Worksheets(1).Range("R10"), _
+        calibrationExpiryDate), _
+        "An ISO text date beyond the year window (9999-08-19) must not be accepted."
+
     ' 同一解析入口也是台账重开复判的口径（modDeviceExpiryRefresh.TryReadCellDateSerial
     ' 的 vbString 分支直接转发 TryParseCalibrationExpiryValue），因此在此用固定文本
     ' 锁定「什么算日期、取哪一天」，与扫描侧结论必须一致。
@@ -490,6 +506,33 @@ Public Function RunReportPackageSeamSelfTests() As String
         "The ISO text date must keep its existing meaning."
     AssertEqual "2023-01-01", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The ISO text date must keep its exact value."
+
+    ' 2026-09-18 第二轮审查修复（Spec (a) 补断言）：第一轮 plan.md §一 验收声称
+    ' 「"2026-08-19" 结论不变」但无独立断言支撑，此处补上一对，使该声明有据。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026-08-19", calibrationExpiryDate), _
+        "The ISO text date must keep its existing meaning."
+    AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The ISO text date must keep its exact value."
+
+    ' 2026-09-18 审查修复（P0 年份窗上界）：解析器对外契约必须一致——
+    ' 四条文本分支解析出的年份都落在 PROOF_MIN_YEAR..PROOF_MAX_YEAR 内，
+    ' 台账侧重开复判因此继承同一道窗。
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "9999-08-19", calibrationExpiryDate), _
+        "The shared expiry parser must reject an ISO text date beyond the year window."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "1900-05", calibrationExpiryDate), _
+        "The shared expiry parser must reject a year-month below the year window."
+
+    ' 2026-09-18 审查修复（P2 取日期首/末不一致显式化）：有效期入口取格内最后一个
+    ' 日期（区间写法以最晚一个为有效期），报告日期链路 TryParseDateValue 取第一个；
+    ' 两条链路口径不同是有意保留的，这里把差异锁死。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026-08-19 2029-08-18", calibrationExpiryDate), _
+        "The shared expiry parser must accept a cell text holding several dates."
+    AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The expiry entry point must take the last date found in the cell."
     calibrationExpiryWorkbook.Close SaveChanges:=False
     Set calibrationExpiryWorkbook = Nothing
 
@@ -654,7 +697,7 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
 
     ' 2026-09-17 第三轮：文本日期分支的固定日期用例。文本单元格一律先设 "@"，
     ' 避免 Excel 在赋值时把日期写法自动转成真实日期序列而绕过文本解析。
-    recordSheet.Range("D5:D8").Value2 = recordSheet.Range("D2").Value2
+    recordSheet.Range("D5:D10").Value2 = recordSheet.Range("D2").Value2
     recordSheet.Range("R5").NumberFormat = "@"
     recordSheet.Range("R5").Value2 = "9/17/2020"
     recordSheet.Range("R6").NumberFormat = "@"
@@ -663,6 +706,15 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
     recordSheet.Range("R7").Value2 = "2020-09"
     recordSheet.Range("R8").NumberFormat = "@"
     recordSheet.Range("R8").Value2 = "2020.09"
+
+    ' 2026-09-18 审查修复（P0 年份窗上界）：9999-08-19 是合法日期且远在未来，
+    ' 两条真实路径都必须拒绝它——真实日期序列走 vbDate 短路（R9），
+    ' ISO 文本走 ExtractDatesFromText 的 ISO 正则（R10）。放行会让设备被判为
+    ' 「在有效期内」，该校准有效期检查被静默绕过。
+    recordSheet.Range("R9").Value = DateSerial(9999, 8, 19)
+    recordSheet.Range("R9").NumberFormat = "yyyy-mm-dd"
+    recordSheet.Range("R10").NumberFormat = "@"
+    recordSheet.Range("R10").Value2 = "9999-08-19"
 
     Set CreateCalibrationExpiryFixture = workbook
 End Function

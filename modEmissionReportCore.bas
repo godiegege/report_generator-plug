@@ -135,6 +135,37 @@ Private Const REPORT_GENERATE_BUTTON_NAME As String = "btnGenerateFinalReports"
 Private Const SINGLE_REPORT_BUTTON_NAME As String = "btnGenerateSingleReport"
 Private Const PDF_OUTPUT_BUTTON_NAME As String = "btnSelectPdfOutputFolder"
 Private Const PROOF_MIN_YEAR As Long = 2000
+' 年份窗上界，与 PROOF_MIN_YEAR 配对。越界年份（如 9999-08-19）是合法日期且远在
+' 未来，解析成功就会让设备被判为「在有效期内」，该设备的校准有效期检查被静默绕过：
+' 本闸门保护的比较是 EvaluateCalibrationExpiryCell 里的 expiryDate < referenceDate
+' （referenceDate = 报告试验结束日期），即 CONTEXT.md L22「核验记录单所载设备在车辆
+' 试验日期是否处于校准有效期内」；远期值让它恒为假，门槛形同虚设，而且这类值永远不算
+' 「已过期」，连 L25 的设备有效期自动更新都不会触发，等于彻底静默。上界只挡「有日期
+' 语义但年份不可信」这一类，与 L22「仅解析具有明确日期语义的有效期值」不冲突。
+' （2026-09-19 第三轮审查后勘误：此处原引 L31「校准日期 ≤ 试验结束日期 ≤ 有效期」，
+' 那是「更新后有效性判断」的写回口径，与本闸门所在链路无关。）
+' 两条真实路径（真实日期序列与 ISO 文本）在 TryGetCalibrationExpiryDateForValidation
+' 的年份闸门汇合；文本入口 TryParseCalibrationExpiryText 另在内部统一收口。
+Private Const PROOF_MAX_YEAR As Long = 2099
+' 「疑似日期未能解析」提示行最多列出的单元格地址数，超出部分只记数量。
+Private Const PROOF_SUSPECTED_DATE_MAX_LOCATIONS As Long = 5
+' 2026-09-18 第二轮审查修复（P2 具名常量）：datePrecision 的取值口径编码一次——
+' 2=只精确到年月（调用方按月末取日），3=精确到日。替换散落的字面量。
+Private Const PROOF_DATE_PRECISION_MONTH As Long = 2
+Private Const PROOF_DATE_PRECISION_DAY As Long = 3
+
+' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：TryGetCalibrationExpiryDateForValidation
+' 的各条 False 出口语义不同——「真的解析不了」「该行本就不参与判断（CONTEXT.md L22
+' 的独立设备名条件）」「解析成功但年份超窗」必须区分，扫描侧登记疑似日期时按原因
+' 分桶，提示文案才可能对每类值都为真。
+Public Enum CalibrationExpiryRejectReason
+    ceRejectNone = 0
+    ceRejectInvalidInput = 1        ' 对象为 Nothing / IsError
+    ceRejectNoDateSemantic = 2      ' 无日期语义（含整体解析失败）
+    ceRejectNoEquipmentName = 3     ' 行内无设备名——CONTEXT.md L22 的独立条件
+    ceRejectParseFailed = 4         ' 有日期语义但 Value/Text 均解析失败
+    ceRejectYearOutOfWindow = 5     ' 解析成功但年份超出判定窗
+End Enum
 Private Const PROOF_MILEAGE_WARN As Double = 500000#
 Private Const PROOF_MILEAGE_MAX As Double = 1000000#
 Private Const PROOF_VISUAL_LIMIT As Long = 25
@@ -4537,8 +4568,20 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     Dim issueLog As String
     Dim issueCount As Long
     Dim failureText As String
+    Dim parsedDate As Date
+    Dim datePrecision As Long
 
     On Error GoTo TestFailed
+
+    ' 2026-09-18 审查修复（P2 取日期首/末不一致显式化）：本函数与有效期入口共用
+    ' ExtractDatesFromText，但取法不同——这里取第一个匹配（报告日期链路以最先出现的
+    ' 日期为准），TryParseCalibrationExpiryText 取最后一个（有效期以最晚一个为准）。
+    ' 差异是有意保留的，用固定文本把两条链路的取法各自锁死，避免日后被无意「统一」。
+    AssertProofreadingCacheCondition _
+        TryParseDateValue("2026-08-19 2029-08-18", parsedDate, datePrecision) And _
+        Format$(parsedDate, "yyyy-mm-dd") = "2026-08-19", _
+        U("62A5,544A,65E5,671F,94FE,8DEF,4E0E,6709,6548,671F,5165,53E3,7684,53D6,65E5,671F,53E3,5F84,5FC5,987B,5404,81EA,4FDD,6301,FF1A,62A5,544A,94FE,8DEF,53D6,7B2C,4E00,4E2A,3001,6709,6548,671F,5165,53E3,53D6,6700,540E,4E00,4E2A,3002")
+
     Set fixture = Workbooks.Add(xlWBATWorksheet)
     Set reportWs = fixture.Worksheets(1)
     reportWs.Name = "RDE"
@@ -4555,6 +4598,37 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     recordWs.Range("A4:B4").Value = Array("DEV-001", U("5E95,76D8,6D4B,529F,673A"))
     recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
     recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+
+    ' 有效期列按真实记录单的列宽设置。实测（2026-09-18 第二轮红轮）：默认列宽下
+    ' C8.Text 会返回 "#######"——日期语义的单元格放不下时 Excel 用 # 填充显示，
+    ' 而「疑似日期」前缀闸门读的正是 .Text。夹具必须让日期看得见，否则用例会因为
+    ' 布局（而不是因为逻辑）失效：既掩盖真结论，也让断言变成空断言。
+    recordWs.Columns("C").ColumnWidth = 20
+
+    ' 2026-09-18 审查修复（P1 消除静默跳过）用例夹具：有效期列里一处「起手是四位年 +
+    ' 分隔符、但整体解析失败」的填写（C5，2026-13-45 是人工录入笔误），
+    ' 以及一处纯数字填写（C6，称重次数 3）。前者必须出提示行，后者维持静默。
+    ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）新增两行：
+    ' C7 = 9999-08-19（B7 有设备名）：解析成功但年份越窗，必须出「年份超出判定窗」
+    ' 的独立提示（第一轮会把它混进「无法解析」，文案为假——红轮）；
+    ' C8 = 2026-08-19（B8 留空）：日期完全可解析，仅因行内无设备名被跳过——按
+    ' CONTEXT.md L22 该行本就不参与校准判断，必须维持静默（第一轮会报「无法解析」，
+    ' 对该格为假——红轮核心用例）。
+    recordWs.Range("A5").Value2 = "DEV-SUSPECT"
+    recordWs.Range("B5").Value2 = U("5E95,76D8,6D4B,529F,673A")
+    recordWs.Range("C5").NumberFormat = "General"
+    recordWs.Range("C5").Value2 = "2026-13-45"
+    recordWs.Range("A6").Value2 = "DEV-COUNT"
+    recordWs.Range("B6").Value2 = U("79F0,91CD,6B21,6570")
+    recordWs.Range("C6").NumberFormat = "General"
+    recordWs.Range("C6").Value2 = 3
+    recordWs.Range("A7").Value2 = "DEV-YEAROUT"
+    recordWs.Range("B7").Value2 = U("5E95,76D8,6D4B,529F,673A")
+    recordWs.Range("C7").NumberFormat = "General"
+    recordWs.Range("C7").Value2 = "9999-08-19"
+    recordWs.Range("A8").Value2 = "DEV-NO-NAME"
+    recordWs.Range("C8").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C8").Value = DateSerial(2026, 8, 19)
     Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
     settingsWs.Name = SETTINGS_SHEET
     settingsWs.Range("A13").Value2 = "RDE"
@@ -4572,6 +4646,63 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     AssertProofreadingCacheCondition _
         modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
         U("6BCF,8F6E,53EA,67E5,8BE2,4E00,6B21,3002")
+
+    ' 2026-09-18 审查修复（P1 消除静默跳过）：疑似日期未能解析必须看得见——
+    ' C5 的结果行必须是「警告」级（提示级、非阻断），C6 的纯数字填写不得出结果行。
+    AssertProofreadingCacheCondition _
+        StrComp(ProofreadingResultLevelAtLocation( _
+            fixture, recordWs.Name, "C5"), U("8B66,544A"), vbTextCompare) = 0, _
+        U("7591,4F3C,65E5,671F,672A,80FD,89E3,6790,7684,586B,5199,5FC5,987B,51FA,63D0,793A,884C,FF08,975E,963B,65AD,FF09,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C5")
+    ' 2026-09-19 第三轮审查修复（Spec (a)1）：plan-round2.md:193 夹具表要求 C5 的文案
+    ' 为「无法解析」，此前只断言级别——该文案在绿态无任何断言钉住。C7 钉的是年份越窗
+    ' 那条，两条分流必须各自为真，少任何一条都留出「合并回一句」的回归口子。
+    AssertProofreadingCacheCondition _
+        InStr(1, ProofreadingResultDetailAtLocation( _
+            fixture, recordWs.Name, "C5"), _
+            U("6574,4F53,65E0,6CD5,89E3,6790,4E3A,65E5,671F"), _
+            vbTextCompare) > 0, _
+        U("89E3,6790,5931,8D25,7C7B,7684,63D0,793A,5FC5,987B,9648,8FF0,6574,4F53,65E0,6CD5,89E3,6790,4E3A,65E5,671F,FF0C,4E0D,5F97,9648,8FF0,5E74,4EFD,8D85,7A97,FF08,5BF9,8BE5,683C,4E3A,5047,FF09,FF0C,5F53,524D,5185,5BB9,FF1A") & _
+        ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C5")
+    AssertProofreadingCacheCondition _
+        ProofreadingResultLevelAtLocation( _
+            fixture, recordWs.Name, "C6") = vbNullString, _
+        U("7EAF,6570,5B57,586B,5199,FF08,79F0,91CD,6B21,6570,0020,0033,FF09,4E0D,5F97,4EA7,751F,63D0,793A,884C,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C6")
+
+    ' 2026-09-18 第二轮审查修复（P0/P1 按拒绝原因分流）：
+    ' C7（9999-08-19，B7 有设备名）：解析成功但年份越窗——必须出「警告」级提示行，
+    ' 且文案必须是「年份超出判定窗」而非「无法解析」（后者对该格为假）。
+    AssertProofreadingCacheCondition _
+        StrComp(ProofreadingResultLevelAtLocation( _
+            fixture, recordWs.Name, "C7"), U("8B66,544A"), vbTextCompare) = 0, _
+        U("5E74,4EFD,8D85,7A97,7684,586B,5199,5FC5,987B,51FA,8B66,544A,7EA7,63D0,793A,884C,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C7")
+    AssertProofreadingCacheCondition _
+        InStr(1, ProofreadingResultDetailAtLocation( _
+            fixture, recordWs.Name, "C7"), _
+            U("5E74,4EFD,8D85,51FA") & CStr(PROOF_MIN_YEAR) & U("2013") & _
+                CStr(PROOF_MAX_YEAR) & U("5224,5B9A,7A97"), _
+            vbTextCompare) > 0, _
+        U("5E74,4EFD,8D85,7A97,7684,63D0,793A,5FC5,987B,9648,8FF0,5E74,4EFD,8D85,51FA,5224,5B9A,7A97,FF0C,4E0D,5F97,9648,8FF0,65E0,6CD5,89E3,6790,FF08,5BF9,8BE5,683C,4E3A,5047,FF09,FF0C,5F53,524D,5185,5BB9,FF1A") & _
+        ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C7")
+    ' C8（2026-08-19，B8 留空）：日期完全可解析，仅因行内无设备名被跳过——
+    ' 按 CONTEXT.md L22 该行本就不参与校准判断，不得出任何结果行。
+    AssertProofreadingCacheCondition _
+        ProofreadingResultLevelAtLocation( _
+            fixture, recordWs.Name, "C8") = vbNullString, _
+        U("65E0,8BBE,5907,540D,7684,884C,672C,5C31,4E0D,53C2,4E0E,6821,51C6,5224,65AD,FF08,0043,004F,004E,0054,0045,0058,0054,002E,006D,0064,0020,004C,0032,0032,FF09,FF0C,4E0D,5F97,62A5,65E0,6CD5,89E3,6790,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C8")
+
+    ' 提示级结果不得阻断：警告不计入 CountProofreadingErrors，内容未再修改时下一轮
+    ' 必须沿用最近一次校对结果（若它被当成阻断，这里会重跑而不是复用缓存）。
+    ' 作用域必须与首轮一致（首轮不限定报告），否则缓存键不同、必然重跑。
+    modQueryAdapter.BeginControlledWritebackFixture
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    AssertProofreadingCacheCondition _
+        InStr(1, issueLog, U("6CBF,7528,6700,8FD1,4E00,6B21,6821,5BF9,7ED3,679C"), _
+            vbTextCompare) > 0, _
+        U("7591,4F3C,65E5,671F,672A,80FD,89E3,6790,53EA,51FA,63D0,793A,884C,FF0C,4E0D,5F97,963B,65AD,FF1A,5185,5BB9,672A,518D,4FEE,6539,65F6,4E0B,4E00,8F6E,5FC5,987B,6CBF,7528,6700,8FD1,4E00,6B21,6821,5BF9,7ED3,679C,3002")
 
     recordWs.Range("A4").Value2 = "DEV-SAME-EXPIRED"
     recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
@@ -5138,6 +5269,22 @@ Public Function EnsureE7ReportConfigurationForTest( _
             wb, "E7", configuredReportName, resolvedReportNumber)
 End Function
 
+' 2026-09-18 第二轮审查修复（P2 序言提取）：结果表扫描序言（WorksheetExists /
+' G 列 End(xlUp) / 行 5 起循环）此前在三个函数里各写一份，这里单源化。
+' 返回 False 表示结果表不存在；否则 ws/lastRow 供调用方从第 5 行起循环。
+Private Function TryGetProofreadingScanBounds( _
+    ByVal wb As Workbook, _
+    ByRef ws As Worksheet, _
+    ByRef lastRow As Long) As Boolean
+
+    If wb Is Nothing Then Exit Function
+    If Not WorksheetExists(wb, PROOF_SHEET) Then Exit Function
+
+    Set ws = wb.Worksheets(PROOF_SHEET)
+    lastRow = ws.Cells(ws.Rows.Count, "G").End(xlUp).Row
+    TryGetProofreadingScanBounds = True
+End Function
+
 Private Function CountProofreadingErrors(ByVal wb As Workbook) As Long
 
     Dim ws As Worksheet
@@ -5146,10 +5293,7 @@ Private Function CountProofreadingErrors(ByVal wb As Workbook) As Long
     Dim levelText As String
     Dim checkType As String
 
-    If Not WorksheetExists(wb, PROOF_SHEET) Then Exit Function
-
-    Set ws = wb.Worksheets(PROOF_SHEET)
-    lastRow = ws.Cells(ws.Rows.Count, "G").End(xlUp).Row
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
 
     For rowIndex = 5 To lastRow
         levelText = Trim$(CStr(ws.Cells(rowIndex, "G").Value2))
@@ -5169,18 +5313,107 @@ Private Function CountProofreadingErrors(ByVal wb As Workbook) As Long
     Next rowIndex
 End Function
 
-Private Function CountMileageProofreadingIssues(ByVal wb As Workbook) As Long
+' 自测用：返回结果表中「位置」列覆盖指定单元格的结果行在指定列上的文本，
+' 没有任何匹配行时返回空串。列口径见表头：G = 级别（通过/警告/错误），
+' H = 校对结果与建议（分流文案）。两个读取器此前各写一份同构循环，现只留这一份。
+' 「位置」列可能是一串地址（如 "记录单!C5,C8"）：按逗号切分后逐段比对，命中即算
+' 该行覆盖此单元格。整段相等而不是子串包含，既避免 "C8" 误命中 "C80"，也避免把
+' 逗号列表里的地址漏判成「没有这一行」——本自测曾因此把一条真断言漏成假通过。
+Private Function ProofreadingResultFieldAtLocation( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String, _
+    ByVal columnLetter As String) As String
 
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
+
+    For rowIndex = 5 To lastRow
+        If ProofreadingLocationCoversCell( _
+            Trim$(CStr(ws.Cells(rowIndex, "E").Value2)), sheetName, cellAddress) Then
+
+            ProofreadingResultFieldAtLocation = _
+                Trim$(CStr(ws.Cells(rowIndex, columnLetter).Value2))
+            Exit Function
+        End If
+    Next rowIndex
+End Function
+
+' 自测用：返回结果表中「位置」列覆盖指定单元格的结果行的级别文本（G 列，
+' 取值：通过/警告/错误）。用于断言某条结果到底出了没有、出在哪个级别上。
+Private Function ProofreadingResultLevelAtLocation( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String) As String
+
+    ProofreadingResultLevelAtLocation = _
+        ProofreadingResultFieldAtLocation(wb, sheetName, cellAddress, "G")
+End Function
+
+' 「位置」列文本是否覆盖 sheetName!cellAddress：按逗号切分的任意一段，去掉表名
+' 前缀后与 cellAddress 相等即为真（大小写不敏感）。表名前缀只有首段有，
+' 后续地址沿用首段的表名；sheetName 传空串时不校验表名。
+Private Function ProofreadingLocationCoversCell( _
+    ByVal locationText As String, _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String) As Boolean
+
+    Dim segments As Variant
+    Dim i As Long
+    Dim segment As String
+    Dim segmentSheet As String
+    Dim bangPos As Long
+    Dim sheetMatches As Boolean
+
+    If locationText = vbNullString Then Exit Function
+
+    segments = Split(locationText, ",")
+    For i = LBound(segments) To UBound(segments)
+        segment = Trim$(CStr(segments(i)))
+        bangPos = InStrRev(segment, "!")
+
+        If bangPos > 0 Then
+            segmentSheet = Trim$(Left$(segment, bangPos - 1))
+            segment = Trim$(Mid$(segment, bangPos + 1))
+            sheetMatches = (sheetName = vbNullString) Or _
+                (StrComp(segmentSheet, sheetName, vbTextCompare) = 0)
+        Else
+            sheetMatches = True
+        End If
+
+        If sheetMatches Then
+            If StrComp(segment, cellAddress, vbTextCompare) = 0 Then
+                ProofreadingLocationCoversCell = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+' 自测用：返回结果表中「位置」列覆盖指定单元格的结果行的「校对结果与建议」列文本
+' （H 列）。与 ProofreadingResultLevelAtLocation 配套，用于断言提示行的文案内容
+' （如「年份超出判定窗」与「无法解析」的分流）。
+' 文案在 H 列而不是 F 列：F 列是「当前内容」（本处为 COUNT=n），分流结论写在 H 列。
+Private Function ProofreadingResultDetailAtLocation( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String) As String
+
+    ProofreadingResultDetailAtLocation = _
+        ProofreadingResultFieldAtLocation(wb, sheetName, cellAddress, "H")
+End Function
+
+Private Function CountMileageProofreadingIssues(ByVal wb As Workbook) As Long
     Dim ws As Worksheet
     Dim lastRow As Long
     Dim rowIndex As Long
     Dim levelText As String
     Dim checkType As String
 
-    If Not WorksheetExists(wb, PROOF_SHEET) Then Exit Function
-
-    Set ws = wb.Worksheets(PROOF_SHEET)
-    lastRow = ws.Cells(ws.Rows.Count, "G").End(xlUp).Row
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
 
     For rowIndex = 5 To lastRow
         levelText = Trim$(CStr(ws.Cells(rowIndex, "G").Value2))
@@ -5574,6 +5807,11 @@ Private Sub ScanCalibrationValidityInRecordSection( _
     Dim headerCount As Long
     Dim dateCount As Long
     Dim expiredCount As Long
+    ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：单一登记簿取代原先
+    ' suspectedDateCount + suspectedDateLocation 两个透传参数——key 为拒绝原因，
+    ' value 为 Dictionary("Count" -> Long, "Locations" -> String)。此后新增拒绝
+    ' 原因不再增加参数。
+    Dim suspectRegistry As Object
     Dim sectionLastCol As Long
     Dim scanWindowWarningAdded As Boolean
     Dim scanTimedOut As Boolean
@@ -5592,6 +5830,8 @@ Private Sub ScanCalibrationValidityInRecordSection( _
     seenHeaders.CompareMode = vbTextCompare
     Set seenDateCells = CreateObject("Scripting.Dictionary")
     seenDateCells.CompareMode = vbTextCompare
+    Set suspectRegistry = CreateObject("Scripting.Dictionary")
+    suspectRegistry.CompareMode = vbTextCompare
 
     ' seenHeaders 已经按合并锚点去重：未合并单元格的 key 与自身地址相同，
     ' 合并区更是收敛到同一个锚点，再按单元格地址去重一次不会改变任何结果。
@@ -5617,6 +5857,7 @@ Private Sub ScanCalibrationValidityInRecordSection( _
                     ScanCalibrationDatesFromHeader recordWs, headerCell, _
                         startRow, endRow, reportTestEndFound, reportTestEnd, _
                         reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+                        suspectRegistry, _
                         sectionLastCol, scanWindowWarningAdded, scanTimedOut, _
                         wsResult, outputRow, issueLog, issueCount
                 End If
@@ -5662,7 +5903,107 @@ Private Sub ScanCalibrationValidityInRecordSection( _
             U("8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5747,5DF2,6309,201C,8BBE,5907,5B9E,9645,4F7F,7528,65E5,671F,003E,539F,59CB,8BB0,5F55,68C0,6D4B,7ED3,675F,65E5,671F,003E,62A5,544A,68C0,6D4B,7ED3,675F,65E5,671F,201D,7684,4F18,5148,987A,5E8F,5224,5B9A,3002"), _
             issueLog, issueCount
     End If
+
+    ' 2026-09-18 审查修复（P1 消除静默跳过）：疑似日期未能解析的填写汇总成
+    ' 提示级结果（severity 1 = 警告，不计入阻断——CountProofreadingErrors 只统计
+    ' 「错误」），把单元格地址交给人工确认。文案口径参照 ValidateSingleDate 的
+    ' 年份越界提示。年份越界的值（如 9999-08-19）被年份窗挡下后同样进入提示，
+    ' 形成「拦得住，且看得见」的闭环。
+    ' 2026-09-18 第二轮审查修复（P0/P1）：按拒绝原因分桶输出——「解析失败」与
+    ' 「年份越窗」是两件不同的事（后者解析成功、只是年份超出判定窗），合并成一句
+    ' 「无法解析」对后者为假。按固定原因顺序各出至多一条提示行；行内无设备名的
+    ' 跳过（ceRejectNoEquipmentName）按 CONTEXT.md L22 本就不参与校准判断，维持静默。
+    ' 「解析失败类」的两个原因（无日期语义 / 整体解析失败）对操作员是同一件事，
+    ' 合并成一条提示行——分成两行会让其中一类静默丢掉；「年份越窗类」另出一条。
+    ReportCalibrationExpirySuspects suspectRegistry, _
+        Array(ceRejectNoDateSemantic, ceRejectParseFailed), _
+        U("5904,586B,5199,8D77,624B,662F,56DB,4F4D,5E74,3001,4F46,6574,4F53,65E0,6CD5,89E3,6790,4E3A,65E5,671F,FF1B,8FD9,4E9B,8BBE,5907,672A,53C2,4E0E,6821,51C6,6709,6548,671F,5224,65AD,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+        recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
+    ReportCalibrationExpirySuspects suspectRegistry, _
+        Array(ceRejectYearOutOfWindow), _
+        U("5904,586B,5199,7684,5E74,4EFD,8D85,51FA") & _
+            CStr(PROOF_MIN_YEAR) & U("2013") & CStr(PROOF_MAX_YEAR) & _
+            U("5224,5B9A,7A97,FF1B,8FD9,4E9B,8BBE,5907,672A,53C2,4E0E,6821,51C6,6709,6548,671F,5224,65AD,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+        recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
 End Sub
+
+' 2026-09-18 第二轮审查修复（P0/P1）：把登记簿中一组拒绝原因的计数与地址汇总成
+' 至多一条提示级结果（severity 1 = 警告，非阻断）。文案由调用方按原因给出：
+' 解析失败类断言「整体无法解析为日期」，年份越窗类断言「年份超出判定窗」——
+' 各自必须为真。窗口上下界用常量拼接，不在文案里写字面量。
+Private Sub ReportCalibrationExpirySuspects( _
+    ByVal suspectRegistry As Object, _
+    ByVal rejectReasons As Variant, _
+    ByVal detailText As String, _
+    ByVal recordWs As Worksheet, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim suspectCount As Long
+    Dim locationText As String
+    Dim resultText As String
+
+    suspectCount = CollectCalibrationExpirySuspects( _
+        suspectRegistry, rejectReasons, locationText)
+    If suspectCount <= 0 Then Exit Sub
+
+    resultText = U("6709,6548,671F,5217,6709") & CStr(suspectCount) & detailText
+
+    AddProofResult wsResult, outputRow, reportName, reportNumber, _
+        U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+        recordWs.Name & "!" & locationText, _
+        "COUNT=" & CStr(suspectCount), 1, _
+        resultText, _
+        issueLog, issueCount
+End Sub
+
+' 汇总一组拒绝原因的计数与待人工确认的地址。
+' 「解析失败类」有两个拒绝原因（无日期语义 / 整体解析失败）：它们对操作员是同一件事，
+' 合成一条提示行，否则其中一类会被静默丢掉。行内地址至多列出
+' PROOF_SUSPECTED_DATE_MAX_LOCATIONS 个，超出部分以 "..." 收尾。
+Private Function CollectCalibrationExpirySuspects( _
+    ByVal suspectRegistry As Object, _
+    ByVal rejectReasons As Variant, _
+    ByRef locationText As String) As Long
+
+    Dim entry As Object
+    Dim addresses As Variant
+    Dim i As Long
+    Dim j As Long
+    Dim listedCount As Long
+    Dim total As Long
+
+    locationText = vbNullString
+    If suspectRegistry Is Nothing Then Exit Function
+    If Not IsArray(rejectReasons) Then Exit Function
+
+    For i = LBound(rejectReasons) To UBound(rejectReasons)
+        If suspectRegistry.Exists(CStr(rejectReasons(i))) Then
+            Set entry = suspectRegistry(CStr(rejectReasons(i)))
+            total = total + CLng(entry("Count"))
+
+            addresses = Split(CStr(entry("Locations")), ",")
+            For j = LBound(addresses) To UBound(addresses)
+                If listedCount >= PROOF_SUSPECTED_DATE_MAX_LOCATIONS Then Exit For
+                If Trim$(CStr(addresses(j))) <> vbNullString Then
+                    If locationText = vbNullString Then
+                        locationText = CStr(addresses(j))
+                    Else
+                        locationText = locationText & "," & CStr(addresses(j))
+                    End If
+                    listedCount = listedCount + 1
+                End If
+            Next j
+        End If
+    Next i
+
+    If total > listedCount Then locationText = locationText & ",..."
+    CollectCalibrationExpirySuspects = total
+End Function
 
 Private Function IsCalibrationValidityHeaderCell( _
     ByVal ws As Worksheet, _
@@ -5757,6 +6098,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
     ByVal seenDateCells As Object, _
     ByRef dateCount As Long, _
     ByRef expiredCount As Long, _
+    ByVal suspectRegistry As Object, _
     ByVal sectionLastCol As Long, _
     ByRef scanWindowWarningAdded As Boolean, _
     ByRef scanTimedOut As Boolean, _
@@ -5785,6 +6127,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
     End If
     EvaluateCalibrationExpiryCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
         reportTestEndFound, reportTestEnd, reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+        suspectRegistry, _
         wsResult, outputRow, issueLog, issueCount
 
     scanLastCol = lastCol + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS
@@ -5798,6 +6141,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
         EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(headerCell.Row, c), _
             sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
             reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+            suspectRegistry, _
             wsResult, outputRow, issueLog, issueCount
     Next c
 
@@ -5825,6 +6169,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
             EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(r, c), _
                 sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
                 reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
+                suspectRegistry, _
                 wsResult, outputRow, issueLog, issueCount
         Next c
     Next r
@@ -5843,6 +6188,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
     ByVal seenDateCells As Object, _
     ByRef dateCount As Long, _
     ByRef expiredCount As Long, _
+    ByVal suspectRegistry As Object, _
     ByVal wsResult As Worksheet, _
     ByRef outputRow As Long, _
     ByRef issueLog As String, _
@@ -5851,6 +6197,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
     Dim valueCell As Range
     Dim cellKey As String
     Dim expiryDate As Date
+    Dim rejectReason As CalibrationExpiryRejectReason
     Dim valueText As String
     Dim referenceDate As Date
     Dim referenceSource As String
@@ -5866,7 +6213,41 @@ Private Sub EvaluateCalibrationExpiryCell( _
     If IsError(valueCell.Value) Then Exit Sub
 
     If Not TryGetCalibrationExpiryDateForValidation( _
-        ws, expiryHeaderCell, valueCell, expiryDate) Then Exit Sub
+        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason) Then
+
+        ' 2026-09-18 审查修复（P1 消除静默跳过）：看起来是在写日期（起手「四位年 +
+        ' 分隔符」）却未能参与校准判断的填写不得静默跳过——按 CONTEXT.md L22 这类值
+        ' 本应参与校准判断，静默跳过就是合规门禁在漏检方向上失效。
+        ' 这里只登记可观测性，不改变阻断语义。
+        ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：本函数的 False 出口语义
+        ' 不同，登记前按原因分流——
+        '   · ceRejectNoDateSemantic / ceRejectParseFailed：
+        '     值本身「看起来是在写日期」，登记进对应桶，汇总时各出一条为真的文案；
+        '   · ceRejectYearOutOfWindow：解析已经成功、只是年份超出判定窗——按定义
+        '     就是在写日期，直接登记，不再用文本前缀去猜。前缀闸门读的是 .Text，
+        '     列宽不足时日期单元格的 .Text 会退化成 "####"，靠它判别会让这类填写
+        '     静默消失，正是本节要消灭的「静默跳过」；
+        '   · ceRejectNoEquipmentName：按 CONTEXT.md L22 该行本就不参与校准判断，
+        '     与普通数字、称重次数同口径维持静默（第一轮曾把这类行也报成
+        '     「无法解析」，对可正常解析的日期是假陈述）；
+        '   · ceRejectInvalidInput：调用点已过滤 IsError/Nothing，留空分支防御。
+        ' 前缀闸门与分流正交：它挡的是「空值、纯数字、无四位年起手」三类噪声。
+        Select Case rejectReason
+            Case ceRejectYearOutOfWindow
+                RegisterCalibrationExpiryReject _
+                    suspectRegistry, rejectReason, valueCell
+            Case ceRejectNoDateSemantic, ceRejectParseFailed
+                If LooksLikeYearPrefixedDateText( _
+                    SafeRecordCalibrationCellText(valueCell)) Then
+
+                    RegisterCalibrationExpiryReject _
+                        suspectRegistry, rejectReason, valueCell
+                End If
+            Case Else
+                ' ceRejectNoEquipmentName / ceRejectInvalidInput：维持静默。
+        End Select
+        Exit Sub
+    End If
 
     seenDateCells.Add cellKey, True
     dateCount = dateCount + 1
@@ -5895,6 +6276,80 @@ Private Sub EvaluateCalibrationExpiryCell( _
                 U("FF1B,6709,6548,671F,81F3,FF1A") & Format$(expiryDate, "yyyy-mm-dd") & _
                 U("3002,8BF7,66F4,6362,4E3A,8BD5,9A8C,65F6,5904,4E8E,6709,6548,671F,5185,7684,8BBE,5907,8BB0,5F55,FF0C,6216,6838,5BF9,539F,59CB,8BB0,5F55,3002"), _
             issueLog, issueCount
+    End If
+End Sub
+
+' 2026-09-18 审查修复（P1 消除静默跳过）：判别「疑似日期」——文本起手就是
+' 「四位年 + 分隔符」（如 2026-13-45、9999-08-19）。只判前缀，不判整串
+' 合法性：整串合法性正是解析器要判的事，这里只需要把「看起来是在写 xxxx-xx-xx
+' 的填写」和「空值、纯数字、无四位年起手的文本」区分开。后一类按 CONTEXT.md L22
+' 本就不参与校准判断，维持静默。
+' （2026-09-18 第二轮审查修正：示例删去 2026/8——TryParseNumericYearMonth 能成功
+' 解析它并按年月语义取月末，该写法永远进不了疑似路径；2026-13-45 属解析失败类，
+' 9999-08-19 属年份越窗类，两类在汇总时按原因分流、文案各自为真。）
+' （2026-09-19 第三轮审查修复（Standards 4）：原名 LooksLikeIsoPrefixedDateText
+' 名不副实——正则在字符类里同时接受 -、/、. 三种分隔符，真按 ISO 只收 -。
+' 改名 LooksLikeYearPrefixedDateText：函数判的是「四位年起手」，不是 ISO 格式。）
+' 调用口径（2026-09-18 第二轮实测）：入参来自 SafeRecordCalibrationCellText，即单元格的
+' `.Text`。日期语义的单元格在**列宽不足**时 `.Text` 会退化成 "####"（实测
+' C8.Text="#######"），因此本闸门只用于「本来就没有日期语义」的两类原因
+' （ceRejectNoDateSemantic / ceRejectParseFailed）；年份越窗的值已经解析成功，
+' 按定义就是在写日期，登记时不经过本闸门——否则列宽会静默吃掉整类提示。
+Private Function LooksLikeYearPrefixedDateText(ByVal sourceText As String) As Boolean
+
+    Static regexObject As Object
+    Dim trimmedText As String
+
+    trimmedText = Trim$(sourceText)
+    If trimmedText = vbNullString Then Exit Function
+    ' 纯数字文本（2020.09、2026.09 这类小数写法）按 CONTEXT.md L22 本就不参与校准
+    ' 判断，与扫描侧的数值闸门同口径维持静默；它们不是「在写 xxxx-xx-xx」。
+    If IsNumeric(trimmedText) Then Exit Function
+
+    If regexObject Is Nothing Then
+        Set regexObject = CreateObject("VBScript.RegExp")
+        regexObject.Global = False
+        regexObject.IgnoreCase = True
+        regexObject.Pattern = "^[ ]*[0-9]{4}[-/.][0-9]{1,2}"
+    End If
+
+    LooksLikeYearPrefixedDateText = regexObject.Test(trimmedText)
+End Function
+
+' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：登记一处未能参与校准判断的
+' 疑似日期单元格——按拒绝原因分桶：key 为原因码，value 为
+' Dictionary("Count" -> Long, "Locations" -> String)。计数恒增，地址只记前
+' PROOF_SUSPECTED_DATE_MAX_LOCATIONS 个，避免异常大的记录单把提示行撑爆。
+' （取代第一轮的 RegisterSuspectedUnparsedDate：原先计数与地址不分原因，
+' 「解析失败」与「年份越窗」混在一个桶里，文案只能二选一、必有一类为假。）
+Private Sub RegisterCalibrationExpiryReject( _
+    ByVal suspectRegistry As Object, _
+    ByVal rejectReason As CalibrationExpiryRejectReason, _
+    ByVal valueCell As Range)
+
+    Dim registryKey As String
+    Dim entry As Object
+
+    If suspectRegistry Is Nothing Then Exit Sub
+
+    registryKey = CStr(rejectReason)
+    If Not suspectRegistry.Exists(registryKey) Then
+        Set entry = CreateObject("Scripting.Dictionary")
+        entry.Add "Count", 0&
+        entry.Add "Locations", vbNullString
+        suspectRegistry.Add registryKey, entry
+    Else
+        Set entry = suspectRegistry(registryKey)
+    End If
+
+    entry("Count") = entry("Count") + 1
+    If entry("Count") > PROOF_SUSPECTED_DATE_MAX_LOCATIONS Then Exit Sub
+
+    If entry("Locations") = vbNullString Then
+        entry("Locations") = valueCell.Address(False, False)
+    Else
+        entry("Locations") = entry("Locations") & "," & _
+            valueCell.Address(False, False)
     End If
 End Sub
 
@@ -6276,28 +6731,71 @@ Public Function TryGetCalibrationExpiryDateForValidation( _
     ByVal ws As Worksheet, _
     ByVal expiryHeaderCell As Range, _
     ByVal candidateCell As Range, _
-    ByRef expiryDate As Date) As Boolean
+    ByRef expiryDate As Date, _
+    Optional ByRef rejectReason As CalibrationExpiryRejectReason) As Boolean
 
     Dim valueCell As Range
 
-    If ws Is Nothing Then Exit Function
-    If expiryHeaderCell Is Nothing Then Exit Function
-    If candidateCell Is Nothing Then Exit Function
+    ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：本函数有 6 条 False 出口，
+    ' 扫描侧的疑似日期登记必须区分「真的解析不了」「行内无设备名（本就不参与判断）」
+    ' 「解析成功但年份越窗」三类，否则提示文案对后两类为假。原因经 Optional 出参
+    ' 返回——另有 12 个调用点（生产 3 处 + 自测断言 9 处）不关心原因，一字不改。
+    rejectReason = ceRejectNone
+
+    If ws Is Nothing Then
+        rejectReason = ceRejectInvalidInput
+        Exit Function
+    End If
+    If expiryHeaderCell Is Nothing Then
+        rejectReason = ceRejectInvalidInput
+        Exit Function
+    End If
+    If candidateCell Is Nothing Then
+        rejectReason = ceRejectInvalidInput
+        Exit Function
+    End If
 
     Set valueCell = candidateCell
     If valueCell.MergeCells Then Set valueCell = valueCell.MergeArea.Cells(1, 1)
-    If IsError(valueCell.Value2) Then Exit Function
-
-    If Not CalibrationExpiryCellHasDateSemantic(valueCell) Then Exit Function
-    If Not CalibrationExpiryRowHasEquipmentName( _
-        ws, expiryHeaderCell, valueCell) Then Exit Function
-
-    If Not TryParseCalibrationExpiryValue(valueCell.Value, expiryDate) Then
-        If Not TryParseCalibrationExpiryValue(valueCell.Text, expiryDate) Then Exit Function
+    If IsError(valueCell.Value2) Then
+        rejectReason = ceRejectInvalidInput
+        Exit Function
     End If
 
-    If Year(expiryDate) < PROOF_MIN_YEAR Then Exit Function
+    If Not CalibrationExpiryCellHasDateSemantic(valueCell) Then
+        rejectReason = ceRejectNoDateSemantic
+        Exit Function
+    End If
+    If Not CalibrationExpiryRowHasEquipmentName( _
+        ws, expiryHeaderCell, valueCell) Then
+        rejectReason = ceRejectNoEquipmentName
+        Exit Function
+    End If
+
+    If Not TryParseCalibrationExpiryValue(valueCell.Value, expiryDate) Then
+        If Not TryParseCalibrationExpiryValue(valueCell.Text, expiryDate) Then
+            rejectReason = ceRejectParseFailed
+            Exit Function
+        End If
+    End If
+
+    ' 2026-09-18 审查修复（P0 年份窗上界）：这是 vbDate 主路径与 ISO 文本路径唯一的
+    ' 汇合点，上限必须在这里挡——真实日期序列在 CalibrationExpiryCellHasDateSemantic
+    ' 与 TryParseCalibrationExpiryValue 里两次短路，根本不经过文本入口。
+    If Not IsYearInProofWindow(expiryDate) Then
+        rejectReason = ceRejectYearOutOfWindow
+        Exit Function
+    End If
+
     TryGetCalibrationExpiryDateForValidation = True
+End Function
+
+' 2026-09-18 第二轮审查修复（P2 谓词单源化）：年份窗判定只有这一份实现，
+' TryGetCalibrationExpiryDateForValidation 与 TryParseCalibrationExpiryText 共用。
+Private Function IsYearInProofWindow(ByVal candidate As Date) As Boolean
+
+    IsYearInProofWindow = Year(candidate) >= PROOF_MIN_YEAR And _
+                          Year(candidate) <= PROOF_MAX_YEAR
 End Function
 
 Private Function CalibrationExpiryCellHasDateSemantic( _
@@ -6306,7 +6804,10 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
     Dim valueText As String
     Dim formatText As String
     Dim parsedTextDate As Date
-    Dim isYearMonthOnly As Boolean
+    ' 2026-09-18 审查修复（P2 精度口径归一）：入口改用本模块既有的 datePrecision
+    ' （2=月、3=日），不再另立 isYearMonthOnly。本函数只关心「有没有日期语义」，
+    ' 不关心精度，因此读到的精度直接丢弃。
+    Dim ignoredPrecision As Long
 
     If candidateCell Is Nothing Then Exit Function
     If IsError(candidateCell.Value2) Or IsEmpty(candidateCell.Value2) Then Exit Function
@@ -6335,7 +6836,7 @@ Private Function CalibrationExpiryCellHasDateSemantic( _
     ' 纯数字文本（如 2020.09）在台账侧被放宽成日期、在扫描侧仍被数值闸门挡下，
     ' 同一格两条路径结论相反。现两侧共用 TryParseCalibrationExpiryText 一个入口。
     CalibrationExpiryCellHasDateSemantic = _
-        TryParseCalibrationExpiryText(valueText, parsedTextDate, isYearMonthOnly)
+        TryParseCalibrationExpiryText(valueText, parsedTextDate, ignoredPrecision)
 End Function
 
 Private Function CalibrationExpiryRowHasEquipmentName( _
@@ -6395,7 +6896,7 @@ Public Function TryParseCalibrationExpiryValue( _
 
     Dim sourceText As String
     Dim parsedTextDate As Date
-    Dim isYearMonthOnly As Boolean
+    Dim textDatePrecision As Long
 
     On Error GoTo InvalidDate
 
@@ -6425,11 +6926,11 @@ Public Function TryParseCalibrationExpiryValue( _
     ' 与扫描侧共用同一套「什么算日期、日期取哪一天」的口径；
     ' 「1-2」「1/2」这类无年份串、以及 46647、2020.09 这类纯数字文本，
     ' 两侧一律不得获得日期语义。
-    If Not TryParseCalibrationExpiryText(sourceText, parsedTextDate, isYearMonthOnly) Then
+    If Not TryParseCalibrationExpiryText(sourceText, parsedTextDate, textDatePrecision) Then
         Exit Function
     End If
 
-    If isYearMonthOnly Then
+    If textDatePrecision = PROOF_DATE_PRECISION_MONTH Then
         ' 年月精度沿用既有有效期语义：取当月最后一天（2020年9月 → 2020-09-30）
         expiryDate = DateSerial(Year(parsedTextDate), Month(parsedTextDate) + 1, 0)
     Else
@@ -7829,7 +8330,7 @@ Private Function TryParseDateValue( _
 
     If IsDate(sourceValue) Then
         parsedDate = CDate(sourceValue)
-        datePrecision = 3
+        datePrecision = PROOF_DATE_PRECISION_DAY
         TryParseDateValue = True
         Exit Function
     End If
@@ -7837,7 +8338,7 @@ Private Function TryParseDateValue( _
     If IsNumeric(sourceValue) Then
         If CDbl(sourceValue) > 1 And CDbl(sourceValue) < 100000 Then
             parsedDate = CDate(CDbl(sourceValue))
-            datePrecision = 3
+            datePrecision = PROOF_DATE_PRECISION_DAY
             TryParseDateValue = True
             Exit Function
         End If
@@ -7848,14 +8349,18 @@ Private Function TryParseDateValue( _
 
     Set datesFound = ExtractDatesFromText(sourceText)
     If datesFound.Count > 0 Then
+        ' 取第一个匹配：本函数服务报告日期链路（ReadDateFromAddress →
+        ' TryGetReportTestEndForCalibration 取校准基准日），同一格里出现多个日期时
+        ' 以最先出现的为准。有效期入口 TryParseCalibrationExpiryText 取最后一个，
+        ' 两条链路口径不同是有意保留的（2026-09-18 审查裁定），不要顺手「统一」。
         parsedDate = CDate(datesFound(1))
-        datePrecision = 3
+        datePrecision = PROOF_DATE_PRECISION_DAY
         TryParseDateValue = True
         Exit Function
     End If
 
     If TryParseYearMonth(sourceText, parsedDate) Then
-        datePrecision = 2
+        datePrecision = PROOF_DATE_PRECISION_MONTH
         TryParseDateValue = True
     End If
     Exit Function
@@ -7935,50 +8440,49 @@ InvalidDate:
 End Sub
 
 ' 扫描侧与台账侧共用的文本日期判定：返回该文本是否具有明确日期语义，
-' 并给出它代表的日期（isYearMonthOnly 为真表示只精确到年月，调用方按需取月末日）。
-' 这是核心模块里唯一的文本日期入口：CalibrationExpiryCellHasDateSemantic 与
-' TryParseCalibrationExpiryValue（台账 TryReadCellDateSerial 转发）都走这里，
-' 同一格在扫描与台账复判两条路径上必须得到同一结论。
+' 并给出它代表的日期（datePrecision 沿用本模块既有口径：2=只精确到年月，3=精确到日；
+' 调用方按需取月末日）。这是核心模块里唯一的文本日期入口：
+' CalibrationExpiryCellHasDateSemantic 与 TryParseCalibrationExpiryValue
+' （台账 TryReadCellDateSerial 转发）都走这里，同一格在扫描与台账复判两条路径上
+' 必须得到同一结论。
 ' 判定顺序：中文/ISO 正则 → 中文年月 → 数字年月 → 无歧义的「日/月/四位年」。
 ' 纯数字文本（IsNumeric，如 46647、2020.09、20200917）没有日期语义：扫描侧本来就
 ' 由数值闸门挡下，这里用同一口径挡下，台账侧才不会比扫描侧放宽。
+' 年份窗 PROOF_MIN_YEAR..PROOF_MAX_YEAR 在四条分支之后统一收口（2026-09-18 修复）：
+' 原先只有无歧义文本分支自带窗口，ISO 正则与两条年月分支完全不设窗，解析器对外
+' 契约因此不一致——台账侧经本入口复判也就继承不到窗口。
 Private Function TryParseCalibrationExpiryText( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date, _
-    ByRef isYearMonthOnly As Boolean) As Boolean
+    ByRef datePrecision As Long) As Boolean
 
     Dim datesFound As Collection
-    Dim yearMonthDate As Date
+    Dim candidateDate As Date
 
-    isYearMonthOnly = False
+    datePrecision = 0
     If sourceText = vbNullString Then Exit Function
     If IsNumeric(sourceText) Then Exit Function
 
     Set datesFound = ExtractDatesFromText(sourceText)
     If datesFound.Count > 0 Then
-        parsedDate = CDate(datesFound(datesFound.Count))
-        TryParseCalibrationExpiryText = True
+        ' 取最后一个匹配（与报告日期链路 TryParseDateValue 取第一个不同，见该函数注释）：
+        ' 有效期列同一格里出现多个日期时以最晚一个为准。
+        candidateDate = CDate(datesFound(datesFound.Count))
+        datePrecision = PROOF_DATE_PRECISION_DAY
+    ElseIf TryParseYearMonth(sourceText, candidateDate) Then
+        datePrecision = PROOF_DATE_PRECISION_MONTH
+    ElseIf TryParseNumericYearMonth(sourceText, candidateDate) Then
+        datePrecision = PROOF_DATE_PRECISION_MONTH
+    ElseIf TryParseUnambiguousTextDate(sourceText, candidateDate) Then
+        datePrecision = PROOF_DATE_PRECISION_DAY
+    Else
         Exit Function
     End If
 
-    If TryParseYearMonth(sourceText, yearMonthDate) Then
-        parsedDate = yearMonthDate
-        isYearMonthOnly = True
-        TryParseCalibrationExpiryText = True
-        Exit Function
-    End If
+    If Not IsYearInProofWindow(candidateDate) Then Exit Function
 
-    If TryParseNumericYearMonth(sourceText, yearMonthDate) Then
-        parsedDate = yearMonthDate
-        isYearMonthOnly = True
-        TryParseCalibrationExpiryText = True
-        Exit Function
-    End If
-
-    If TryParseUnambiguousTextDate(sourceText, yearMonthDate) Then
-        parsedDate = yearMonthDate
-        TryParseCalibrationExpiryText = True
-    End If
+    parsedDate = candidateDate
+    TryParseCalibrationExpiryText = True
 End Function
 
 ' 无歧义的「日/月/四位年」文本日期（如 9/17/2020、17/9/2020）：
@@ -7986,9 +8490,11 @@ End Function
 ' 在 en-US 与 en-GB 会落到不同日期，语义并不明确，一律拒绝。
 ' 全程不使用 CDate/IsDate 等区域相关解析，同一文本在任何机器上结果一致；
 ' 「必须含四位年」只是必要条件，消除区域歧义靠的是这里的位置判定，
-' 而不是把区域解析的结论写死在门禁里。年份窗沿用记录单校验的
-' PROOF_MIN_YEAR..2099；「2020-09」这类数字年月由 TryParseNumericYearMonth
-' 按年月语义处理，不经过本函数。
+' 而不是把区域解析的结论写死在门禁里。
+' 年份窗（PROOF_MIN_YEAR..PROOF_MAX_YEAR）2026-09-18 起由唯一调用方
+' TryParseCalibrationExpiryText 统一收口，本函数不再自带窗口；
+' 「2020-09」这类数字年月由 TryParseNumericYearMonth 按年月语义处理，
+' 不经过本函数。
 Private Function TryParseUnambiguousTextDate( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date) As Boolean
@@ -8016,7 +8522,6 @@ Private Function TryParseUnambiguousTextDate( _
     firstValue = CLng(matches(0).SubMatches(0))
     secondValue = CLng(matches(0).SubMatches(1))
     yearValue = CLng(matches(0).SubMatches(2))
-    If yearValue < PROOF_MIN_YEAR Or yearValue > 2099 Then Exit Function
 
     If firstValue > 12 And secondValue <= 12 Then
         dayValue = firstValue

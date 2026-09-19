@@ -49,6 +49,6 @@
     },
     {
         "test":  "FixReopenExpiry",
-        "result":  "lateIssues=1;writtenCell=2027-09-18;reopenedCell=2027-09-18;reopenedEarlyIssues=1;reopenedEarlySeverity=2;reopenedExpiredMark=True;reopenedNamesLate=True;reopenedQueries=0"
+        "result":  "lateIssues=1;reopenedEarlyIssues=1;reopenedEarlySeverity=2;reopenedExpiredMark=True;reopenedNamesLate=True;writtenCell==reopenedCell=True;reopenedQueries=0"
     }
 ]

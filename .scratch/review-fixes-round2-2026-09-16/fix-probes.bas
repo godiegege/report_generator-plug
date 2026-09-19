@@ -74,6 +74,8 @@ Public Function FixReopenExpiry(ByVal fixturePath As String) As String
     Dim ws As Worksheet
     Dim issues As Collection
     Dim resultText As String
+    Dim writtenCellText As String
+    Dim reopenedCellText As String
 
     On Error GoTo Failed
 
@@ -89,8 +91,7 @@ Public Function FixReopenExpiry(ByVal fixturePath As String) As String
     Set issues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
         ws, 1, 20, "LateReport", "R-LATE", Date)
     resultText = "lateIssues=" & issues.Count
-    resultText = resultText & ";writtenCell=" & _
-        Format$(ws.Range("C2").Value, "yyyy-mm-dd")
+    writtenCellText = Format$(ws.Range("C2").Value, "yyyy-mm-dd")
 
     wb.SaveAs Filename:=fixturePath, FileFormat:=xlOpenXMLWorkbook
     wb.Close False
@@ -98,8 +99,7 @@ Public Function FixReopenExpiry(ByVal fixturePath As String) As String
 
     Set wb = Workbooks.Open(fixturePath)
     Set ws = wb.Worksheets(1)
-    resultText = resultText & ";reopenedCell=" & _
-        Format$(ws.Range("C2").Value, "yyyy-mm-dd")
+    reopenedCellText = Format$(ws.Range("C2").Value, "yyyy-mm-dd")
 
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     modQueryAdapter.BeginControlledWritebackFixture
@@ -113,8 +113,16 @@ Public Function FixReopenExpiry(ByVal fixturePath As String) As String
         resultText = resultText & ";reopenedNamesLate=" & _
             ProbeSummaryContains(issues(1), "R-LATE")
     End If
+    ' 2026-09-18 审查修复：结果字段改为相对断言形式。写回值恒为「今天 + 1 年」，
+    ' 绝对日期会随运行日漂移，写进入库结果 JSON 必然每天脏树；断言本身只需要
+    ' 「重开后单元格与写回值一致」。绝对日期放在 '|' 之后，由门禁脚本只打屏、
+    ' 不登记进 JSON。
+    resultText = resultText & ";writtenCell==reopenedCell=" & _
+        CStr(writtenCellText = reopenedCellText)
     resultText = resultText & ";reopenedQueries=" & _
         modDeviceExpiryRefresh.GetControlledQueryCount()
+    resultText = resultText & "|writtenCell=" & writtenCellText & _
+        ";reopenedCell=" & reopenedCellText
     GoTo Cleanup
 
 Failed:

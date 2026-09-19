@@ -86,7 +86,8 @@ try {
     catch { $value = "HARNESS_ERROR: " + ($_.Exception.Message -replace '\s+',' ') }
     # 探针把绝对日期放在 '|' 之后：写回值恒为「今天 + 1 年」，登记进 JSON 会让
     # 入库文件随运行日漂移。JSON 只留相对断言，绝对日期只打屏供人核对。
-    $results.Add([pscustomobject]@{ test = 'FixReopenExpiry'; result = (($value -split '\|', 2)[0]) })
+    $results.Add([pscustomobject]@{
+        test = 'FixReopenExpiry'; result = (($value -split '\|', 2)[0]) })
     Write-Host ("{0,-38} {1}" -f 'FixReopenExpiry', $value)
 } catch {
     Write-Host "FATAL: $($_.Exception.Message)"
@@ -123,15 +124,22 @@ $expectedFragments = @{
     'RunCalibrationBridgeProcessSelfTests' = @('^PASS')
     'RunReportPackageSeamSelfTests'        = @('^PASS')
     'FixCrossRoundExpiry'                  = @('nextRoundQueries=0', 'afterManualEditIssues=0')
-    'FixLargeScopeCache'                   = @('normalScopeCacheable=True', 'normalScopeReused=True')
+    'FixLargeScopeCache'                   = @(
+        'normalScopeCacheable=True', 'normalScopeReused=True')
     # 2026-09-18 审查修复：结果字段改为相对断言形式，期望片段同步收窄
     # （原先的 writtenCell=([0-9-]{10});reopenedCell=\1 依赖绝对日期）。
-    'FixReopenExpiry'                      = @('writtenCell==reopenedCell=True', 'reopenedQueries=0')
+    'FixReopenExpiry'                      = @(
+        'writtenCell==reopenedCell=True', 'reopenedQueries=0')
 }
 
 # 逐项核对期望结论（含「期望项缺席」与「结果未登记期望」），并判定弹窗日志；
 # 任何一项不满足即 exit 1。校验逻辑与 run-review.ps1 共用同一份实现。
-$failed = -not (Test-ReviewExpectations -Results $results -ExpectedFragments $expectedFragments)
+# 2026-09-19 第四轮审查修复：这里必须与 catch 里已置位的 $failed 取并，不能直接赋值。
+# FATAL 结果登记与 $failed 是两道独立保护，互不替代：覆盖式赋值会把 catch 的结论丢掉，
+# 只剩「FATAL 行恰好也被期望校验判失败」这一条间接保护。
+$expectationsFailed = -not (Test-ReviewExpectations -Results $results `
+    -ExpectedFragments $expectedFragments)
+$failed = $failed -or $expectationsFailed
 if (-not (Test-NoUnexpectedDialogs -LogPath $dlgLog)) { $failed = $true }
 
 # 入库 JSON 不得含绝对日期（等价于「两日连跑不漂移」，口径见 assert-expectations.ps1）。

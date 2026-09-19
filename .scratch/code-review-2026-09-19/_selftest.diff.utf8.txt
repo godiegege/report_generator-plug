@@ -1,0 +1,148 @@
+diff --git a/modReportPackageSelfTest.bas b/modReportPackageSelfTest.bas
+index ddef52a..8c00f13 100644
+--- a/modReportPackageSelfTest.bas
++++ b/modReportPackageSelfTest.bas
+@@ -425,7 +425,10 @@ Public Function RunReportPackageSeamSelfTests() As String
+         "A textual expiry date with a preceding equipment name must be accepted."
+ 
+     ' 2026-09-17 第三轮：恢复的文本日期分支与新增的数字年月分支必须有入库自测。
+-    ' 扫描侧走真实单元格读取路径（CalibrationExpiryCellHasDateSemantic）。
++    ' 2026-09-19 第四轮审查修复：更正此处路径说明。正式扫描链路是
++    ' TryGetCalibrationExpiryDateForValidation → ClassifyCalibrationExpiryCell；
++    ' 日期语义薄包装 CalibrationExpiryCellHasDateSemantic 已退出正式链路，
++    ' 只剩审查探针 core-probes.bas 的 ReviewDateSemanticPrivate 在用。
+     AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+         calibrationExpiryWorkbook.Worksheets(1), _
+         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+@@ -471,6 +474,77 @@ Public Function RunReportPackageSeamSelfTests() As String
+         calibrationExpiryDate), _
+         "An ISO text date beyond the year window (9999-08-19) must not be accepted."
+ 
++    ' 2026-09-19 第四轮审查修复（计划 §5.1）：光断言「不接受」不够——修复前文本格式的
++    ' 越窗日期会走成 NO_DATE_SEMANTIC，扫描侧据此输出「整体无法解析为日期」，对这一格
++    ' 是假陈述。原因必须与真实日期序列（R9）一致地落在年份越窗一类。
++    ' 原因用名字断言：拒绝原因的枚举类型只在 modEmissionReportCore 内部当类型用，
++    ' 跨模块走 CalibrationExpiryRejectReasonNameForTest（原因见该函数注释）。
++    AssertEqual "YEAR_OUT_OF_WINDOW", _
++        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
++            calibrationExpiryWorkbook.Worksheets(1), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R10")), _
++        "A text-formatted date beyond the year window must be rejected as out-of-window."
++    AssertEqual "YEAR_OUT_OF_WINDOW", _
++        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
++            calibrationExpiryWorkbook.Worksheets(1), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R9")), _
++        "A date serial beyond the year window must be rejected as out-of-window."
++
++    ' 计划 §5.3：解析失败与「压根不是在写日期」必须分开——两种写法的非法日期
++    ' （ASCII 的 2026-13-45 与中文的 2026年13月45日）都归 PARSE_FAILED；
++    ' 普通文本与纯数字文本仍归 NO_DATE_SEMANTIC，维持静默。
++    ' 这只钉拒绝原因，不把中文日期加入正式接受集合。
++    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
++        calibrationExpiryWorkbook.Worksheets(1), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R11"), _
++        calibrationExpiryDate), _
++        "An illegal ASCII date (2026-13-45) must not be accepted."
++    AssertEqual "PARSE_FAILED", _
++        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
++            calibrationExpiryWorkbook.Worksheets(1), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R11")), _
++        "An illegal ASCII date must be rejected as a parse failure."
++    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
++        calibrationExpiryWorkbook.Worksheets(1), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R12"), _
++        calibrationExpiryDate), _
++        "An illegal Chinese date must not be accepted."
++    AssertEqual "PARSE_FAILED", _
++        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
++            calibrationExpiryWorkbook.Worksheets(1), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R12")), _
++        "An illegal Chinese date must be rejected as a parse failure, not silently."
++    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
++        calibrationExpiryWorkbook.Worksheets(1), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R13"), _
++        calibrationExpiryDate), _
++        "An ordinary label must not be accepted as an expiry date."
++    AssertEqual "NO_DATE_SEMANTIC", _
++        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
++            calibrationExpiryWorkbook.Worksheets(1), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R13")), _
++        "An ordinary label must stay in the silent no-date-semantic class."
++    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
++        calibrationExpiryWorkbook.Worksheets(1), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++        calibrationExpiryWorkbook.Worksheets(1).Range("R14"), _
++        calibrationExpiryDate), _
++        "A plain numeric text must not be accepted as an expiry date."
++    AssertEqual "NO_DATE_SEMANTIC", _
++        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
++            calibrationExpiryWorkbook.Worksheets(1), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
++            calibrationExpiryWorkbook.Worksheets(1).Range("R14")), _
++        "A plain numeric text must stay in the silent no-date-semantic class."
++
+     ' 同一解析入口也是台账重开复判的口径（modDeviceExpiryRefresh.TryReadCellDateSerial
+     ' 的 vbString 分支直接转发 TryParseCalibrationExpiryValue），因此在此用固定文本
+     ' 锁定「什么算日期、取哪一天」，与扫描侧结论必须一致。
+@@ -525,6 +599,21 @@ Public Function RunReportPackageSeamSelfTests() As String
+         "1900-05", calibrationExpiryDate), _
+         "The shared expiry parser must reject a year-month below the year window."
+ 
++    ' 2026-09-19 第四轮审查修复（计划 §5.2）：年份窗此前只卡文本分支，vbDate 与
++    ' 数值日期序列可以绕过——同一天用 Date 传进来为真、用 "9999-08-19" 传进来为假。
++    ' 三类 Variant 入参必须得到同一个结论。
++    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
++        DateSerial(9999, 8, 19), calibrationExpiryDate), _
++        "The shared expiry parser must reject a Date beyond the year window."
++    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
++        CDbl(DateSerial(9999, 8, 19)), calibrationExpiryDate), _
++        "The shared expiry parser must reject a date serial beyond the year window."
++    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
++        DateSerial(2026, 8, 19), calibrationExpiryDate), _
++        "The shared expiry parser must still accept a Date inside the year window."
++    AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
++        "A Date inside the year window must keep its exact value."
++
+     ' 2026-09-18 审查修复（P2 取日期首/末不一致显式化）：有效期入口取格内最后一个
+     ' 日期（区间写法以最晚一个为有效期），报告日期链路 TryParseDateValue 取第一个；
+     ' 两条链路口径不同是有意保留的，这里把差异锁死。
+@@ -697,7 +786,7 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
+ 
+     ' 2026-09-17 第三轮：文本日期分支的固定日期用例。文本单元格一律先设 "@"，
+     ' 避免 Excel 在赋值时把日期写法自动转成真实日期序列而绕过文本解析。
+-    recordSheet.Range("D5:D10").Value2 = recordSheet.Range("D2").Value2
++    recordSheet.Range("D5:D14").Value2 = recordSheet.Range("D2").Value2
+     recordSheet.Range("R5").NumberFormat = "@"
+     recordSheet.Range("R5").Value2 = "9/17/2020"
+     recordSheet.Range("R6").NumberFormat = "@"
+@@ -716,6 +805,22 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
+     recordSheet.Range("R10").NumberFormat = "@"
+     recordSheet.Range("R10").Value2 = "9999-08-19"
+ 
++    ' 2026-09-19 第四轮审查修复（计划 §5.3）：拒绝原因分类的固定夹具。
++    ' R11/R12 是两种写法的非法日期（命中日期形态但月、日非法）——必须都归
++    ' ceRejectParseFailed；R13/R14 是普通文本与纯数字文本——必须都归
++    ' ceRejectNoDateSemantic，维持静默。中文写法只补「失败原因可见性」，
++    ' 不进入正式接受集合。
++    recordSheet.Range("R11").NumberFormat = "@"
++    recordSheet.Range("R11").Value2 = "2026-13-45"
++    recordSheet.Range("R12").NumberFormat = "@"
++    recordSheet.Range("R12").Value2 = _
++        "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & "45" & ChrW$(&H65E5)
++    recordSheet.Range("R13").NumberFormat = "@"
++    recordSheet.Range("R13").Value2 = _
++        ChrW$(&H5E95) & ChrW$(&H76D8) & ChrW$(&H6D4B) & ChrW$(&H529F) & ChrW$(&H673A)
++    recordSheet.Range("R14").NumberFormat = "@"
++    recordSheet.Range("R14").Value2 = "3"
++
+     Set CreateCalibrationExpiryFixture = workbook
+ End Function
+ 

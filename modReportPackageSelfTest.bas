@@ -545,6 +545,67 @@ Public Function RunReportPackageSeamSelfTests() As String
             calibrationExpiryWorkbook.Worksheets(1).Range("R14")), _
         "A plain numeric text must stay in the silent no-date-semantic class."
 
+    ' 2026-09-19 收尾（议题 03）：标准号与设备编号不得获得日期语义——ISO 正则非锚定
+    ' 时会从它们身上切出一段合法日期。R17 是最危险的一例：切出的 2026-05-01 在年份窗内，
+    ' 会被当成有效期接受，静默参与校准判断（修复前实测 reason = NONE）。
+    AssertEqual "NO_DATE_SEMANTIC", _
+        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+            calibrationExpiryWorkbook.Worksheets(1), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R15")), _
+        "A standard number must not be sliced into a date shape."
+    AssertEqual "NO_DATE_SEMANTIC", _
+        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+            calibrationExpiryWorkbook.Worksheets(1), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R16")), _
+        "A device number must not be sliced into a date shape."
+    AssertEqual "NO_DATE_SEMANTIC", _
+        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+            calibrationExpiryWorkbook.Worksheets(1), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R17")), _
+        "A device number whose tail looks like a date must not gain date semantics."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "GB18352.6-2016", calibrationExpiryDate), _
+        "A standard number must not be accepted as an expiry date."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "SN-2024-12-3456", calibrationExpiryDate), _
+        "A device number must not be accepted as an expiry date."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "SN-2026-05-01", calibrationExpiryDate), _
+        "A device number with a date-shaped tail must not be accepted as an expiry date."
+
+    ' 锚定只挡「标识符尾巴」：中文前缀后的真日期、连字符连接的两个日期必须保持原结论，
+    ' 否则修复会把这两种既有写法一起变成静默跳过。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        ChrW$(&H6709) & ChrW$(&H6548) & ChrW$(&H671F) & ChrW$(&H81F3) & _
+        "2026-08-19", calibrationExpiryDate), _
+        "A prose prefix before a real date must keep its date semantics."
+    AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A prose-prefixed date must keep its exact value."
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026-08-19-2029-08-18", calibrationExpiryDate), _
+        "A dash-joined date range must keep its date semantics."
+    AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A dash-joined range must still take the last date."
+
+    ' 2026-09-19 收尾（议题 03）：无设备名的行无论填的是非法日期还是越窗日期，
+    ' 都按 CONTEXT.md L22 不参与校准判断，拒绝原因必须是同一个 NO_EQUIPMENT_NAME。
+    ' 修复前 R20 因「解析失败先返回」走成 PARSE_FAILED，扫描侧据此为它出一行提示。
+    AssertEqual "NO_EQUIPMENT_NAME", _
+        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+            calibrationExpiryWorkbook.Worksheets(1), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R20")), _
+        "A nameless row with an illegal date must be skipped for the missing name."
+    AssertEqual "NO_EQUIPMENT_NAME", _
+        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+            calibrationExpiryWorkbook.Worksheets(1), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R21")), _
+        "A nameless row with an out-of-window date must be skipped for the missing name."
+
     ' 同一解析入口也是台账重开复判的口径（modDeviceExpiryRefresh.TryReadCellDateSerial
     ' 的 vbString 分支直接转发 TryParseCalibrationExpiryValue），因此在此用固定文本
     ' 锁定「什么算日期、取哪一天」，与扫描侧结论必须一致。
@@ -820,6 +881,34 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
         ChrW$(&H5E95) & ChrW$(&H76D8) & ChrW$(&H6D4B) & ChrW$(&H529F) & ChrW$(&H673A)
     recordSheet.Range("R14").NumberFormat = "@"
     recordSheet.Range("R14").Value2 = "3"
+
+    ' 2026-09-19 收尾（议题 03）：日期形态必须是独立词元，不能从标准号、设备编号里
+    ' 切出一段当日期。ISO 正则非锚定，"GB18352.6-2016" 会被切出 8352.6-20（年份越窗）、
+    ' "SN-2024-12-3456" 切出 2024-12-34（日非法）、"SN-2026-05-01" 更糟——切出的
+    ' 2026-05-01 落在年份窗内，会被当成有效期接受，静默参与校准判断。
+    ' R18/R19 是必须保住的既有接受写法：中文前缀 + 真日期、连字符连接的两个日期。
+    ' 锚定只该挡住「标识符尾巴」，不该把这两种一起静默掉（静默跳过就是漏检）。
+    recordSheet.Range("D15:D19").Value2 = recordSheet.Range("D2").Value2
+    recordSheet.Range("R15").NumberFormat = "@"
+    recordSheet.Range("R15").Value2 = "GB18352.6-2016"
+    recordSheet.Range("R16").NumberFormat = "@"
+    recordSheet.Range("R16").Value2 = "SN-2024-12-3456"
+    recordSheet.Range("R17").NumberFormat = "@"
+    recordSheet.Range("R17").Value2 = "SN-2026-05-01"
+    recordSheet.Range("R18").NumberFormat = "@"
+    recordSheet.Range("R18").Value2 = ChrW$(&H6709) & ChrW$(&H6548) & _
+        ChrW$(&H671F) & ChrW$(&H81F3) & "2026-08-19"
+    recordSheet.Range("R19").NumberFormat = "@"
+    recordSheet.Range("R19").Value2 = "2026-08-19-2029-08-18"
+
+    ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md L22 的独立条件，判定顺序必须在
+    ' 「在写日期但写错了」之前。R20、R21 都不填设备名（D 列留空），一个填非法日期、
+    ' 一个填年份越窗的日期：修复前 R20 走成 PARSE_FAILED（扫描侧据此出提示行）、
+    ' R21 走成 NO_EQUIPMENT_NAME（静默），同一类行两种可见性。
+    recordSheet.Range("R20").NumberFormat = "@"
+    recordSheet.Range("R20").Value2 = "2026-13-45"
+    recordSheet.Range("R21").NumberFormat = "@"
+    recordSheet.Range("R21").Value2 = "9999-08-19"
 
     Set CreateCalibrationExpiryFixture = workbook
 End Function

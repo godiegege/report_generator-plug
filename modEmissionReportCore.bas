@@ -4588,6 +4588,11 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     Dim parseFailLocation As String
     Dim parseFailCountText As String
     Dim c13Level As String
+    Dim c9Level As String
+    Dim c14Level As String
+    Dim d3Level As String
+    Dim c15Level As String
+    Dim c16Level As String
 
     On Error GoTo TestFailed
 
@@ -4671,6 +4676,38 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     recordWs.Range("C13").Value2 = _
         "2026" & U("5E74") & "13" & U("6708") & "45" & U("65E5")
 
+    ' 2026-09-19 收尾（议题 03）：标准号与设备编号不是日期值。ISO 正则是非锚定的，
+    ' "GB18352.6-2016" 会被切出 8352.6-20（合法日期、年份越窗）、"SN-2024-12-3456"
+    ' 会被切出 2024-12-34（日非法）：两者在删除 LooksLikeYearPrefixedDateText 之前
+    ' 都是静默的，之后各出一条提示行——这就是「日期形态必须锚定成独立词元」被一起
+    ' 删掉后露出来的误报面。两格行内都有设备名，走的是真实扫描路径。
+    recordWs.Range("A9").Value2 = "DEV-STD-NUMBER"
+    recordWs.Range("B9").Value2 = U("5E95,76D8,6D4B,529F,673A")
+    recordWs.Range("C9").NumberFormat = "@"
+    recordWs.Range("C9").Value2 = "GB18352.6-2016"
+    recordWs.Range("A14").Value2 = "DEV-SN-NUMBER"
+    recordWs.Range("B14").Value2 = U("5E95,76D8,6D4B,529F,673A")
+    recordWs.Range("C14").NumberFormat = "@"
+    recordWs.Range("C14").Value2 = "SN-2024-12-3456"
+
+    ' 表头行右侧 8 列同样在扫描窗内（D3 就是有效期表头 C3 右侧第一格），但那一行
+    ' 取不到设备名——CalibrationExpiryRowHasEquipmentName 要求候选行在表头行之下——
+    ' 所以右侧格子本来就静默。把这条事实钉住：同一种填写放在表头行与放在数据行，
+    ' 可见性差别来自设备名条件，不是来自日期形态。
+    recordWs.Range("D3").NumberFormat = "@"
+    recordWs.Range("D3").Value2 = "GB18352.6-2016"
+
+    ' 2026-09-19 收尾（议题 03）：同一类「无设备名」的行，可见性必须一致。C15、C16 都
+    ' 不填设备名，一个填非法日期（2026-13-45），一个填年份越窗的日期（9999-08-19）。
+    ' 按 CONTEXT.md L22 两行都不参与校准判断、都必须静默；修复前「解析失败」先于设备名
+    ' 判定返回，C15 因此出了一条提示行，而 C16 静默——同类行两种可见性。
+    recordWs.Range("A15").Value2 = "DEV-NO-NAME-BAD"
+    recordWs.Range("C15").NumberFormat = "@"
+    recordWs.Range("C15").Value2 = "2026-13-45"
+    recordWs.Range("A16").Value2 = "DEV-NO-NAME-YEAROUT"
+    recordWs.Range("C16").NumberFormat = "@"
+    recordWs.Range("C16").Value2 = "9999-08-19"
+
     Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
     settingsWs.Name = SETTINGS_SHEET
     settingsWs.Range("A13").Value2 = "RDE"
@@ -4703,6 +4740,13 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     ' 复用同一个通用字段读取器，不新增生产测试接口，也不碰拒绝登记簿的内部结构。
     parseFailCountText = ProofreadingResultFieldAtLocation( _
         fixture, recordWs.Name, "C12", "F")
+    ' 2026-09-19 收尾（议题 03）：标准号、设备编号所在格与表头行右侧格，三处都要看。
+    c9Level = ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C9")
+    c14Level = ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C14")
+    d3Level = ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "D3")
+    ' 2026-09-19 收尾（议题 03）：无设备名的两行——非法日期与年份越窗必须同样静默。
+    c15Level = ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C15")
+    c16Level = ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C16")
 
     ' 2026-09-18 审查修复（P1 消除静默跳过）：疑似日期未能解析必须看得见——
     ' C5 的结果行必须是「警告」级（提示级、非阻断），C6 的纯数字填写不得出结果行。
@@ -4778,6 +4822,62 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("4E2D,6587,5199,6CD5,7684,975E,6CD5,65E5,671F,4E5F,53EA,5F97,767B,8BB0,4E00,6B21") & _
         U("FF0C,5F53,524D,4F4D,7F6E,4E32,FF1A") & _
         parseFailLocation
+
+    ' 2026-09-19 收尾（议题 03）：日期形态必须是独立词元，不得从标准号、设备编号里
+    ' 切出一段当日期。C9（标准号）修复前被判成年份越窗、C14（设备编号）被判成解析
+    ' 失败，两格都出了提示行；对这两格而言提示文案本身就是假陈述。D3 是表头行右侧的
+    ' 同类填写，本来就静默，一并钉住，免得日后把「表头行右侧」改成也报。
+    ' 放在计数断言之前：这两格一旦重新出提示行，先红的就是「它们本不该有提示行」，
+    ' 而不是下游那个被撑大的 COUNT。
+    AssertProofreadingCacheCondition _
+        c9Level = vbNullString, _
+        U("6807,51C6,53F7,FF08,0047,0042,0031,0038") & _
+        U("0033,0035,0032,002E,0036,002D,0032,0030") & _
+        U("0031,0036,FF09,4E0D,662F,65E5,671F,503C") & _
+        U("FF0C,4E0D,5F97,4EA7,751F,63D0,793A,884C") & _
+        U("FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
+        c9Level
+    AssertProofreadingCacheCondition _
+        c14Level = vbNullString, _
+        U("8BBE,5907,7F16,53F7,FF08,0053,004E,002D") & _
+        U("0032,0030,0032,0034,002D,0031,0032,002D") & _
+        U("0033,0034,0035,0036,FF09,4E0D,662F,65E5") & _
+        U("671F,503C,FF0C,4E0D,5F97,4EA7,751F,63D0") & _
+        U("793A,884C,FF0C,5F53,524D,7ED3,679C,8868") & _
+        U("FF1A") & _
+        c14Level
+    AssertProofreadingCacheCondition _
+        d3Level = vbNullString, _
+        U("6709,6548,671F,8868,5934,53F3,4FA7,5355") & _
+        U("5143,683C,91CC,7684,6807,51C6,53F7,4E0D") & _
+        U("662F,65E5,671F,503C,FF0C,4E0D,5F97,4EA7") & _
+        U("751F,63D0,793A,884C,FF0C,5F53,524D,7ED3") & _
+        U("679C,8868,FF1A") & _
+        d3Level
+
+    ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md L22 的独立条件，判定顺序必须在
+    ' 「在写日期但写错了」之前。C15 与 C16 都没填设备名：修复前 C15（2026-13-45）因
+    ' 解析失败先返回而出了提示行，C16（9999-08-19）却静默——同一类行两种可见性。
+    ' 两行都必须静默，这条断言与 C16 那条一起把「同类行可见性一致」钉死。
+    AssertProofreadingCacheCondition _
+        c15Level = vbNullString, _
+        U("65E0,8BBE,5907,540D,7684,884C,672C,5C31") & _
+        U("4E0D,53C2,4E0E,6821,51C6,5224,65AD,FF0C") & _
+        U("586B,0020,0032,0030,0032,0036,002D,0031") & _
+        U("0033,002D,0034,0035,0020,4E0E,586B,0020") & _
+        U("0039,0039,0039,0039,002D,0030,0038,002D") & _
+        U("0031,0039,0020,5FC5,987B,540C,6837,9759") & _
+        U("9ED8,FF0C,4E0D,5F97,4EA7,751F,63D0,793A") & _
+        U("884C,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
+        c15Level
+    AssertProofreadingCacheCondition _
+        c16Level = vbNullString, _
+        U("65E0,8BBE,5907,540D,7684,884C,672C,5C31") & _
+        U("4E0D,53C2,4E0E,6821,51C6,5224,65AD,FF0C") & _
+        U("5E74,4EFD,8D8A,7A97,7684,586B,5199,540C") & _
+        U("6837,5FC5,987B,9759,9ED8,FF0C,5F53,524D") & _
+        U("7ED3,679C,8868,FF1A") & _
+        c16Level
 
     ' 2026-09-19 收尾（议题 01）：地址唯一只是这条提示的两种输出之一——「当前内容」的
     ' COUNT 必须同样按唯一单元格计。C5、C12、C13 是三个唯一的解析失败格，只许数出 3。
@@ -6862,6 +6962,9 @@ Public Function TryGetCalibrationExpiryDateForValidation( _
     ' 2026-09-19 第四轮审查修复：值只解析一次，原因直接取自 ClassifyCalibrationExpiryCell，
     ' 不再「先问有没有日期语义、再重新解析一遍」；年份窗挪到设备名判定之后，无设备名的行
     ' （CONTEXT.md L22 本就不参与判断）因此不会被报成年份越窗。
+    ' 2026-09-19 收尾（议题 03）：设备名判定再往前挪到「解析失败」之前。上一版只把年份窗
+    ' 挪了过去，解析失败仍在设备名之前返回，于是同样无设备名的行填 2026-13-45 出提示行、
+    ' 填 9999-08-19 静默。顺序现在是：无日期语义 → 设备名 → 解析失败/年份越窗。
     ' 原因经 Optional 出参返回：不关心原因的既有调用者省略该出参即可，一字不改。
     ' 这里刻意不记调用点总数——总数会随新增自测漂移，上一版注释就是这么失真的。
     rejectReason = ceRejectNone
@@ -6888,18 +6991,22 @@ Public Function TryGetCalibrationExpiryDateForValidation( _
 
     rejectReason = ClassifyCalibrationExpiryCell(valueCell, expiryDate)
 
-    ' 没取到日期的两类立即返回：设备名与年份窗对它们都无从谈起。
-    If rejectReason = ceRejectNoDateSemantic Or _
-       rejectReason = ceRejectParseFailed Then Exit Function
+    ' 没有日期语义的值（普通数字、称重次数、普通文本）本就不参与校准判断，静默返回。
+    If rejectReason = ceRejectNoDateSemantic Then Exit Function
 
-    ' 走到这里 rejectReason 只可能是 ceRejectNone 或 ceRejectYearOutOfWindow，
-    ' 两者都已经填好 expiryDate。设备名条件先判：无名称的行本就不参与校准判断。
+    ' 设备名是 CONTEXT.md L22 的独立条件，必须早于「在写日期但写错了」判定：同一行填
+    ' 2026-13-45 与填 9999-08-19 都因无设备名而不参与校准判断，可见性必须一致。
+    ' 把解析失败放在设备名之前，这两种写法会一个出提示行、一个静默——2026-09-19 收尾
+    ' （议题 03）实测：无设备名行填 2026-13-45 出「无法解析」提示，填 9999-08-19 静默。
     If Not CalibrationExpiryRowHasEquipmentName( _
         ws, expiryHeaderCell, valueCell) Then
         rejectReason = ceRejectNoEquipmentName
         Exit Function
     End If
 
+    ' 剩下的两类都返回 False，但原因不同：调用方据此把「解析失败」与「年份越窗」分流成
+    ' 两种文案。走到这里 expiryDate 只在 ceRejectNone / ceRejectYearOutOfWindow 下有效，
+    ' 解析失败本就不该有日期。
     If rejectReason <> ceRejectNone Then Exit Function
 
     TryGetCalibrationExpiryDateForValidation = True
@@ -8609,6 +8716,43 @@ InvalidDate:
     TryParseDateValue = False
 End Function
 
+' 日期形态必须是独立词元（2026-09-19 收尾，议题 03）：删除 LooksLikeYearPrefixedDateText
+' 时，「日期形态要锚定」这条约束被一起删掉了，非锚定的正则于是从标准号、设备编号里
+' 切出一段当日期——"GB18352.6-2016" 切出 8352.6-20（年份越窗，误报「年份超出判定窗」）、
+' "SN-2024-12-3456" 切出 2024-12-34（日非法，误报「整体无法解析为日期」），
+' "SN-2026-05-01" 切出的 2026-05-01 更会被当成有效期接受、静默参与校准判断。
+' 判定分两句，问的都是「这段形态是不是独立词元」：
+'   1. 紧邻形态左、右的字符不得是 ASCII 字母或数字——挡住 "GB18352.6-2016"（左邻 "B"、
+'      更左还有数字）与 "SN-2024-12-3456"（右邻 "5"）；
+'   2. 形态左侧若是分隔符、而分隔符左边又是 ASCII 字母，就是「标识符 + 分隔符 + 日期
+'      形态」的尾巴（SN-2026-05-01），同样不是日期值。
+' 刻意不做整串锚定：那样会把「有效期至2026-08-19」这类中文前缀后的真日期、
+' 「2026-08-19-2029-08-18」这类连字符连接的两个日期一起变成静默跳过——修误报不能
+' 换来漏检。中文前缀、数字尾巴与空格分隔的多日期因此照旧成立。
+Private Function DateShapeIsStandalone( _
+    ByVal sourceText As String, _
+    ByVal matchItem As Object) As Boolean
+
+    Dim beforeIndex As Long
+    Dim afterIndex As Long
+
+    ' matchItem.FirstIndex 是 0 基；1 基下标 FirstIndex 恰好是形态左侧那一格。
+    beforeIndex = matchItem.FirstIndex
+    If beforeIndex >= 1 Then
+        If Mid$(sourceText, beforeIndex, 1) Like "[0-9A-Za-z]" Then Exit Function
+        If Mid$(sourceText, beforeIndex, 1) Like "[-/.]" And beforeIndex >= 2 Then
+            If Mid$(sourceText, beforeIndex - 1, 1) Like "[A-Za-z]" Then Exit Function
+        End If
+    End If
+
+    afterIndex = matchItem.FirstIndex + matchItem.Length + 1
+    If afterIndex <= Len(sourceText) Then
+        If Mid$(sourceText, afterIndex, 1) Like "[0-9A-Za-z]" Then Exit Function
+    End If
+
+    DateShapeIsStandalone = True
+End Function
+
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：文本是否命中过「完整日期形态」，
 ' 与是否真的取到合法日期无关。调用方据此区分「压根不是在写日期」（无形态）与
 ' 「在写日期但月/日非法」（有形态、无结果，如 2026-13-45、2026年13月45日）。
@@ -8636,12 +8780,16 @@ Private Function ExtractDatesFromText( _
     End If
 
     Set matches = regexCn.Execute(sourceText)
-    If matches.Count > 0 Then shapeMatched = True
     For Each matchItem In matches
-        yearValue = CLng(matchItem.SubMatches(0))
-        monthValue = CLng(matchItem.SubMatches(1))
-        dayValue = CLng(matchItem.SubMatches(2))
-        AddValidDateToCollection results, yearValue, monthValue, dayValue
+        ' 只有独立词元才算「在写日期」：标准号、设备编号里的数字段不得置 shapeMatched，
+        ' 否则它们会以「解析失败」或「年份越窗」的名义出提示行（议题 03）。
+        If DateShapeIsStandalone(sourceText, matchItem) Then
+            shapeMatched = True
+            yearValue = CLng(matchItem.SubMatches(0))
+            monthValue = CLng(matchItem.SubMatches(1))
+            dayValue = CLng(matchItem.SubMatches(2))
+            AddValidDateToCollection results, yearValue, monthValue, dayValue
+        End If
     Next matchItem
 
     If results.Count = 0 Then
@@ -8653,12 +8801,14 @@ Private Function ExtractDatesFromText( _
         End If
 
         Set matches = regexIso.Execute(sourceText)
-        If matches.Count > 0 Then shapeMatched = True
         For Each matchItem In matches
-            yearValue = CLng(matchItem.SubMatches(0))
-            monthValue = CLng(matchItem.SubMatches(1))
-            dayValue = CLng(matchItem.SubMatches(2))
-            AddValidDateToCollection results, yearValue, monthValue, dayValue
+            If DateShapeIsStandalone(sourceText, matchItem) Then
+                shapeMatched = True
+                yearValue = CLng(matchItem.SubMatches(0))
+                monthValue = CLng(matchItem.SubMatches(1))
+                dayValue = CLng(matchItem.SubMatches(2))
+                AddValidDateToCollection results, yearValue, monthValue, dayValue
+            End If
         Next matchItem
     End If
 
@@ -8856,6 +9006,8 @@ End Function
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：命中「四位年 + 年 + 月 + 月」
 ' 形态即置 True，月份越界（2026年13月）因此归为「在写日期但月份非法」而不是静默。
 ' 报告日期链路 TryParseDateValue 不传这个出参，行为一字不变。
+' 2026-09-19 收尾（议题 03）：形态同样必须是独立词元——"GB2026年5月" 里的数字段
+' 是标识符的一部分，不是日期；首个命中若不独立，继续找后面真正的独立写法。
 Private Function TryParseYearMonth( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date, _
@@ -8863,28 +9015,32 @@ Private Function TryParseYearMonth( _
 
     Static regexObject As Object
     Dim matches As Object
+    Dim matchItem As Object
     Dim yearValue As Long
     Dim monthValue As Long
 
     If regexObject Is Nothing Then
         Set regexObject = CreateObject("VBScript.RegExp")
-        regexObject.Global = False
+        regexObject.Global = True
         regexObject.IgnoreCase = True
         regexObject.Pattern = "([0-9]{4})[ ]*" & U("5E74") & _
                               "[ ]*([0-9]{1,2})[ ]*" & U("6708")
     End If
 
     Set matches = regexObject.Execute(sourceText)
-    If matches.Count > 0 Then
-        shapeMatched = True
-        yearValue = CLng(matches(0).SubMatches(0))
-        monthValue = CLng(matches(0).SubMatches(1))
+    For Each matchItem In matches
+        If DateShapeIsStandalone(sourceText, matchItem) Then
+            shapeMatched = True
+            yearValue = CLng(matchItem.SubMatches(0))
+            monthValue = CLng(matchItem.SubMatches(1))
 
-        If monthValue >= 1 And monthValue <= 12 Then
-            parsedDate = DateSerial(yearValue, monthValue, 1)
-            TryParseYearMonth = True
+            If monthValue >= 1 And monthValue <= 12 Then
+                parsedDate = DateSerial(yearValue, monthValue, 1)
+                TryParseYearMonth = True
+            End If
+            Exit Function
         End If
-    End If
+    Next matchItem
 End Function
 
 Private Function TryParseNumber( _

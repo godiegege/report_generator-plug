@@ -4586,6 +4586,7 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     Dim c7Detail As String
     Dim c8Level As String
     Dim parseFailLocation As String
+    Dim parseFailCountText As String
     Dim c13Level As String
 
     On Error GoTo TestFailed
@@ -4698,6 +4699,10 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     c13Level = ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C13")
     parseFailLocation = ProofreadingResultFieldAtLocation( _
         fixture, recordWs.Name, "C12", "E")
+    ' 2026-09-19 收尾（议题 01）：同一行还要读「当前内容」列（F，本处为 COUNT=n）。
+    ' 复用同一个通用字段读取器，不新增生产测试接口，也不碰拒绝登记簿的内部结构。
+    parseFailCountText = ProofreadingResultFieldAtLocation( _
+        fixture, recordWs.Name, "C12", "F")
 
     ' 2026-09-18 审查修复（P1 消除静默跳过）：疑似日期未能解析必须看得见——
     ' C5 的结果行必须是「警告」级（提示级、非阻断），C6 的纯数字填写不得出结果行。
@@ -4773,6 +4778,22 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("4E2D,6587,5199,6CD5,7684,975E,6CD5,65E5,671F,4E5F,53EA,5F97,767B,8BB0,4E00,6B21") & _
         U("FF0C,5F53,524D,4F4D,7F6E,4E32,FF1A") & _
         parseFailLocation
+
+    ' 2026-09-19 收尾（议题 01）：地址唯一只是这条提示的两种输出之一——「当前内容」的
+    ' COUNT 必须同样按唯一单元格计。C5、C12、C13 是三个唯一的解析失败格，只许数出 3。
+    ' 生产实现先去重再递增，当前结论正确；但此前没有任何断言钉住计数，于是「地址修好、
+    ' 计数仍重复」这种半回归可以悄悄通过。断言与失败消息共用上面读到的同一个值。
+    AssertProofreadingCacheCondition _
+        StrComp(parseFailCountText, "COUNT=3", vbTextCompare) = 0, _
+        U("89E3,6790,5931,8D25,63D0,793A,7684,8BA1") & _
+        U("6570,5FC5,987B,6309,552F,4E00,5355,5143") & _
+        U("683C,8BA1,FF1A,4E09,4E2A,552F,4E00,89E3") & _
+        U("6790,5931,8D25,683C,FF08,0043,0035,3001") & _
+        U("0043,0031,0032,3001,0043,0031,0033,FF09") & _
+        U("5FC5,987B,6570,51FA,0020,0043,004F,0055") & _
+        U("004E,0054,003D,0033,FF0C,5F53,524D,5185") & _
+        U("5BB9,FF1A") & _
+        parseFailCountText
 
     ' 2026-09-19 第四轮审查修复（计划 §6.1）：「位置」列的表名只出现在整串开头，
     ' 后续地址继承它。修复前按逗号先切分、再逐段找表名，没有前缀的后续段一律当作

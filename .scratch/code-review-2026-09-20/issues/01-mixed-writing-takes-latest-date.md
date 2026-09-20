@@ -81,3 +81,40 @@ the latest date. Expected=2029-08-18; Actual=2026-08-19
 无内容漂移；`tools/build_bridge_script_module.py --check` 一致（74963 字节，
 SHA-1 `b4f99633c16567869d11e4f66c39d7910d2702c7`）；`git diff --check` 退出码 0；
 新增行均 ≤100 列；两个被改 `.bas` 保持无 BOM、纯 CRLF（0 裸 LF）。
+
+2026-09-20（本轮独立审查处理）：`/code-review` 两轴复审 `3f88e48`，结论与处置如下。
+
+**Spec 轴：忠实且正确，无实质缺口、无越界。** 复审逐条核对本票勾选项与红态/变异证据
+（`-2147218102` = `vbObjectError + 3402` 即 `AssertEqual` 的抛错号、变异后消息逐字一致、
+纯 ISO 的报告日期断言在变异下仍绿、变异代码无残留），并确认 `shapeMatched` 不可能新增置位
+（ISO 循环原先只在 `results.Count = 0` 时跑，而那要求中文已组出合法日期、即已置位），
+故「形态命中标志的置位时机不变」成立。两条记录在案、不改代码的观察：
+
+1. 重叠取舍是与「已保留的最后一个跨度」比较，不是两两比较——规格本身把这条写成防御性
+   约定（`spec.md:181-183`），当前形态下不可复现，保留现写法。
+2. **覆盖面更正**：`ExtractDatesFromText` 还有第三个消费方 `TryGetRecordDateFromCell`
+   （`modEmissionReportCore.bas:6930`）也按下标取末位，混写下的结论同样随之改变，而规格
+   `spec.md:42` 只点了有效期与报告日期两条链路。该函数是 `Private`，本票又明令「不新增
+   生产测试入口」，因此不为它加断言；在此登记为已知且方向正确的附带影响——它取「最后一个」
+   的语义现在同样指向原文里真正的最后一个。
+
+**Standards 轴：无既有标准违例。** 中文注释与日期出处、`ChrW$` 拼 CJK 字面量、既有
+`AssertTrue`/`AssertEqual`、≤100 列、无 BOM 纯 CRLF、`git diff --check` 均复核通过。
+提出 4 条基线异味（都是判断题），处置：
+
+- 「`Set OrderDateCandidates = New Collection` 是死存储」——**证伪**。VBA 函数返回对象时
+  返回值初值为 `Nothing`，实测探针（`NoSet.Add "x"` 不先 `Set`）报 `callErr=91`、
+  `countErr=91`、`Is Nothing = True`，即 error 91「未设置对象变量」。该 `Set` 是必需的。
+- 三元组靠魔数下标读（Primitive Obsession）——**采纳**。VBA 的 `Collection` 只装 `Variant`，
+  用户自定义 `Type` 放不进 `Variant`，故保留数组作载体，但把 `candidate(0)/(1)` 按名拆成
+  `candidateStart`/`candidateSpan` 再比较。
+- `existing` 名字不达意（Mysterious Name）——**采纳**，改名 `orderedItem`。
+- 「重叠取舍属投机性抽象」（Speculative Generality）——**不采纳**，它是规格明确要求写进
+  实现的（`spec.md:104-105`）。
+  另把返回集合改为与 `ExtractDatesFromText` 同形的局部 `result` + `Set` 赋值。
+
+**复审后的复跑**：`run-review.ps1` 与 `run-review-fix-checks.ps1` 均
+`all 13 expectations satisfied`、退出码 0、各 10 项 VBA 自测 PASS、未生成 `dialogs.log`；
+两个结果 JSON 仍与 `HEAD` blob 逐字节相同（1624 B / 1580 B），无内容漂移；
+`tools/build_bridge_script_module.py --check` 仍一致（74963 字节，同一 SHA-1）；
+`git diff --check` 退出码 0；`modEmissionReportCore.bas` 保持无 BOM、纯 CRLF。

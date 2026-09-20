@@ -8839,21 +8839,27 @@ End Sub
 ' 命中跨度重叠的后来者——跨两套正则出现重叠时保留起始位置靠前的那一个。
 ' 当前两套形态互不相交（中文形态要求「年月日」、ISO 形态要求分隔符），这条取舍是
 ' 防御性约定：写进实现是为了让排序结果在任何输入下都确定，不是因为它现在可复现。
+' 候选三元组的布局见 CollectDateCandidates 的注释；此处按名拆开再比较，
+' 免得读的人要靠位置记住哪个下标是什么。
 Private Function OrderDateCandidates( _
     ByVal candidates As Collection) As Collection
 
     Dim ordered As New Collection
+    Dim result As New Collection
     Dim candidate As Variant
-    Dim existing As Variant
+    Dim orderedItem As Variant
     Dim insertAt As Long
     Dim index As Long
+    Dim candidateStart As Long
+    Dim candidateSpan As Long
     Dim keptEnd As Long
 
     For Each candidate In candidates
+        candidateStart = candidate(0)
         insertAt = ordered.Count + 1
         For index = 1 To ordered.Count
-            existing = ordered(index)
-            If existing(0) > candidate(0) Then
+            orderedItem = ordered(index)
+            If orderedItem(0) > candidateStart Then
                 insertAt = index
                 Exit For
             End If
@@ -8865,14 +8871,17 @@ Private Function OrderDateCandidates( _
         End If
     Next candidate
 
-    Set OrderDateCandidates = New Collection
     keptEnd = 0
     For Each candidate In ordered
-        If candidate(0) >= keptEnd Then
-            OrderDateCandidates.Add candidate
-            keptEnd = candidate(0) + candidate(1)
+        candidateStart = candidate(0)
+        candidateSpan = candidate(1)
+        If candidateStart >= keptEnd Then
+            result.Add candidate
+            keptEnd = candidateStart + candidateSpan
         End If
     Next candidate
+
+    Set OrderDateCandidates = result
 End Function
 
 ' 只有真能组成合法日期的命中才产出日期：DateSerial 会把 2026-13-45 静默进位成

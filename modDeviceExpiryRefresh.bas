@@ -2257,8 +2257,10 @@ Private Function IsDeviceNumberPadding(ByVal ch As String) As Boolean
 End Function
 
 ' 设备编号单元格按文本读取，绝不数值化：
-'   文本单元格原样；数字单元格若用全零格式（如 0000000000）显示前导零，按该格式补零后取文本，
-'   其余数字按 Value2 转文本。前导零是出厂编号的一部分，丢了就查不到。
+'   文本单元格原样；数字单元格先取单元格显示出来的原始字符串（记录单里
+'   "0045502987" 这种补零格式一律按显示还原，不限于全零格式），显示文本
+'   不可用（列宽不足只给出 ####）时再按全零格式自行补零，两条都不成立才
+'   退回 Value2 的字面值。前导零是出厂编号的一部分，丢了就查不到。
 Private Function ReadDeviceNumberCellText(ByVal cell As Range) As String
     Dim shownText As String
 
@@ -2266,7 +2268,13 @@ Private Function ReadDeviceNumberCellText(ByVal cell As Range) As String
     If IsError(cell.Value2) Then Exit Function
     Select Case VarType(cell.Value2)
         Case vbDouble, vbSingle, vbLong, vbInteger, vbCurrency, vbDecimal
-            ' 不用 .Text：列宽不够时 .Text 只会给出 ####；按同一格式自行补零
+            shownText = LeadingZeroDisplayText(cell)
+            If Len(shownText) > 0 Then
+                ReadDeviceNumberCellText = shownText
+                Exit Function
+            End If
+
+            ' 列宽不够时 .Text 只会给出 ####；按同一格式自行补零
             If IsZeroPaddingNumberFormat(CStr(cell.NumberFormat)) Then
                 shownText = TrimDeviceNumberText( _
                     Format$(cell.Value2, Trim$(CStr(cell.NumberFormat))))
@@ -2277,6 +2285,49 @@ Private Function ReadDeviceNumberCellText(ByVal cell As Range) As String
             End If
     End Select
     ReadDeviceNumberCellText = TrimDeviceNumberText(CStr(cell.Value2))
+End Function
+
+' 数字单元格的显示文本只在"与数值同数字、仅多出前导零"时采用。
+' 这一条既能还原任意补零格式（"0000000000"、"0000000000_ " 等）写出的
+' 出厂编号，又把 ####、千分位、小数位和带文字的格式挡在外面：
+' 它们的显示文本不是纯数字或不是"前导零 + 原数字"，一律不作为编号。
+Private Function LeadingZeroDisplayText(ByVal cell As Range) As String
+    Dim shownText As String
+    Dim plainText As String
+    Dim zeroCount As Long
+    Dim i As Long
+
+    plainText = TrimDeviceNumberText(CStr(cell.Value2))
+    If Not IsAllAsciiDigits(plainText) Then Exit Function
+
+    On Error Resume Next
+    shownText = TrimDeviceNumberText(CStr(cell.Text))
+    On Error GoTo 0
+
+    If Len(shownText) <= Len(plainText) Then Exit Function
+    If Not IsAllAsciiDigits(shownText) Then Exit Function
+
+    zeroCount = Len(shownText) - Len(plainText)
+    For i = 1 To zeroCount
+        If Mid$(shownText, i, 1) <> "0" Then Exit Function
+    Next i
+    If StrComp(Mid$(shownText, zeroCount + 1), plainText, vbBinaryCompare) <> 0 Then
+        Exit Function
+    End If
+
+    LeadingZeroDisplayText = shownText
+End Function
+
+Private Function IsAllAsciiDigits(ByVal valueText As String) As Boolean
+    Dim i As Long
+    Dim code As Long
+
+    If Len(valueText) = 0 Then Exit Function
+    For i = 1 To Len(valueText)
+        code = AscW(Mid$(valueText, i, 1))
+        If code < 48 Or code > 57 Then Exit Function
+    Next i
+    IsAllAsciiDigits = True
 End Function
 
 ' 全零数字格式（"00"、"0000000000"）：只用来给数字补前导零

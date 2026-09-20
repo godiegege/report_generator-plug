@@ -683,6 +683,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     Set fixtureWorkbook = CreateDeviceFixture( _
         "0045502987", "电子天平", DateSerial(2020, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
+    ' 列宽不足时单元格只显示 ####，这一行专门压住"按全零格式自行补零"的兜底分支
+    recordSheet.Columns(FIXTURE_NUMBER_COL).ColumnWidth = 4
     recordSheet.Range(FIXTURE_NUMBER_COL & "2").NumberFormat = "@"
     recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "0045502987"
     AppendDeviceRow recordSheet, 3, "placeholder", "电子天平", DateSerial(2020, 2, 1)
@@ -703,6 +705,32 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
         "两行解析为同一出厂编号，同轮只查一次，当前 = " & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 21B：补零格式不止全零一种，编号按单元格显示的原样取 ------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "0045502987", "电子天平", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Columns(FIXTURE_NUMBER_COL).ColumnWidth = 24
+    ' 记录单里常见的补零格式带对齐占位，不是纯全零格式
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").NumberFormat = "0000000000_ "
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = 45502987
+    AppendDeviceRow recordSheet, 3, "placeholder", "电子天平", DateSerial(2020, 2, 1)
+    ' 千分位属于显示装饰而非编号的一部分，不得跟着进出厂编号
+    recordSheet.Range(FIXTURE_NUMBER_COL & "3").NumberFormat = "#,##0"
+    recordSheet.Range(FIXTURE_NUMBER_COL & "3").Value2 = 12100051
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-021B", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：0045502987;", vbTextCompare) > 0, _
+        "补零格式显示的前导零必须保留，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：12100051;", vbTextCompare) > 0, _
+        "千分位不得混进出厂编号，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 测试 E：共享记录单先晚后早——较早报告仍须按自身试验结束日判定 ----------------

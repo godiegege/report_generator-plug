@@ -658,6 +658,45 @@ Public Function RunReportPackageSeamSelfTests() As String
         "The Chinese year-month text must keep its existing meaning."
     AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The Chinese year-month expiry must keep the end-of-month convention."
+
+    ' 2026-09-20 审查修复（议题 03）：年月解析遇非法月份不得中止。修复前循环体内取到
+    ' 独立词元就无条件返回，月份合法与否只决定返回值、不决定是否继续找——`2026年13月
+    ' 2027年5月` 因此在首个越界月份处收工，整格被报成「整体无法解析为日期」，而同类
+    ' 输入走完整日期路径（2026年13月45日 2027年5月18日）却能取到后一个。两条路径对
+    ' 「写错一个、写对一个」的填写结论必须一致，校对人员不必为一处笔误重填整格。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & " 2027" & _
+        ChrW$(&H5E74) & "5" & ChrW$(&H6708), calibrationExpiryDate), _
+        "A mistyped year-month must not stop the parser from reading a valid one."
+    AssertEqual "2027-05-31", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The year-month parser must take the first valid standalone token."
+
+    ' 取值仍是「第一个合法的独立词元」，不是「最后一个」（生产侧理由见 TryParseYearMonth
+    ' 注释：改成取最后一个会连带改变校准基准日口径）。两个词元都合法时因此取靠前的那个。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2027" & ChrW$(&H5E74) & "5" & ChrW$(&H6708) & " 2028" & _
+        ChrW$(&H5E74) & "6" & ChrW$(&H6708), calibrationExpiryDate), _
+        "Two valid year-month tokens must both be readable."
+    AssertEqual "2027-05-31", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "The year-month parser must still take the first valid token, not the last."
+
+    ' 继续扫描只解除「遇错中止」：全部月份越界的填写仍归「命中日期形态但月份非法」，
+    ' 扫描侧据此继续出提示行——不得把漏检换成静默。
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & " 2027" & _
+        ChrW$(&H5E74) & "13" & ChrW$(&H6708), calibrationExpiryDate), _
+        "A text whose year-month tokens are all illegal must stay rejected."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & "45" & ChrW$(&H65E5), _
+        calibrationExpiryDate), _
+        "An illegal Chinese date must stay rejected."
+
+    ' 非独立词元继续跳过：GB2026年5月 里的数字段不是日期，跳过它之后没有别的命中，
+    ' 因此整格仍无日期语义（议题 02 的锚定规则在年月路径上同样成立）。
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "GB2026" & ChrW$(&H5E74) & "5" & ChrW$(&H6708), calibrationExpiryDate), _
+        "A year-month token inside an identifier must not gain date semantics."
+
     AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
         "2023-01-01", calibrationExpiryDate), _
         "The ISO text date must keep its existing meaning."

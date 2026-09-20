@@ -576,6 +576,28 @@ Public Function RunReportPackageSeamSelfTests() As String
         "SN-2026-05-01", calibrationExpiryDate), _
         "A device number with a date-shaped tail must not be accepted as an expiry date."
 
+    ' 2026-09-20 审查修复（议题 02）：锚定必须左右严格镜像。R22 是 R17 的镜像写法
+    ' （日期形态 + 分隔符 + 字母部件代码），修复前会被静默接受为有效期并取到切出来的
+    ' 2026-05-01。拒绝原因必须是 NO_DATE_SEMANTIC——与 R13/R14 同类，扫描侧据此
+    ' 不出提示行（出提示行的是 PARSE_FAILED 与 YEAR_OUT_OF_WINDOW 两类）。
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026-05-01-GS", calibrationExpiryDate), _
+        "A date-shaped head of a device number must not be accepted as an expiry date."
+    AssertEqual "NO_DATE_SEMANTIC", _
+        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+            calibrationExpiryWorkbook.Worksheets(1), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
+            calibrationExpiryWorkbook.Worksheets(1).Range("R22")), _
+        "A date-shaped head of a device number must stay in the silent no-date class."
+
+    ' 右侧规则只作用于紧邻的一个分隔符，与左侧那句严格镜像：空格不是分隔符，
+    ' 「2026-05-01 GS」这类注记必须继续被接受，取值也不受影响。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026-05-01 GS", calibrationExpiryDate), _
+        "A space-separated note after a date must keep its date semantics."
+    AssertEqual "2026-05-01", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A space-separated note must not change the parsed date."
+
     ' 锚定只挡「标识符尾巴」：中文前缀后的真日期、连字符连接的两个日期必须保持原结论，
     ' 否则修复会把这两种既有写法一起变成静默跳过。
     AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
@@ -909,6 +931,19 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
     recordSheet.Range("R20").Value2 = "2026-13-45"
     recordSheet.Range("R21").NumberFormat = "@"
     recordSheet.Range("R21").Value2 = "9999-08-19"
+
+    ' 2026-09-20 审查修复（议题 02）：词元锚定必须左右严格镜像。上一轮只挡了
+    ' 「标识符 + 分隔符 + 日期形态」的尾巴（R17 的 SN-2026-05-01），镜像的
+    ' 「日期形态 + 分隔符 + 标识符」没有被挡住。R22 正是这种写法：CONTEXT.md
+    ' 「RDE 试验设备前缀规则」记载记录单「编号」列按「主机编号-部件代码」填写，
+    ' 部件代码是 2 到 3 个英文字母（如 VMJ9GFUB-GS），同样的写法落在有效期列
+    ' 就是「2026-05-01-GS」。ISO 正则非锚定，会从它身上切出 2026-05-01——落在
+    ' 年份窗内，于是被静默接受为有效期、参与校准判断（比报错更危险）。
+    ' 与 R15/R16/R17 一样要补齐 D 列设备名，否则会落进「无设备名」分类，
+    ' 观察到的就不是锚定本身。
+    recordSheet.Range("D22").Value2 = recordSheet.Range("D2").Value2
+    recordSheet.Range("R22").NumberFormat = "@"
+    recordSheet.Range("R22").Value2 = "2026-05-01-GS"
 
     Set CreateCalibrationExpiryFixture = workbook
 End Function

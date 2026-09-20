@@ -130,7 +130,12 @@ $expectedFragments = @{
 
 # 逐项核对期望结论（含「期望项缺席」与「结果未登记期望」），并判定弹窗日志；
 # 任何一项不满足即 exit 1。校验逻辑与 run-review-fix-checks.ps1 共用同一份实现。
-$failed = -not (Test-ReviewExpectations -Results $results -ExpectedFragments $expectedFragments)
+# 2026-09-19 第四轮审查修复：这里必须与 catch 里已置位的 $failed 取并，不能直接赋值。
+# FATAL 结果登记与 $failed 是两道独立保护，互不替代：覆盖式赋值会把 catch 的结论丢掉，
+# 只剩「FATAL 行恰好也被期望校验判失败」这一条间接保护。
+$expectationsFailed = -not (Test-ReviewExpectations -Results $results `
+    -ExpectedFragments $expectedFragments)
+$failed = $failed -or $expectationsFailed
 if (-not (Test-NoUnexpectedDialogs -LogPath $dlgLog)) { $failed = $true }
 
 # 入库 JSON 不得含绝对日期（等价于「两日连跑不漂移」，口径见 assert-expectations.ps1）。

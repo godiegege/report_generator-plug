@@ -83,7 +83,8 @@ function Test-JsonHasNoAbsoluteDate {
     foreach ($fixture in $AllowedFixtures) { $scrubbed = $scrubbed.Replace($fixture, '') }
 
     if ($scrubbed -match $absoluteDatePattern) {
-        Write-Host ("EXPECT FAIL json-no-absolute-date: committed JSON contains an absolute date ({0})" -f $Matches[0])
+        Write-Host ("EXPECT FAIL json-no-absolute-date: " +
+            "committed JSON contains an absolute date ({0})" -f $Matches[0])
         return $false
     }
 

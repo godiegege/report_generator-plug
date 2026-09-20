@@ -1,2 +1,7 @@
 calibration_bridge/bridge.vbs text eol=crlf
 modCalibrationBridgeScript.bas text eol=crlf
+
+# 审查留存的 diff 抄本：unified diff 的上下文行本身就以一个空格起头，空行的上下文行
+# 因此只有一个空格。那是 diff 格式的一部分，不是源码里的行尾空白，git diff --check
+# 却会把它一律报成 trailing whitespace。对这类抄本关闭空白检查。
+.scratch/**/*.diff.utf8.txt -whitespace

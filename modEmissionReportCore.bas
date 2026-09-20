@@ -4608,6 +4608,21 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("62A5,544A,94FE,8DEF,53D6,7B2C,4E00,4E2A,3001") & _
         U("6709,6548,671F,5165,53E3,53D6,6700,540E,4E00,4E2A,3002")
 
+    ' 2026-09-20 审查修复（议题 04）：同一道「中文命中后跳过 ISO」的门在报告日期链路上
+    ' 的方向相反——ISO 写法写在前面、中文写法写在后面时，中文正则先组出合法日期，
+    ' ISO 正则整段跳过，「取第一个」于是拿到后出现的中文日期。试验结束日期是设备校准
+    ' 有效期检查的基准日（见 CONTEXT.md「记录单设备校准有效期检查」），取错会让整份
+    ' 记录单的过期判定跟着偏。上面那对固定文本是同一道门的纯 ISO 侧；有效期入口
+    ' 「取最后一个」那一侧在 RunReportPackageSeamSelfTests 里，两条链路的口径仍各自
+    ' 保持，不借本票「统一」。
+    AssertProofreadingCacheCondition _
+        TryParseDateValue("2029-08-18 2026" & U("5E74") & "8" & U("6708") & "19" & _
+            U("65E5"), parsedDate, datePrecision) And _
+        Format$(parsedDate, "yyyy-mm-dd") = "2029-08-18", _
+        U("62A5,544A,65E5,671F,94FE,8DEF,5FC5,987B,53D6,539F,6587,6700,5148,51FA,73B0") & _
+        U("7684,65E5,671F,FF1A,6DF7,5199,65F6,4E0D,5F97,53D6,5230,540E,51FA,73B0") & _
+        U("7684,90A3,4E2A,3002")
+
     Set fixture = Workbooks.Add(xlWBATWorksheet)
     Set reportWs = fixture.Worksheets(1)
     reportWs.Name = "RDE"

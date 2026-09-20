@@ -683,6 +683,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     Set fixtureWorkbook = CreateDeviceFixture( _
         "0045502987", "电子天平", DateSerial(2020, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
+    ' 列宽不足时单元格只显示 ####，这一行专门压住"按全零格式自行补零"的兜底分支
+    recordSheet.Columns(FIXTURE_NUMBER_COL).ColumnWidth = 4
     recordSheet.Range(FIXTURE_NUMBER_COL & "2").NumberFormat = "@"
     recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "0045502987"
     AppendDeviceRow recordSheet, 3, "placeholder", "电子天平", DateSerial(2020, 2, 1)
@@ -703,6 +705,32 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
         "两行解析为同一出厂编号，同轮只查一次，当前 = " & _
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
+    ' ------- 测试 21B：补零格式不止全零一种，编号按单元格显示的原样取 ------------
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "0045502987", "电子天平", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Columns(FIXTURE_NUMBER_COL).ColumnWidth = 24
+    ' 记录单里常见的补零格式带对齐占位，不是纯全零格式
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").NumberFormat = "0000000000_ "
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = 45502987
+    AppendDeviceRow recordSheet, 3, "placeholder", "电子天平", DateSerial(2020, 2, 1)
+    ' 千分位属于显示装饰而非编号的一部分，不得跟着进出厂编号
+    recordSheet.Range(FIXTURE_NUMBER_COL & "3").NumberFormat = "#,##0"
+    recordSheet.Range(FIXTURE_NUMBER_COL & "3").Value2 = 12100051
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-021B", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：0045502987;", vbTextCompare) > 0, _
+        "补零格式显示的前导零必须保留，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：12100051;", vbTextCompare) > 0, _
+        "千分位不得混进出厂编号，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 测试 E：共享记录单先晚后早——较早报告仍须按自身试验结束日判定 ----------------
@@ -1362,6 +1390,47 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     CloseFixture fixtureWorkbook
     If Len(Dir$(tempReopenPath)) > 0 Then Kill tempReopenPath
+
+    ' ------- 测试 E8D3：写回的有效期显示格式统一为 yyyy-mm-dd ----------------
+    ' 用户 2026-09-20 口径：设备有效期格式均统一为 XXXX-XX-XX（年-月-日）。
+    ' 写回前单元格格式各不相同（General、yyyy/m/d），写回后显示必须统一为
+    ' yyyy-mm-dd；日期值本身不变，仅统一显示格式。文本格式（"@"）单元格
+    ' 本就写 yyyy-mm-dd 字符串，一并断言防回归。
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-FMT-GEN", "电子天平", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").NumberFormat = "General"
+    AppendDeviceRow recordSheet, 3, "DEV-FMT-SLASH", "排放分析仪", DateSerial(2020, 6, 1)
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "3").NumberFormat = "yyyy/m/d"
+    AppendDeviceRow recordSheet, 4, "DEV-FMT-TEXT", "底盘测功机", DateSerial(2020, 9, 1)
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "4").NumberFormat = "@"
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "4").Value = "2020-09-01"
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-FMT", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not deviceRefreshResult, "E8D3：三行全部写回成功时不得阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "E8D3：General 格式行应写回新有效期"
+    AssertTest recordSheet.Range(FIXTURE_EXPIRY_COL & "2").NumberFormat = "yyyy-mm-dd", _
+        "E8D3：General 格式写回后显示须统一为 yyyy-mm-dd，当前=" & _
+        CStr(recordSheet.Range(FIXTURE_EXPIRY_COL & "2").NumberFormat)
+    AssertTest ExpiryValue(recordSheet, 3) = expectedNewDate, _
+        "E8D3：yyyy/m/d 格式行应写回新有效期"
+    AssertTest recordSheet.Range(FIXTURE_EXPIRY_COL & "3").NumberFormat = "yyyy-mm-dd", _
+        "E8D3：yyyy/m/d 格式写回后显示须统一为 yyyy-mm-dd，当前=" & _
+        CStr(recordSheet.Range(FIXTURE_EXPIRY_COL & "3").NumberFormat)
+    AssertTest ExpiryValue(recordSheet, 4) = expectedNewDate, _
+        "E8D3：文本格式行应写回新有效期"
+    AssertTest recordSheet.Range(FIXTURE_EXPIRY_COL & "4").NumberFormat = "@", _
+        "E8D3：文本格式单元格须保持文本格式"
+    AssertTest recordSheet.Range(FIXTURE_EXPIRY_COL & "4").Value = _
+        Format$(expectedNewDate, "yyyy-mm-dd"), _
+        "E8D3：文本格式单元格写回值须为 yyyy-mm-dd 字符串，当前=" & _
+        CStr(recordSheet.Range(FIXTURE_EXPIRY_COL & "4").Value)
+    CloseFixture fixtureWorkbook
 
     ' ------- 测试 E9：历史区间审计信息与各次写回快照匹配 (P2) ----------------
     ' DEV-RECAL 两次写回：第一次 2023-01-01 -> 2025-12-31，第二次 2025-12-31 -> 2028-12-31

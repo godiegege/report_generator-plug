@@ -3553,41 +3553,159 @@ Private Function FindUniqueReportWorksheetByNumber( _
     ByVal wb As Workbook, _
     ByVal reportNumber As String) As String
 
-    Dim ws As Worksheet
-    Dim matchedName As String
-    Dim matchCount As Long
+    Dim visibleMatchCount As Long
 
     reportNumber = Trim$(reportNumber)
     If reportNumber = vbNullString Then Exit Function
 
+    ' 可见报告优先：隐藏的旧副本不得把可见报告挤成多重命中而无法解析
+    FindUniqueReportWorksheetByNumber = _
+        FindUniqueVisibleReportWorksheetByNumber( _
+            wb, reportNumber, visibleMatchCount)
+
+    ' 可见报告只要有命中就以可见报告为准：恰好一张时解析到它；多于一张是
+    ' 同号重复配置，必须维持未解析并阻断，不得退到隐藏报告把这一行悄悄跳过。
+    If visibleMatchCount > 0 Then Exit Function
+
+    ' 可见报告一张都没命中时才认隐藏报告：认出来才能按"隐藏即不需生成"跳过，
+    ' 而不是报"未找到已配置的报告工作表"阻断校对与出具。
+    FindUniqueReportWorksheetByNumber = _
+        FindUniqueHiddenReportWorksheetByNumber(wb, reportNumber)
+End Function
+
+' matchCount 回传可见报告的命中张数（多于一张时按 2 封顶），让调用方区分
+' "一张都没有"与"同号重复"——两者都解析不出名字，但后者不得走隐藏兜底。
+Private Function FindUniqueVisibleReportWorksheetByNumber( _
+    ByVal wb As Workbook, _
+    ByVal reportNumber As String, _
+    ByRef matchCount As Long) As String
+
+    Dim ws As Worksheet
+    Dim matchedName As String
+
+    matchCount = 0
+
     For Each ws In wb.Worksheets
-        If Not IsExcludedPdfSheet(ws.Name) Then
-            If WorksheetHeaderContainsReportNumber(ws, reportNumber) Then
-                matchCount = matchCount + 1
-                matchedName = ws.Name
-                If matchCount > 1 Then Exit For
+        If ws.Visible = xlSheetVisible Then
+            If Not IsExcludedPdfSheet(ws.Name) Then
+                If WorksheetHeaderContainsReportNumber(ws, reportNumber) Then
+                    matchCount = matchCount + 1
+                    matchedName = ws.Name
+                    If matchCount > 1 Then Exit For
+                End If
             End If
         End If
     Next ws
 
     If matchCount = 1 Then
-        FindUniqueReportWorksheetByNumber = matchedName
+        FindUniqueVisibleReportWorksheetByNumber = matchedName
     End If
 End Function
 
-Private Function WorksheetHeaderContainsReportNumber( _
+' 隐藏报告只做身份识别：识别出来的工作表既不参与校对也不出具，
+' 各流程拿到名字后按既有的可见性判断跳过（隐藏即不需生成）。
+' 识别口径比可见报告宽——报告模板常把"报告编号"标签与编号分格填写，
+' 只按同格文本匹配会认不出——因此同格与分格两种写法都算命中。
+Private Function FindUniqueHiddenReportWorksheetByNumber( _
+    ByVal wb As Workbook, _
+    ByVal reportNumber As String) As String
+
+    Dim ws As Worksheet
+    Dim matchedName As String
+    Dim matchCount As Long
+
+    For Each ws In wb.Worksheets
+        If ws.Visible <> xlSheetVisible Then
+            If Not IsExcludedPdfSheet(ws.Name) Then
+                If HiddenWorksheetHasReportNumber(ws, reportNumber) Then
+                    matchCount = matchCount + 1
+                    matchedName = ws.Name
+                    If matchCount > 1 Then Exit For
+                End If
+            End If
+        End If
+    Next ws
+
+    If matchCount = 1 Then
+        FindUniqueHiddenReportWorksheetByNumber = matchedName
+    End If
+End Function
+
+' 隐藏报告认号：表头区域里"报告编号"标签所在格、其合并区首格或右侧相邻格
+' 出现该报告编号即认定。位置口径与报告表内取号一致（模板常把标签与编号分格
+' 填写），但不要求编号是带连字符的词元——正式报告编号多为连写。
+Private Function HiddenWorksheetHasReportNumber( _
     ByVal ws As Worksheet, _
     ByVal reportNumber As String) As Boolean
 
-    Dim outputRange As Range
     Dim searchRange As Range
     Dim currentCell As Range
-    Dim firstOutputRow As Long
-    Dim lastSearchRow As Long
+    Dim candidateCell As Range
     Dim cellText As String
     Dim reportNumberLabel As String
+    Dim rightOffset As Long
 
-    Set outputRange = GetEffectiveReportOutputRange(ws)
+    Set searchRange = GetReportHeaderSearchRangeIgnoringVisibility(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    reportNumberLabel = U("62A5,544A,7F16,53F7")
+
+    For Each currentCell In searchRange.Cells
+        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+            If Not IsError(currentCell.Value2) Then
+                cellText = Trim$(CStr(currentCell.Value2))
+
+                If InStr(1, cellText, reportNumberLabel, vbTextCompare) > 0 Then
+                    If InStr(1, cellText, reportNumber, vbTextCompare) > 0 Then
+                        HiddenWorksheetHasReportNumber = True
+                        Exit Function
+                    End If
+
+                    If currentCell.MergeCells Then
+                        If InStr(1, CStr(currentCell.MergeArea.Cells(1, 1).Value2), _
+                                 reportNumber, vbTextCompare) > 0 Then
+
+                            HiddenWorksheetHasReportNumber = True
+                            Exit Function
+                        End If
+                    End If
+
+                    For rightOffset = 1 To 6
+                        Set candidateCell = Nothing
+                        On Error Resume Next
+                        Set candidateCell = currentCell.Offset(0, rightOffset)
+                        On Error GoTo 0
+
+                        If Not candidateCell Is Nothing Then
+                            If IsRangeEligibleForReportOutputIgnoringVisibility( _
+                                ws, candidateCell) Then
+                                If Not IsError(candidateCell.Value2) Then
+                                    If StrComp(Trim$(CStr(candidateCell.Value2)), _
+                                        reportNumber, vbTextCompare) = 0 Then
+
+                                        HiddenWorksheetHasReportNumber = True
+                                        Exit Function
+                                    End If
+                                End If
+                            End If
+                        End If
+                    Next rightOffset
+                End If
+            End If
+        End If
+    Next currentCell
+End Function
+
+' 报告表头的扫描范围：输出区域顶端起 40 行，认号与取号共用同一口径。
+' 不看工作表可见性，可见性由各调用方在入口处自行把关。
+Private Function GetReportHeaderSearchRangeIgnoringVisibility( _
+    ByVal ws As Worksheet) As Range
+
+    Dim outputRange As Range
+    Dim firstOutputRow As Long
+    Dim lastSearchRow As Long
+
+    Set outputRange = GetReportOutputRangeIgnoringVisibility(ws)
     If outputRange Is Nothing Then Exit Function
 
     firstOutputRow = outputRange.Row
@@ -3595,9 +3713,32 @@ Private Function WorksheetHeaderContainsReportNumber( _
     If lastSearchRow > ws.Rows.Count Then lastSearchRow = ws.Rows.Count
 
     On Error Resume Next
-    Set searchRange = Intersect( _
+    Set GetReportHeaderSearchRangeIgnoringVisibility = Intersect( _
         outputRange, ws.Rows(CStr(firstOutputRow) & ":" & CStr(lastSearchRow)))
     On Error GoTo 0
+End Function
+
+Private Function WorksheetHeaderContainsReportNumber( _
+    ByVal ws As Worksheet, _
+    ByVal reportNumber As String) As Boolean
+
+    If ws Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    WorksheetHeaderContainsReportNumber = _
+        WorksheetHeaderContainsReportNumberIgnoringVisibility(ws, reportNumber)
+End Function
+
+Private Function WorksheetHeaderContainsReportNumberIgnoringVisibility( _
+    ByVal ws As Worksheet, _
+    ByVal reportNumber As String) As Boolean
+
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim cellText As String
+    Dim reportNumberLabel As String
+
+    Set searchRange = GetReportHeaderSearchRangeIgnoringVisibility(ws)
     If searchRange Is Nothing Then Exit Function
 
     reportNumberLabel = U("62A5,544A,7F16,53F7")
@@ -3609,7 +3750,7 @@ Private Function WorksheetHeaderContainsReportNumber( _
                 If InStr(1, cellText, reportNumberLabel, vbTextCompare) > 0 And _
                    InStr(1, cellText, reportNumber, vbTextCompare) > 0 Then
 
-                    WorksheetHeaderContainsReportNumber = True
+                    WorksheetHeaderContainsReportNumberIgnoringVisibility = True
                     Exit Function
                 End If
             End If
@@ -10715,14 +10856,15 @@ End Function
 
 ' Report identifiers used as short internal markers are not formal reports.
 ' They are excluded consistently from PDF selection, export and proofreading.
+' 用户 2026-09-20 口径：报告号唯一，少于或等于三位的报告号视为无报告号——
+' 长度 1..3 与空串同归"无号"，不参与 PDF 命名、出具与校对。
 Public Function IsReportNumberEligibleForPdf( _
     ByVal reportNumber As String) As Boolean
 
     Dim identifierLength As Long
 
     identifierLength = Len(Trim$(reportNumber))
-    IsReportNumberEligibleForPdf = _
-        (identifierLength > 0 And identifierLength <> 2 And identifierLength <> 3)
+    IsReportNumberEligibleForPdf = (identifierLength > 3)
 End Function
 
 Public Function IsReportNumberExcludedFromGeneration( _
@@ -10731,14 +10873,12 @@ Public Function IsReportNumberExcludedFromGeneration( _
     Dim identifierLength As Long
 
     identifierLength = Len(Trim$(reportNumber))
-    IsReportNumberExcludedFromGeneration = _
-        (identifierLength = 0 Or identifierLength = 2 Or identifierLength = 3)
+    IsReportNumberExcludedFromGeneration = (identifierLength <= 3)
 End Function
 
 Private Function FindReportNumberOnReportSheet( _
     ByVal ws As Worksheet) As String
 
-    Dim outputRange As Range
     Dim searchRange As Range
     Dim currentCell As Range
     Dim candidateCell As Range
@@ -10746,20 +10886,11 @@ Private Function FindReportNumberOnReportSheet( _
     Dim reportNumber As String
     Dim reportNumberLabel As String
     Dim rightOffset As Long
-    Dim firstOutputRow As Long
-    Dim lastSearchRow As Long
 
-    Set outputRange = GetEffectiveReportOutputRange(ws)
-    If outputRange Is Nothing Then Exit Function
+    If ws Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
 
-    firstOutputRow = outputRange.Row
-    lastSearchRow = firstOutputRow + 39
-    If lastSearchRow > ws.Rows.Count Then lastSearchRow = ws.Rows.Count
-
-    On Error Resume Next
-    Set searchRange = Intersect( _
-        outputRange, ws.Rows(CStr(firstOutputRow) & ":" & CStr(lastSearchRow)))
-    On Error GoTo 0
+    Set searchRange = GetReportHeaderSearchRangeIgnoringVisibility(ws)
     If searchRange Is Nothing Then Exit Function
 
     reportNumberLabel = U("62A5,544A,7F16,53F7")
@@ -10787,7 +10918,8 @@ Private Function FindReportNumberOnReportSheet( _
                             On Error GoTo 0
 
                             If Not candidateCell Is Nothing Then
-                                If IsRangeEligibleForReportOutput(ws, candidateCell) Then
+                                If IsRangeEligibleForReportOutputIgnoringVisibility( _
+                                    ws, candidateCell) Then
                                     If Not IsError(candidateCell.Value2) Then
                                         reportNumber = ExtractReportNumberToken( _
                                             CStr(candidateCell.Value2))
@@ -11645,13 +11777,24 @@ End Function
 Private Function GetEffectiveReportOutputRange( _
     ByVal ws As Worksheet) As Range
 
+    If ws Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    Set GetEffectiveReportOutputRange = GetReportOutputRangeIgnoringVisibility(ws)
+End Function
+
+' 与 GetEffectiveReportOutputRange 取值口径相同，但不看工作表可见性。
+' 只供"这张工作表是不是设置表某一行配置的报告"这类身份识别使用：
+' 隐藏报告不参与校对与出具，但必须先认出来才能按"不需生成"跳过。
+Private Function GetReportOutputRangeIgnoringVisibility( _
+    ByVal ws As Worksheet) As Range
+
     Dim printAreaText As String
     Dim outputRange As Range
 
     On Error GoTo InvalidOutputRange
 
     If ws Is Nothing Then Exit Function
-    If ws.Visible <> xlSheetVisible Then Exit Function
 
     printAreaText = Trim$(ws.PageSetup.PrintArea)
     If printAreaText <> vbNullString Then
@@ -11663,14 +11806,26 @@ Private Function GetEffectiveReportOutputRange( _
     If outputRange Is Nothing Then Set outputRange = ws.UsedRange
     If outputRange Is Nothing Then Exit Function
 
-    Set GetEffectiveReportOutputRange = outputRange
+    Set GetReportOutputRangeIgnoringVisibility = outputRange
     Exit Function
 
 InvalidOutputRange:
-    Set GetEffectiveReportOutputRange = Nothing
+    Set GetReportOutputRangeIgnoringVisibility = Nothing
 End Function
 
 Private Function IsRangeEligibleForReportOutput( _
+    ByVal ws As Worksheet, _
+    ByVal targetRange As Range) As Boolean
+
+    If ws Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    IsRangeEligibleForReportOutput = _
+        IsRangeEligibleForReportOutputIgnoringVisibility(ws, targetRange)
+End Function
+
+' 同上：只在隐藏报告的身份识别链路里使用，不放宽校对与出具的可见性要求
+Private Function IsRangeEligibleForReportOutputIgnoringVisibility( _
     ByVal ws As Worksheet, _
     ByVal targetRange As Range) As Boolean
 
@@ -11682,12 +11837,11 @@ Private Function IsRangeEligibleForReportOutput( _
 
     If ws Is Nothing Then Exit Function
     If targetRange Is Nothing Then Exit Function
-    If ws.Visible <> xlSheetVisible Then Exit Function
 
     Set checkArea = targetRange
     If targetRange.MergeCells Then Set checkArea = targetRange.MergeArea
 
-    Set outputRange = GetEffectiveReportOutputRange(ws)
+    Set outputRange = GetReportOutputRangeIgnoringVisibility(ws)
     If outputRange Is Nothing Then Exit Function
 
     Set overlapRange = Intersect(checkArea, outputRange)
@@ -11699,11 +11853,11 @@ Private Function IsRangeEligibleForReportOutput( _
 
     If AreaHasHiddenRowsOrColumns(checkArea) Then Exit Function
 
-    IsRangeEligibleForReportOutput = True
+    IsRangeEligibleForReportOutputIgnoringVisibility = True
     Exit Function
 
 InvalidRange:
-    IsRangeEligibleForReportOutput = False
+    IsRangeEligibleForReportOutputIgnoringVisibility = False
 End Function
 
 Private Function IsAddressEligibleForReportOutput( _

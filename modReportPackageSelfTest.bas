@@ -32,6 +32,9 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim validationResult As Object
     Dim otherReportSheet As Worksheet
     Dim e7ReportSheet As Worksheet
+    Dim hiddenReportSheet As Worksheet
+    Dim visibleTwinSheet As Worksheet
+    Dim duplicateTwinSheet As Worksheet
     Dim parameterSheet As Worksheet
     Dim settingsSheet As Worksheet
     Dim configuredReportName As String
@@ -208,10 +211,20 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A three-character internal report identifier must be excluded after trimming."
     AssertTrue Not modEmissionReportCore.IsReportNumberEligibleForPdf("74"), _
         "A two-digit report identifier must be excluded from PDF generation."
+    AssertTrue Not modEmissionReportCore.IsReportNumberEligibleForPdf("A"), _
+        "A one-character report identifier must be excluded from PDF generation."
+    AssertTrue Not modEmissionReportCore.IsReportNumberEligibleForPdf("7"), _
+        "A one-digit report identifier must be excluded from PDF generation."
+    AssertTrue modEmissionReportCore.IsReportNumberEligibleForPdf("D333"), _
+        "A four-character report identifier must remain eligible for PDF generation."
     AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("D2"), _
         "A two-character report identifier must be classified as intentionally excluded."
     AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("D33"), _
         "A three-character report identifier must be classified as intentionally excluded."
+    AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("A"), _
+        "A one-character report identifier must be classified as intentionally excluded."
+    AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("7"), _
+        "A one-digit report identifier must be classified as intentionally excluded."
     AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration(vbNullString), _
         "A missing report identifier must be classified as intentionally excluded."
     AssertTrue modEmissionReportCore.IsReportNumberEligibleForPdf("QC26D01FEHFP1"), _
@@ -381,6 +394,53 @@ Public Function RunReportPackageSeamSelfTests() As String
         "E7 must retain its configured report project name."
     AssertEqual "QC25E71JEA951", resolvedReportNumber, _
         "E7 must resolve its formal report number without requiring hyphens."
+
+    ' 报告工作表被隐藏时按"不需生成"处理：参数表填了报告编号也必须先认出这张
+    ' 隐藏报告，否则会退回"未找到已配置的报告工作表"并阻断校对与出具。
+    parameterSheet.Range("V13").Value2 = "QC25E71JEA952"
+    parameterSheet.PageSetup.PrintArea = "$V$12:$V$13"
+    Set hiddenReportSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    hiddenReportSheet.Name = "E7Hidden"
+    hiddenReportSheet.Range("A1").Value2 = ChrW$(&H62A5) & ChrW$(&H544A) & _
+        ChrW$(&H7F16) & ChrW$(&H53F7)
+    hiddenReportSheet.Range("C1").Value2 = "QC25E71JEA952"
+    hiddenReportSheet.Visible = xlSheetHidden
+    settingsSheet.Range("A15").Value2 = "E7H"
+    settingsSheet.Range("D15").Value2 = ChrW$(&H53C2) & ChrW$(&H6570) & "!V13"
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Hidden", configuredReportName, resolvedReportNumber), _
+        "A configured report whose only worksheet is hidden must still be identified."
+    AssertEqual "E7H", configuredReportName, _
+        "A hidden report must resolve to the configured project row that owns it."
+    AssertEqual "QC25E71JEA952", resolvedReportNumber, _
+        "A hidden report must resolve the report number its settings row references."
+
+    ' 同一编号另有可见报告时，配置行仍须落到可见报告，隐藏副本不得抢走
+    Set visibleTwinSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    visibleTwinSheet.Name = "E7Visible"
+    visibleTwinSheet.Range("A1").Value2 = ChrW$(&H62A5) & ChrW$(&H544A) & _
+        ChrW$(&H7F16) & ChrW$(&H53F7) & ChrW$(&HFF1A) & "QC25E71JEA952"
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Visible", configuredReportName, resolvedReportNumber), _
+        "A visible report must take precedence over a hidden copy of the same number."
+    AssertTrue Not modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Hidden", configuredReportName, resolvedReportNumber), _
+        "A hidden copy must not claim a settings row that a visible report matches."
+
+    ' 同号可见报告重复是歧义配置：必须维持未解析并阻断，不得因为"可见那趟没解析
+    ' 出名字"就退到隐藏报告，把这一行当成不需生成悄悄跳过。
+    Set duplicateTwinSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    duplicateTwinSheet.Name = "E7VisibleCopy"
+    duplicateTwinSheet.Range("A1").Value2 = visibleTwinSheet.Range("A1").Value2
+    AssertTrue Not modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Hidden", configuredReportName, resolvedReportNumber), _
+        "Two visible reports sharing a number must not fall back to a hidden report."
+    AssertTrue Not modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Visible", configuredReportName, resolvedReportNumber), _
+        "Two visible reports sharing a number must stay an unresolved configuration."
 
     validationWorkbook.Close SaveChanges:=False
     Set validationWorkbook = Nothing

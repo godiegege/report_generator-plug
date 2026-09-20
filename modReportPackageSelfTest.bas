@@ -744,6 +744,18 @@ Public Function RunReportPackageSeamSelfTests() As String
         "The shared expiry parser must accept a cell text holding several dates."
     AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The expiry entry point must take the last date found in the cell."
+
+    ' 2026-09-20 审查修复（议题 01）：中文与 ISO 混写时两套形态都必须对整串判定。
+    ' 修复前中文正则先跑，组出合法日期后 ISO 正则整段跳过，2029-08-18 从不进入候选，
+    ' 有效期入口取「最后一个」得到 2026-08-19——一台实际有效到 2029-08-18 的设备会被
+    ' 报成「检测时设备已过期」，阻断正式出具并按过期设备发起一次计量系统查询与写回。
+    ' 上面那对固定文本（"2026-08-19 2029-08-18"）是同一道门的纯 ISO 侧，两者互补。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
+        "-2029-08-18", calibrationExpiryDate), _
+        "A cell mixing Chinese and ISO date shapes must keep its date semantics."
+    AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A cell mixing Chinese and ISO date shapes must take the latest date."
     calibrationExpiryWorkbook.Close SaveChanges:=False
     Set calibrationExpiryWorkbook = Nothing
 

@@ -8765,22 +8765,29 @@ Private Function DateShapeIsStandalone( _
     DateShapeIsStandalone = True
 End Function
 
+' 日期抽取入口：两套正则都对整串执行，命中按在原文中的起始位置升序返回。
+' 2026-09-20 审查修复（议题 01）：此前只有中文正则一个都没组出合法日期时才跑 ISO 正则，
+' 同一格里中英混写时 ISO 那些日期根本不进候选集合，「有效期取最后一个」因此失真——
+' 2026年8月19日-2029-08-18 会按 2026-08-19 判定，一台实际有效到 2029-08-18 的设备
+' 被报成「检测时设备已过期」，阻断正式出具并按过期设备发起一次计量系统查询与写回。
+' 本函数只回答「原文里哪些位置在写日期、各代表哪一天」；「取第一个」（报告日期链路
+' TryParseDateValue）还是「取最后一个」（有效期入口 ClassifyCalibrationExpiryText）
+' 由调用方按各自链路决定，不受写法影响，也不由两条正则的执行先后决定。
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：文本是否命中过「完整日期形态」，
 ' 与是否真的取到合法日期无关。调用方据此区分「压根不是在写日期」（无形态）与
 ' 「在写日期但月/日非法」（有形态、无结果，如 2026-13-45、2026年13月45日）。
-' 只在命中时置 True、从不置回 False，便于调用方跨多个解析器累积同一个标志。
+' 只在命中时置 True、从不置回 False，便于调用方跨多个解析器累积同一个标志；
+' 置位时机不受本轮修复影响：独立词元即置位，与它是否组出合法日期无关。
 Private Function ExtractDatesFromText( _
     ByVal sourceText As String, _
     Optional ByRef shapeMatched As Boolean) As Collection
 
     Dim results As New Collection
+    Dim candidates As New Collection
+    Dim orderedCandidates As Collection
+    Dim candidate As Variant
     Static regexCn As Object
     Static regexIso As Object
-    Dim matches As Object
-    Dim matchItem As Object
-    Dim yearValue As Long
-    Dim monthValue As Long
-    Dim dayValue As Long
 
     If regexCn Is Nothing Then
         Set regexCn = CreateObject("VBScript.RegExp")
@@ -8791,49 +8798,112 @@ Private Function ExtractDatesFromText( _
                           "[ ]*([0-9]{1,2})[ ]*" & U("65E5")
     End If
 
-    Set matches = regexCn.Execute(sourceText)
+    If regexIso Is Nothing Then
+        Set regexIso = CreateObject("VBScript.RegExp")
+        regexIso.Global = True
+        regexIso.IgnoreCase = True
+        regexIso.Pattern = "([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})"
+    End If
+
+    CollectDateCandidates sourceText, regexCn, candidates, shapeMatched
+    CollectDateCandidates sourceText, regexIso, candidates, shapeMatched
+    Set orderedCandidates = OrderDateCandidates(candidates)
+
+    For Each candidate In orderedCandidates
+        results.Add candidate(2)
+    Next candidate
+
+    Set ExtractDatesFromText = results
+End Function
+
+' 收进一套正则的命中：只有独立词元才算「在写日期」，标准号、设备编号里的数字段不得置
+' shapeMatched，否则它们会以「解析失败」或「年份越窗」的名义出提示行（议题 03）。
+' 词元独立但月/日非法的命中仍然置位，只是不产出日期。
+' 候选项是 (起始下标, 跨度长度, 日期) 三元组，供排序与重叠取舍使用。
+Private Sub CollectDateCandidates( _
+    ByVal sourceText As String, _
+    ByVal regexObject As Object, _
+    ByVal candidates As Collection, _
+    ByRef shapeMatched As Boolean)
+
+    Dim matches As Object
+    Dim matchItem As Object
+    Dim candidateDate As Date
+    Dim yearValue As Long
+    Dim monthValue As Long
+    Dim dayValue As Long
+
+    Set matches = regexObject.Execute(sourceText)
     For Each matchItem In matches
-        ' 只有独立词元才算「在写日期」：标准号、设备编号里的数字段不得置 shapeMatched，
-        ' 否则它们会以「解析失败」或「年份越窗」的名义出提示行（议题 03）。
         If DateShapeIsStandalone(sourceText, matchItem) Then
             shapeMatched = True
             yearValue = CLng(matchItem.SubMatches(0))
             monthValue = CLng(matchItem.SubMatches(1))
             dayValue = CLng(matchItem.SubMatches(2))
-            AddValidDateToCollection results, yearValue, monthValue, dayValue
+            If TryBuildValidDate(yearValue, monthValue, dayValue, candidateDate) Then
+                candidates.Add Array(matchItem.FirstIndex, matchItem.Length, candidateDate)
+            End If
         End If
     Next matchItem
+End Sub
 
-    If results.Count = 0 Then
-        If regexIso Is Nothing Then
-            Set regexIso = CreateObject("VBScript.RegExp")
-            regexIso.Global = True
-            regexIso.IgnoreCase = True
-            regexIso.Pattern = "([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})"
-        End If
+' 候选按原文起始下标升序排列（插入排序，同下标保持先收进来的在前），再丢掉与已保留
+' 命中跨度重叠的后来者——跨两套正则出现重叠时保留起始位置靠前的那一个。
+' 当前两套形态互不相交（中文形态要求「年月日」、ISO 形态要求分隔符），这条取舍是
+' 防御性约定：写进实现是为了让排序结果在任何输入下都确定，不是因为它现在可复现。
+' 候选三元组的布局见 CollectDateCandidates 的注释；此处按名拆开再比较，
+' 免得读的人要靠位置记住哪个下标是什么。
+Private Function OrderDateCandidates( _
+    ByVal candidates As Collection) As Collection
 
-        Set matches = regexIso.Execute(sourceText)
-        For Each matchItem In matches
-            If DateShapeIsStandalone(sourceText, matchItem) Then
-                shapeMatched = True
-                yearValue = CLng(matchItem.SubMatches(0))
-                monthValue = CLng(matchItem.SubMatches(1))
-                dayValue = CLng(matchItem.SubMatches(2))
-                AddValidDateToCollection results, yearValue, monthValue, dayValue
+    Dim ordered As New Collection
+    Dim result As New Collection
+    Dim candidate As Variant
+    Dim orderedItem As Variant
+    Dim insertAt As Long
+    Dim index As Long
+    Dim candidateStart As Long
+    Dim candidateSpan As Long
+    Dim keptEnd As Long
+
+    For Each candidate In candidates
+        candidateStart = candidate(0)
+        insertAt = ordered.Count + 1
+        For index = 1 To ordered.Count
+            orderedItem = ordered(index)
+            If orderedItem(0) > candidateStart Then
+                insertAt = index
+                Exit For
             End If
-        Next matchItem
-    End If
+        Next index
+        If insertAt > ordered.Count Then
+            ordered.Add candidate
+        Else
+            ordered.Add candidate, Before:=insertAt
+        End If
+    Next candidate
 
-    Set ExtractDatesFromText = results
+    keptEnd = 0
+    For Each candidate In ordered
+        candidateStart = candidate(0)
+        candidateSpan = candidate(1)
+        If candidateStart >= keptEnd Then
+            result.Add candidate
+            keptEnd = candidateStart + candidateSpan
+        End If
+    Next candidate
+
+    Set OrderDateCandidates = result
 End Function
 
-Private Sub AddValidDateToCollection( _
-    ByVal results As Collection, _
+' 只有真能组成合法日期的命中才产出日期：DateSerial 会把 2026-13-45 静默进位成
+' 2027-02-14，回读校验挡下这种进位。非法日期因此不产出候选，但仍已置 shapeMatched，
+' 调用方据此把这一类填报告成「解析失败」而不是「压根不是在写日期」。
+Private Function TryBuildValidDate( _
     ByVal yearValue As Long, _
     ByVal monthValue As Long, _
-    ByVal dayValue As Long)
-
-    Dim candidateDate As Date
+    ByVal dayValue As Long, _
+    ByRef candidateDate As Date) As Boolean
 
     On Error GoTo InvalidDate
     candidateDate = DateSerial(yearValue, monthValue, dayValue)
@@ -8842,12 +8912,13 @@ Private Sub AddValidDateToCollection( _
        Month(candidateDate) = monthValue And _
        Day(candidateDate) = dayValue Then
 
-        results.Add candidateDate
+        TryBuildValidDate = True
     End If
-    Exit Sub
+    Exit Function
 
 InvalidDate:
-End Sub
+    TryBuildValidDate = False
+End Function
 
 ' 扫描侧与台账侧共用的文本日期分类入口（2026-09-19 第四轮审查修复：由原来的
 ' Boolean 版 TryParseCalibrationExpiryText 改成返回结构化拒绝原因）。返回值口径：

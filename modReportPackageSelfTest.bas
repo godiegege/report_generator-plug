@@ -211,10 +211,20 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A three-character internal report identifier must be excluded after trimming."
     AssertTrue Not modEmissionReportCore.IsReportNumberEligibleForPdf("74"), _
         "A two-digit report identifier must be excluded from PDF generation."
+    AssertTrue Not modEmissionReportCore.IsReportNumberEligibleForPdf("A"), _
+        "A one-character report identifier must be excluded from PDF generation."
+    AssertTrue Not modEmissionReportCore.IsReportNumberEligibleForPdf("7"), _
+        "A one-digit report identifier must be excluded from PDF generation."
+    AssertTrue modEmissionReportCore.IsReportNumberEligibleForPdf("D333"), _
+        "A four-character report identifier must remain eligible for PDF generation."
     AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("D2"), _
         "A two-character report identifier must be classified as intentionally excluded."
     AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("D33"), _
         "A three-character report identifier must be classified as intentionally excluded."
+    AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("A"), _
+        "A one-character report identifier must be classified as intentionally excluded."
+    AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration("7"), _
+        "A one-digit report identifier must be classified as intentionally excluded."
     AssertTrue modEmissionReportCore.IsReportNumberExcludedFromGeneration(vbNullString), _
         "A missing report identifier must be classified as intentionally excluded."
     AssertTrue modEmissionReportCore.IsReportNumberEligibleForPdf("QC26D01FEHFP1"), _

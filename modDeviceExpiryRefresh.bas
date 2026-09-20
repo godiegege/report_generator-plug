@@ -2259,8 +2259,9 @@ End Function
 ' 设备编号单元格按文本读取，绝不数值化：
 '   文本单元格原样；数字单元格先取单元格显示出来的原始字符串（记录单里
 '   "0045502987" 这种补零格式一律按显示还原，不限于全零格式），显示文本
-'   不可用（列宽不足只给出 ####）时再按全零格式自行补零，两条都不成立才
-'   退回 Value2 的字面值。前导零是出厂编号的一部分，丢了就查不到。
+'   不可用（列宽不足只给出 ####，或带千分位等非数字装饰）时，再从数字
+'   格式推出补零位数自行补零，两条都不成立才退回 Value2 的字面值。
+'   前导零是出厂编号的一部分，丢了就查不到。
 Private Function ReadDeviceNumberCellText(ByVal cell As Range) As String
     Dim shownText As String
 
@@ -2274,14 +2275,11 @@ Private Function ReadDeviceNumberCellText(ByVal cell As Range) As String
                 Exit Function
             End If
 
-            ' 列宽不够时 .Text 只会给出 ####；按同一格式自行补零
-            If IsZeroPaddingNumberFormat(CStr(cell.NumberFormat)) Then
-                shownText = TrimDeviceNumberText( _
-                    Format$(cell.Value2, Trim$(CStr(cell.NumberFormat))))
-                If Len(shownText) > 0 Then
-                    ReadDeviceNumberCellText = shownText
-                    Exit Function
-                End If
+            ' 列宽不够时 .Text 只会给出 ####；从纯补零格式推出位数自行补零
+            shownText = ZeroPaddedNumberText(cell)
+            If Len(shownText) > 0 Then
+                ReadDeviceNumberCellText = shownText
+                Exit Function
             End If
     End Select
     ReadDeviceNumberCellText = TrimDeviceNumberText(CStr(cell.Value2))
@@ -2330,16 +2328,55 @@ Private Function IsAllAsciiDigits(ByVal valueText As String) As Boolean
     IsAllAsciiDigits = True
 End Function
 
-' 全零数字格式（"00"、"0000000000"）：只用来给数字补前导零
-Private Function IsZeroPaddingNumberFormat(ByVal formatText As String) As Boolean
-    Dim i As Long
+' 纯补零数字格式兜底（"0000000000"、"0000000000_ " 等）：列宽不足时 .Text
+' 只给出 ####，显示文本不可用，改为从格式的整数段数出补零位数，按
+' "前导零 + 原数字"自行还原，与宽列下的显示口径一致。千分位、小数位、
+' 文字段等非补零格式一律不适用，返回空串交回上层按数值字面值回退。
+Private Function ZeroPaddedNumberText(ByVal cell As Range) As String
+    Dim zeroCount As Long
+    Dim plainText As String
 
-    formatText = Trim$(formatText)
-    If Len(formatText) < 2 Then Exit Function
-    For i = 1 To Len(formatText)
-        If Mid$(formatText, i, 1) <> "0" Then Exit Function
-    Next i
-    IsZeroPaddingNumberFormat = True
+    zeroCount = PureZeroPaddingCount(CStr(cell.NumberFormat))
+    If zeroCount < 2 Then Exit Function
+
+    plainText = TrimDeviceNumberText(CStr(cell.Value2))
+    If Not IsAllAsciiDigits(plainText) Then Exit Function
+    If Len(plainText) >= zeroCount Then Exit Function
+
+    ZeroPaddedNumberText = String$(zeroCount - Len(plainText), "0") & plainText
+End Function
+
+' 纯补零格式的补零位数，非纯补零格式返回 0：开头允许空格类装饰，随后是
+' 连续 "0" 占位（至少两位），之后只允许空格类装饰和 "_ 字符" 让位写法；
+' 出现千分位、小数点、引号文字、分节号等任何其他字符即不算纯补零。
+Private Function PureZeroPaddingCount(ByVal formatText As String) As Long
+    Dim i As Long
+    Dim zeroCount As Long
+    Dim ch As String
+
+    i = 1
+    Do While i <= Len(formatText)
+        If Not IsDeviceNumberPadding(Mid$(formatText, i, 1)) Then Exit Do
+        i = i + 1
+    Loop
+    Do While i <= Len(formatText)
+        If Mid$(formatText, i, 1) <> "0" Then Exit Do
+        zeroCount = zeroCount + 1
+        i = i + 1
+    Loop
+    If zeroCount < 2 Then Exit Function
+
+    Do While i <= Len(formatText)
+        ch = Mid$(formatText, i, 1)
+        If IsDeviceNumberPadding(ch) Then
+            i = i + 1
+        ElseIf ch = "_" And i < Len(formatText) Then
+            i = i + 2
+        Else
+            Exit Function
+        End If
+    Loop
+    PureZeroPaddingCount = zeroCount
 End Function
 
 ' 读取设备行中的设备名称（仅用于结果展示，不参与查询）
@@ -3142,7 +3179,7 @@ End Function
 
 ' ============ 单元格写回（票据 05） ============
 
-' 尝试写入有效期，保留单元格原有格式
+' 尝试写入有效期，显示格式统一为 yyyy-mm-dd（年-月-日）
 ' 返回 True 表示写入成功；失败时 failStatus 区分受保护/只读与写入异常
 Private Function TryWriteExpiryDate( _
     ByVal targetCell As Range, _
@@ -3167,12 +3204,15 @@ Private Function TryWriteExpiryDate( _
         End If
     End If
 
-    ' 文本格式单元格写入标准 yyyy-mm-dd 字符串，避免受区域设置影响产生非标准日期格式；
-    ' 其余单元格直接写日期，由既有格式决定显示，不改写 NumberFormat
+    ' 有效期显示格式统一为 yyyy-mm-dd（年-月-日）：
+    '   文本格式单元格写标准 yyyy-mm-dd 字符串，避免受区域设置影响产生非标准日期格式；
+    '   其余单元格写日期值后把 NumberFormat 统一为 yyyy-mm-dd，不随单元格既有格式
+    '   （如 yyyy/m/d）产生第二种显示。日期值本身不变，只改显示格式。
     If CStr(targetCell.NumberFormat) = "@" Then
         targetCell.Value = Format$(newExpiryDate, "yyyy-mm-dd")
     Else
         targetCell.Value = newExpiryDate
+        targetCell.NumberFormat = "yyyy-mm-dd"
     End If
 
     TryWriteExpiryDate = True

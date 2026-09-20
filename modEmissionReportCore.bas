@@ -10856,14 +10856,15 @@ End Function
 
 ' Report identifiers used as short internal markers are not formal reports.
 ' They are excluded consistently from PDF selection, export and proofreading.
+' 用户 2026-09-20 口径：报告号唯一，少于或等于三位的报告号视为无报告号——
+' 长度 1..3 与空串同归"无号"，不参与 PDF 命名、出具与校对。
 Public Function IsReportNumberEligibleForPdf( _
     ByVal reportNumber As String) As Boolean
 
     Dim identifierLength As Long
 
     identifierLength = Len(Trim$(reportNumber))
-    IsReportNumberEligibleForPdf = _
-        (identifierLength > 0 And identifierLength <> 2 And identifierLength <> 3)
+    IsReportNumberEligibleForPdf = (identifierLength > 3)
 End Function
 
 Public Function IsReportNumberExcludedFromGeneration( _
@@ -10872,8 +10873,7 @@ Public Function IsReportNumberExcludedFromGeneration( _
     Dim identifierLength As Long
 
     identifierLength = Len(Trim$(reportNumber))
-    IsReportNumberExcludedFromGeneration = _
-        (identifierLength = 0 Or identifierLength = 2 Or identifierLength = 3)
+    IsReportNumberExcludedFromGeneration = (identifierLength <= 3)
 End Function
 
 Private Function FindReportNumberOnReportSheet( _

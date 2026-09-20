@@ -157,6 +157,11 @@ Private Const PROOF_SUSPECTED_DATE_MAX_LOCATIONS As Long = 5
 ' 2=只精确到年月（调用方按月末取日），3=精确到日。替换散落的字面量。
 Private Const PROOF_DATE_PRECISION_MONTH As Long = 2
 Private Const PROOF_DATE_PRECISION_DAY As Long = 3
+Private Const DATE_CANDIDATE_START_INDEX As Long = 0
+Private Const DATE_CANDIDATE_SPAN_INDEX As Long = 1
+Private Const DATE_CANDIDATE_VALUE_INDEX As Long = 2
+Private Const EXPIRY_CACHE_REASON_INDEX As Long = 0
+Private Const EXPIRY_CACHE_DATE_INDEX As Long = 1
 
 ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：TryGetCalibrationExpiryDateForValidation
 ' 的各条 False 出口语义不同——「真的解析不了」「该行本就不参与判断（CONTEXT.md L22
@@ -4596,10 +4601,7 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
 
     On Error GoTo TestFailed
 
-    ' 2026-09-18 审查修复（P2 取日期首/末不一致显式化）：本函数与有效期入口共用
-    ' ExtractDatesFromText，但取法不同——这里取第一个匹配（报告日期链路以最先出现的
-    ' 日期为准），ClassifyCalibrationExpiryText 取最后一个（有效期以最晚一个为准）。
-    ' 差异是有意保留的，用固定文本把两条链路的取法各自锁死，避免日后被无意「统一」。
+    ' 报告日期链路固定取原文最先出现的日期；有效期链路另有「取最后一个」断言。
     AssertProofreadingCacheCondition _
         TryParseDateValue("2026-08-19 2029-08-18", parsedDate, datePrecision) And _
         Format$(parsedDate, "yyyy-mm-dd") = "2026-08-19", _
@@ -4608,13 +4610,7 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("62A5,544A,94FE,8DEF,53D6,7B2C,4E00,4E2A,3001") & _
         U("6709,6548,671F,5165,53E3,53D6,6700,540E,4E00,4E2A,3002")
 
-    ' 2026-09-20 审查修复（议题 04）：同一道「中文命中后跳过 ISO」的门在报告日期链路上
-    ' 的方向相反——ISO 写法写在前面、中文写法写在后面时，中文正则先组出合法日期，
-    ' ISO 正则整段跳过，「取第一个」于是拿到后出现的中文日期。试验结束日期是设备校准
-    ' 有效期检查的基准日（见 CONTEXT.md「记录单设备校准有效期检查」），取错会让整份
-    ' 记录单的过期判定跟着偏。上面那对固定文本是同一道门的纯 ISO 侧；有效期入口
-    ' 「取最后一个」那一侧在 RunReportPackageSeamSelfTests 里，两条链路的口径仍各自
-    ' 保持，不借本票「统一」。
+    ' 混写时仍按原文位置取首项；具体抽取规则由 ExtractDatesFromText 的契约注释持有。
     AssertProofreadingCacheCondition _
         TryParseDateValue("2029-08-18 2026" & U("5E74") & "8" & U("6708") & "19" & _
             U("65E5"), parsedDate, datePrecision) And _
@@ -4628,6 +4624,7 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     reportWs.Name = "RDE"
     reportWs.Range("B1").Value2 = "TEST-001"
     reportWs.Range("A2:B2").Value = Array("VIN", "LS5A2DME5TA200024")
+    AssertDateExtractionConsumerPaths fixture, reportWs
     reportWs.Range("C113").NumberFormat = "yyyy-mm-dd"
     reportWs.Range("C113").Value = DateSerial(2024, 6, 15)
     Set recordWs = fixture.Worksheets.Add(After:=reportWs)
@@ -4705,12 +4702,10 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     recordWs.Range("C14").NumberFormat = "@"
     recordWs.Range("C14").Value2 = "SN-2024-12-3456"
 
-    ' 表头行右侧 8 列同样在扫描窗内（D3 就是有效期表头 C3 右侧第一格），但那一行
-    ' 取不到设备名——CalibrationExpiryRowHasEquipmentName 要求候选行在表头行之下——
-    ' 所以右侧格子本来就静默。把这条事实钉住：同一种填写放在表头行与放在数据行，
-    ' 可见性差别来自设备名条件，不是来自日期形态。
+    ' 表头行右侧 8 列同样在扫描窗内，但表头行不是设备数据行，不应进入日期解析。
+    ' D3 与数据行 C5 放同一个非法日期：C5 必须可见，D3 必须静默，才能证明行位置条件。
     recordWs.Range("D3").NumberFormat = "@"
-    recordWs.Range("D3").Value2 = "GB18352.6-2016"
+    recordWs.Range("D3").Value2 = "2026-13-45"
 
     ' 2026-09-19 收尾（议题 03）：同一类「无设备名」的行，可见性必须一致。C15、C16 都
     ' 不填设备名，一个填非法日期（2026-13-45），一个填年份越窗的日期（9999-08-19）。
@@ -4838,10 +4833,8 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("FF0C,5F53,524D,4F4D,7F6E,4E32,FF1A") & _
         parseFailLocation
 
-    ' 2026-09-19 收尾（议题 03）：日期形态必须是独立词元，不得从标准号、设备编号里
-    ' 切出一段当日期。C9（标准号）修复前被判成年份越窗、C14（设备编号）被判成解析
-    ' 失败，两格都出了提示行；对这两格而言提示文案本身就是假陈述。D3 是表头行右侧的
-    ' 同类填写，本来就静默，一并钉住，免得日后把「表头行右侧」改成也报。
+    ' 日期形态必须是独立词元，不得从标准号、设备编号里切出一段当日期。C9（标准号）
+    ' 修复前被判成年份越窗、C14（设备编号）被判成解析失败；两格都不得产出提示行。
     ' 放在计数断言之前：这两格一旦重新出提示行，先红的就是「它们本不该有提示行」，
     ' 而不是下游那个被撑大的 COUNT。
     AssertProofreadingCacheCondition _
@@ -4863,11 +4856,9 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         c14Level
     AssertProofreadingCacheCondition _
         d3Level = vbNullString, _
-        U("6709,6548,671F,8868,5934,53F3,4FA7,5355") & _
-        U("5143,683C,91CC,7684,6807,51C6,53F7,4E0D") & _
-        U("662F,65E5,671F,503C,FF0C,4E0D,5F97,4EA7") & _
-        U("751F,63D0,793A,884C,FF0C,5F53,524D,7ED3") & _
-        U("679C,8868,FF1A") & _
+        U("6709,6548,671F,8868,5934,53F3,4FA7,975E,6CD5,65E5,671F") & _
+        U("4E0D,662F,8BBE,5907,6570,636E,884C,FF0C,4E0D,5F97,4EA7,751F") & _
+        U("63D0,793A,884C,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
         d3Level
 
     ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md L22 的独立条件，判定顺序必须在
@@ -4980,6 +4971,68 @@ TestFailed:
     On Error GoTo 0
     RunDeviceRefreshWorkflowSelfTests = "FAIL: " & failureText
 End Function
+
+Private Sub AssertDateExtractionConsumerPaths( _
+    ByVal fixture As Workbook, _
+    ByVal reportWs As Worksheet)
+
+    Dim chineseDateTimeRange As String
+    Dim invalidThenValidYearMonth As String
+    Dim parsedDate As Date
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+
+    chineseDateTimeRange = _
+        "2026" & U("5E74") & "8" & U("6708") & "19" & U("65E5") & "8:00-2026" & _
+        U("5E74") & "8" & U("6708") & "19" & U("65E5") & "17:00"
+
+    ' 固定地址链路同时经过 IsProofTestAddressValid 与 ReadCrossReportTestPeriod。
+    reportWs.Range("C113").NumberFormat = "@"
+    reportWs.Range("C113").Value2 = chineseDateTimeRange
+    AssertProofreadingCacheCondition _
+        TryGetReportTestEndForCalibration(reportWs, "RDE", parsedDate) And _
+        Format$(parsedDate, "yyyy-mm-dd") = "2026-08-19", _
+        U("4E2D,6587,65E5,671F,7D27,8DDF,65F6,523B,8303,56F4,4FDD,7559,65E5,671F,8BED,4E49") & _
+        U("FF0C,4E0D,5F97,963B,65AD,6821,51C6,57FA,51C6,65E5,3002")
+
+    ' 正式日期合理性校对使用同一文本时不得产出阻断结果。
+    outputRow = 200
+    CheckReportDateReasonableness _
+        fixture, "RDE", "TEST-001", reportWs, outputRow, issueLog, issueCount
+    AssertProofreadingCacheCondition _
+        issueCount = 0, _
+        U("4E2D,6587,65E5,671F,7D27,8DDF,65F6,523B,4E0D,5F97,4EA7,751F,65E5,671F") & _
+        U("5408,7406,6027,963B,65AD,7ED3,679C,3002")
+
+    ' 记录单日期读取器同样必须保留日期语义，并继续取文本里的最后一个日期。
+    reportWs.Range("A20").NumberFormat = "@"
+    reportWs.Range("A20").Value2 = chineseDateTimeRange
+    AssertProofreadingCacheCondition _
+        TryGetRecordDateFromCell(reportWs.Range("A20"), parsedDate) And _
+        Format$(parsedDate, "yyyy-mm-dd") = "2026-08-19", _
+        U("8BB0,5F55,5355,65E5,671F,8BFB,53D6,94FE,8DEF,5FC5,987B,4FDD,7559") & _
+        U("4E2D,6587,65E5,671F,7D27,8DDF,65F6,523B,7684,65E5,671F,8BED,4E49,3002")
+
+    ' 固定地址无效时，FindProofTestDateAddress 必须能从打印范围发现同一写法。
+    reportWs.Range("C113").Value2 = "not-a-date"
+    reportWs.Range("A20").Value2 = U("68C0,6D4B,4E8E") & chineseDateTimeRange
+    AssertProofreadingCacheCondition _
+        TryGetReportTestEndForCalibration(reportWs, "RDE", parsedDate) And _
+        Format$(parsedDate, "yyyy-mm-dd") = "2026-08-19", _
+        U("672A,80FD,4ECE,6253,5370,8303,56F4,53D1,73B0,4E2D,6587,65E5,671F,65F6,95F4,3002")
+
+    ' 继续扫描非法月份只属于有效期链路，报告日期链路仍在首个非法词元处失败。
+    reportWs.Range("A20").ClearContents
+    invalidThenValidYearMonth = _
+        "2026" & U("5E74") & "13" & U("6708") & " 2027" & U("5E74") & "5" & U("6708")
+    reportWs.Range("C113").Value2 = invalidThenValidYearMonth
+    AssertProofreadingCacheCondition _
+        Not TryGetReportTestEndForCalibration(reportWs, "RDE", parsedDate), _
+        U("62A5,544A,65E5,671F,94FE,8DEF,4E0D,5F97,8DF3,8FC7,975E,6CD5,5E74,6708") & _
+        U("5E76,63A5,53D7,540E,7EED,5408,6CD5,5E74,6708,FF0C,4E0D,5F97,653E,5BBD") & _
+        U("6821,51C6,57FA,51C6,65E5,7684,6B63,5F0F,8F93,5165,96C6,5408,3002")
+End Sub
 
 ' 表内凭据不得随产物外发：验证副本清理、产物检查与"只有保存成功才清密码"三条规则。
 ' 只在临时工作簿里跑，不碰本工作簿的配置，也不写任何文件。
@@ -6064,6 +6117,7 @@ Private Sub ScanCalibrationValidityInRecordSection( _
     Dim headerCell As Range
     Dim seenHeaders As Object
     Dim seenDateCells As Object
+    Dim parsedExpiryCache As Object
     Dim headerKey As String
     Dim headerCount As Long
     Dim dateCount As Long
@@ -6091,6 +6145,8 @@ Private Sub ScanCalibrationValidityInRecordSection( _
     seenHeaders.CompareMode = vbTextCompare
     Set seenDateCells = CreateObject("Scripting.Dictionary")
     seenDateCells.CompareMode = vbTextCompare
+    Set parsedExpiryCache = CreateObject("Scripting.Dictionary")
+    parsedExpiryCache.CompareMode = vbTextCompare
     Set suspectRegistry = CreateObject("Scripting.Dictionary")
     suspectRegistry.CompareMode = vbTextCompare
 
@@ -6118,7 +6174,7 @@ Private Sub ScanCalibrationValidityInRecordSection( _
                     ScanCalibrationDatesFromHeader recordWs, headerCell, _
                         startRow, endRow, reportTestEndFound, reportTestEnd, _
                         reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-                        suspectRegistry, _
+                        suspectRegistry, parsedExpiryCache, _
                         sectionLastCol, scanWindowWarningAdded, scanTimedOut, _
                         wsResult, outputRow, issueLog, issueCount
                 End If
@@ -6367,6 +6423,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
     ByRef dateCount As Long, _
     ByRef expiredCount As Long, _
     ByVal suspectRegistry As Object, _
+    ByVal parsedExpiryCache As Object, _
     ByVal sectionLastCol As Long, _
     ByRef scanWindowWarningAdded As Boolean, _
     ByRef scanTimedOut As Boolean, _
@@ -6395,7 +6452,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
     End If
     EvaluateCalibrationExpiryCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
         reportTestEndFound, reportTestEnd, reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-        suspectRegistry, _
+        suspectRegistry, parsedExpiryCache, _
         wsResult, outputRow, issueLog, issueCount
 
     scanLastCol = lastCol + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS
@@ -6409,7 +6466,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
         EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(headerCell.Row, c), _
             sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
             reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-            suspectRegistry, _
+            suspectRegistry, parsedExpiryCache, _
             wsResult, outputRow, issueLog, issueCount
     Next c
 
@@ -6437,7 +6494,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
             EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(r, c), _
                 sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
                 reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-                suspectRegistry, _
+                suspectRegistry, parsedExpiryCache, _
                 wsResult, outputRow, issueLog, issueCount
         Next c
     Next r
@@ -6457,6 +6514,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
     ByRef dateCount As Long, _
     ByRef expiredCount As Long, _
     ByVal suspectRegistry As Object, _
+    ByVal parsedExpiryCache As Object, _
     ByVal wsResult As Worksheet, _
     ByRef outputRow As Long, _
     ByRef issueLog As String, _
@@ -6479,9 +6537,10 @@ Private Sub EvaluateCalibrationExpiryCell( _
     If seenDateCells.Exists(cellKey) Then Exit Sub
     If AreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
     If IsError(valueCell.Value) Then Exit Sub
+    If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
 
-    If Not TryGetCalibrationExpiryDateForValidation( _
-        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason) Then
+    If Not TryGetCalibrationExpiryDateForValidationCached( _
+        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache) Then
 
         ' 2026-09-18 审查修复（P1 消除静默跳过）：在写日期却未能参与校准判断的填写
         ' 不得静默跳过——按 CONTEXT.md L22 这类值本应参与校准判断，静默跳过就是
@@ -6546,7 +6605,8 @@ End Sub
 ' 重叠），成功路径由 seenDateCells 去重，拒绝路径此前没有任何去重，于是同一格
 ' 被计数两次、地址列出两次（"记录单!C35,C35"）。这里按单元格地址建唯一集合。
 ' 不能把 seenDateCells.Add 提到验证之前：拒绝结论依赖当前表头的设备名上下文，
-' 提前占用会让同一格无法再由后续正确表头得到有效结论。
+' 提前占用会让同一格无法再由后续正确表头得到有效结论；单元格自身的解析结果已由
+' parsedExpiryCache 复用，不会随重叠表头重复跑正则。
 Private Sub RegisterCalibrationExpiryReject( _
     ByVal suspectRegistry As Object, _
     ByVal rejectReason As CalibrationExpiryRejectReason, _
@@ -6969,6 +7029,21 @@ Public Function TryGetCalibrationExpiryDateForValidation( _
     ByRef expiryDate As Date, _
     Optional ByRef rejectReason As CalibrationExpiryRejectReason) As Boolean
 
+    Dim noCache As Object
+
+    TryGetCalibrationExpiryDateForValidation = _
+        TryGetCalibrationExpiryDateForValidationCached( _
+            ws, expiryHeaderCell, candidateCell, expiryDate, rejectReason, noCache)
+End Function
+
+Private Function TryGetCalibrationExpiryDateForValidationCached( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range, _
+    ByRef expiryDate As Date, _
+    ByRef rejectReason As CalibrationExpiryRejectReason, _
+    ByVal parsedExpiryCache As Object) As Boolean
+
     Dim valueCell As Range
 
     ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：本函数的各条 False 出口语义不同，
@@ -7004,7 +7079,8 @@ Public Function TryGetCalibrationExpiryDateForValidation( _
         Exit Function
     End If
 
-    rejectReason = ClassifyCalibrationExpiryCell(valueCell, expiryDate)
+    rejectReason = ClassifyCalibrationExpiryCellCached( _
+        valueCell, expiryDate, parsedExpiryCache)
 
     ' 没有日期语义的值（普通数字、称重次数、普通文本）本就不参与校准判断，静默返回。
     If rejectReason = ceRejectNoDateSemantic Then Exit Function
@@ -7024,7 +7100,7 @@ Public Function TryGetCalibrationExpiryDateForValidation( _
     ' 解析失败本就不该有日期。
     If rejectReason <> ceRejectNone Then Exit Function
 
-    TryGetCalibrationExpiryDateForValidation = True
+    TryGetCalibrationExpiryDateForValidationCached = True
 End Function
 
 ' 自测用：把 TryGetCalibrationExpiryDateForValidation 的拒绝原因以稳定名字返回。
@@ -7069,6 +7145,44 @@ Private Function CalibrationExpiryRejectReasonName( _
         Case Else
             CalibrationExpiryRejectReasonName = "UNKNOWN_" & CStr(CLng(reasonCode))
     End Select
+End Function
+
+' 同一记录单区段可能有多个有效期表头，扫描窗会重叠。设备名判定依赖当前表头，不能缓存；
+' 单元格自身的日期分类只依赖值与格式，可按合并锚点缓存，避免拒绝路径为每个表头重复跑正则。
+Private Function ClassifyCalibrationExpiryCellCached( _
+    ByVal valueCell As Range, _
+    ByRef expiryDate As Date, _
+    ByVal parsedExpiryCache As Object) As CalibrationExpiryRejectReason
+
+    Dim cacheKey As String
+    Dim cachedValue As Variant
+    Dim parsedDate As Date
+    Dim reasonCode As CalibrationExpiryRejectReason
+    Dim dateSerial As Double
+
+    If parsedExpiryCache Is Nothing Then
+        ClassifyCalibrationExpiryCellCached = _
+            ClassifyCalibrationExpiryCell(valueCell, expiryDate)
+        Exit Function
+    End If
+
+    cacheKey = valueCell.Address(False, False)
+    If parsedExpiryCache.Exists(cacheKey) Then
+        cachedValue = parsedExpiryCache(cacheKey)
+        reasonCode = CLng(cachedValue(EXPIRY_CACHE_REASON_INDEX))
+        If reasonCode = ceRejectNone Or reasonCode = ceRejectYearOutOfWindow Then _
+            expiryDate = CDate(cachedValue(EXPIRY_CACHE_DATE_INDEX))
+        ClassifyCalibrationExpiryCellCached = reasonCode
+        Exit Function
+    End If
+
+    reasonCode = ClassifyCalibrationExpiryCell(valueCell, parsedDate)
+    If reasonCode = ceRejectNone Or reasonCode = ceRejectYearOutOfWindow Then
+        expiryDate = parsedDate
+        dateSerial = CDbl(parsedDate)
+    End If
+    parsedExpiryCache.Add cacheKey, Array(CLng(reasonCode), dateSerial)
+    ClassifyCalibrationExpiryCellCached = reasonCode
 End Function
 
 ' 单元格取值分类：把「真实日期序列 / 日期格式的数值 / 文本」三条取值路径收成一个
@@ -7119,8 +7233,7 @@ Private Function ClassifyCalibrationExpiryCell( _
 End Function
 
 ' 单元格是否按「日期」存值：vbDate 变体，或带「年」和「日」的数字格式的数值。
-' 后一条是既有口径（原 CalibrationExpiryCellHasDateSemantic 的数值分支），
-' 覆盖 .Value 未退化成 Date 的自定义日期格式。
+' 后一条沿用既有数值日期口径，覆盖 .Value 未退化成 Date 的自定义日期格式。
 Private Function CalibrationExpiryCellHoldsDateValue( _
     ByVal valueCell As Range) As Boolean
 
@@ -7162,27 +7275,6 @@ Private Function IsYearInProofWindow(ByVal candidate As Date) As Boolean
 
     IsYearInProofWindow = Year(candidate) >= PROOF_MIN_YEAR And _
                           Year(candidate) <= PROOF_MAX_YEAR
-End Function
-
-' 「这一格是不是在写日期」——ClassifyCalibrationExpiryCell 的薄包装。
-' 2026-09-17 复审（第三轮）修正：扫描侧不再自带一套文本日期判定。此前扫描侧
-' 「正则 + 中文年月 + 四位年 CDate 兜底」与台账侧（TryReadCellDateSerial →
-' TryParseCalibrationExpiryValue）各判各的，纯数字文本（如 2020.09）在台账侧被
-' 放宽成日期、在扫描侧仍被数值闸门挡下，同一格两条路径结论相反。
-' 2026-09-19 第四轮审查修复：本函数不再自己解析，只把分类结果折成 Boolean。
-' 年份越窗（9999-08-19）算「有日期语义」——那一格确实是在写日期，只是年份不可信；
-' 把它折成 False 正是上一轮「文本越窗被报成无法解析」的成因。
-' 现存唯一调用方是审查探针 core-probes.bas 的 ReviewDateSemanticPrivate；
-' 正式链路一律直接用 ClassifyCalibrationExpiryCell 拿原因。
-Private Function CalibrationExpiryCellHasDateSemantic( _
-    ByVal candidateCell As Range) As Boolean
-
-    Dim ignoredDate As Date
-    Dim reasonCode As CalibrationExpiryRejectReason
-
-    reasonCode = ClassifyCalibrationExpiryCell(candidateCell, ignoredDate)
-    CalibrationExpiryCellHasDateSemantic = _
-        (reasonCode = ceRejectNone) Or (reasonCode = ceRejectYearOutOfWindow)
 End Function
 
 Private Function CalibrationExpiryRowHasEquipmentName( _
@@ -8745,7 +8837,8 @@ End Function
 '      更左还有数字）与 "SN-2024-12-3456"（左邻 "-"、再左是字母）；
 '   2. 形态左侧若是分隔符、而分隔符左边又是 ASCII 字母，就是「标识符 + 分隔符 + 日期
 '      形态」的尾巴（SN-2026-05-01），同样不是日期值；
-'   3. 紧邻形态右侧的字符不得是 ASCII 字母或数字——与第 1 句镜像；
+'   3. 紧邻形态右侧的字符不得是 ASCII 字母；数字通常也不得紧邻，只有以「日」收尾的
+'      中文完整日期允许直接接时刻（2026年8月19日8:00）；
 '   4. 形态右侧若是分隔符、而分隔符右边又是 ASCII 字母，就是「日期形态 + 分隔符 +
 '      标识符」的头（2026-05-01-GS），同样不是日期值——与第 2 句镜像。
 ' 第 2、4 句只看紧邻的一个分隔符与它外侧的一位字符，不做整串锚定。
@@ -8770,7 +8863,9 @@ Private Function DateShapeIsStandalone( _
 
     afterIndex = matchItem.FirstIndex + matchItem.Length + 1
     If afterIndex <= Len(sourceText) Then
-        If Mid$(sourceText, afterIndex, 1) Like "[0-9A-Za-z]" Then Exit Function
+        If Mid$(sourceText, afterIndex, 1) Like "[A-Za-z]" Then Exit Function
+        If Mid$(sourceText, afterIndex, 1) Like "[0-9]" And _
+           Not DateShapeIsFollowedByTime(sourceText, matchItem, afterIndex) Then Exit Function
         If Mid$(sourceText, afterIndex, 1) Like "[-/.]" And _
            afterIndex + 1 <= Len(sourceText) Then
             If Mid$(sourceText, afterIndex + 1, 1) Like "[A-Za-z]" Then Exit Function
@@ -8780,7 +8875,23 @@ Private Function DateShapeIsStandalone( _
     DateShapeIsStandalone = True
 End Function
 
-' 日期抽取入口：两套正则都对整串执行，命中按在原文中的起始位置升序返回。
+Private Function DateShapeIsFollowedByTime( _
+    ByVal sourceText As String, _
+    ByVal matchItem As Object, _
+    ByVal afterIndex As Long) As Boolean
+
+    Dim trailingText As String
+
+    If Right$(CStr(matchItem.Value), 1) <> U("65E5") Then Exit Function
+    trailingText = Mid$(sourceText, afterIndex)
+    DateShapeIsFollowedByTime = _
+        trailingText Like "#:##*" Or _
+        trailingText Like "##:##*" Or _
+        trailingText Like ("#" & U("FF1A") & "##*") Or _
+        trailingText Like ("##" & U("FF1A") & "##*")
+End Function
+
+' 日期抽取入口：具备必要形态的正则各自对整串执行，命中按原文起始位置升序返回。
 ' 2026-09-20 审查修复（议题 01）：此前只有中文正则一个都没组出合法日期时才跑 ISO 正则，
 ' 同一格里中英混写时 ISO 那些日期根本不进候选集合，「有效期取最后一个」因此失真——
 ' 2026年8月19日-2029-08-18 会按 2026-08-19 判定，一台实际有效到 2029-08-18 的设备
@@ -8801,6 +8912,7 @@ Private Function ExtractDatesFromText( _
     Dim candidates As New Collection
     Dim orderedCandidates As Collection
     Dim candidate As Variant
+    Dim candidateDate As Date
     Static regexCn As Object
     Static regexIso As Object
 
@@ -8820,15 +8932,47 @@ Private Function ExtractDatesFromText( _
         regexIso.Pattern = "([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})"
     End If
 
-    CollectDateCandidates sourceText, regexCn, candidates, shapeMatched
-    CollectDateCandidates sourceText, regexIso, candidates, shapeMatched
-    Set orderedCandidates = OrderDateCandidates(candidates)
+    If TextMayContainChineseDateShape(sourceText) Then _
+        CollectDateCandidates sourceText, regexCn, candidates, shapeMatched
+    If TextMayContainIsoDateShape(sourceText) Then _
+        CollectDateCandidates sourceText, regexIso, candidates, shapeMatched
+    Set orderedCandidates = OrderAndFilterDateCandidates(candidates)
 
     For Each candidate In orderedCandidates
-        results.Add candidate(2)
+        candidateDate = CDate(candidate(DATE_CANDIDATE_VALUE_INDEX))
+        results.Add candidateDate
     Next candidate
 
     Set ExtractDatesFromText = results
+End Function
+
+' 先用必要条件挡掉不可能命中的正则执行。混写文本会同时通过两道闸门，候选仍完整合并；
+' 普通文本、纯中文日期与纯 ISO 日期只运行实际可能命中的那一套正则。
+Private Function TextMayContainChineseDateShape( _
+    ByVal sourceText As String) As Boolean
+
+    TextMayContainChineseDateShape = _
+        sourceText Like "*####*" And _
+        InStr(1, sourceText, U("5E74"), vbBinaryCompare) > 0 And _
+        InStr(1, sourceText, U("6708"), vbBinaryCompare) > 0 And _
+        InStr(1, sourceText, U("65E5"), vbBinaryCompare) > 0
+End Function
+
+Private Function TextMayContainIsoDateShape( _
+    ByVal sourceText As String) As Boolean
+
+    Dim characterIndex As Long
+
+    For characterIndex = 1 To Len(sourceText) - 5
+        If Mid$(sourceText, characterIndex, 4) Like "####" Then
+            If Mid$(sourceText, characterIndex + 4, 1) Like "[-/.]" And _
+               Mid$(sourceText, characterIndex + 5, 1) Like "[0-9]" Then
+
+                TextMayContainIsoDateShape = True
+                Exit Function
+            End If
+        End If
+    Next characterIndex
 End Function
 
 ' 收进一套正则的命中：只有独立词元才算「在写日期」，标准号、设备编号里的数字段不得置
@@ -8868,7 +9012,7 @@ End Sub
 ' 防御性约定：写进实现是为了让排序结果在任何输入下都确定，不是因为它现在可复现。
 ' 候选三元组的布局见 CollectDateCandidates 的注释；此处按名拆开再比较，
 ' 免得读的人要靠位置记住哪个下标是什么。
-Private Function OrderDateCandidates( _
+Private Function OrderAndFilterDateCandidates( _
     ByVal candidates As Collection) As Collection
 
     Dim ordered As New Collection
@@ -8882,11 +9026,11 @@ Private Function OrderDateCandidates( _
     Dim keptEnd As Long
 
     For Each candidate In candidates
-        candidateStart = candidate(0)
+        candidateStart = candidate(DATE_CANDIDATE_START_INDEX)
         insertAt = ordered.Count + 1
         For index = 1 To ordered.Count
             orderedItem = ordered(index)
-            If orderedItem(0) > candidateStart Then
+            If orderedItem(DATE_CANDIDATE_START_INDEX) > candidateStart Then
                 insertAt = index
                 Exit For
             End If
@@ -8900,15 +9044,15 @@ Private Function OrderDateCandidates( _
 
     keptEnd = 0
     For Each candidate In ordered
-        candidateStart = candidate(0)
-        candidateSpan = candidate(1)
+        candidateStart = candidate(DATE_CANDIDATE_START_INDEX)
+        candidateSpan = candidate(DATE_CANDIDATE_SPAN_INDEX)
         If candidateStart >= keptEnd Then
             result.Add candidate
             keptEnd = candidateStart + candidateSpan
         End If
     Next candidate
 
-    Set OrderDateCandidates = result
+    Set OrderAndFilterDateCandidates = result
 End Function
 
 ' 只有真能组成合法日期的命中才产出日期：DateSerial 会把 2026-13-45 静默进位成
@@ -8942,9 +9086,9 @@ End Function
 '   ceRejectParseFailed     命中了日期形态，但月、日或整体日期非法
 '                           （2026-13-45、2026年13月45日 都归这一类）；
 '   ceRejectYearOutOfWindow 日期本身解析成功，只是年份超出判定窗（9999-08-19）。
-' parsedDate 在后两类里也已填好：调用方要据此对操作员说「年份超窗」而不是「解析不了」。
+' parsedDate 只在 ceRejectNone 与 ceRejectYearOutOfWindow 下有效；解析失败没有日期可填。
 ' datePrecision 沿用本模块既有口径：2=只精确到年月（调用方按月末取日），3=精确到日。
-' 这是核心模块里唯一的文本日期入口：CalibrationExpiryCellHasDateSemantic 与
+' 这是核心模块里唯一的有效期文本日期入口：单元格分类与
 ' TryParseCalibrationExpiryValue（台账 TryReadCellDateSerial 转发）都走这里，
 ' 同一格在扫描与台账复判两条路径上必须得到同一结论。
 ' 判定顺序：中文/ISO 正则 → 中文年月 → 数字年月 → 无歧义的「日/月/四位年」。
@@ -8972,7 +9116,8 @@ Private Function ClassifyCalibrationExpiryText( _
         ' 有效期列同一格里出现多个日期时以最晚一个为准。
         candidateDate = CDate(datesFound(datesFound.Count))
         datePrecision = PROOF_DATE_PRECISION_DAY
-    ElseIf TryParseYearMonth(sourceText, candidateDate, shapeMatched) Then
+    ElseIf TryParseYearMonth( _
+        sourceText, candidateDate, shapeMatched, scanPastInvalidMonth:=True) Then
         datePrecision = PROOF_DATE_PRECISION_MONTH
     ElseIf TryParseNumericYearMonth(sourceText, candidateDate, shapeMatched) Then
         datePrecision = PROOF_DATE_PRECISION_MONTH
@@ -9103,12 +9248,11 @@ End Function
 
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：命中「四位年 + 年 + 月 + 月」
 ' 形态即置 True，月份越界（2026年13月）因此归为「在写日期但月份非法」而不是静默。
-' 报告日期链路 TryParseDateValue 不传这个出参，因此形态标志的置位与否不影响该链路
-' （2026-09-20 议题 03 修复只改「是否继续扫描」，见下方注释——该链路的接受集合同样
-' 受本函数改动影响，这里不再声称「行为一字不变」）。
+' 报告日期链路 TryParseDateValue 不传这个出参，也不启用 scanPastInvalidMonth；
+' 它仍在首个独立词元月份越界时返回失败，不放宽校准基准日的正式输入集合。
 ' 2026-09-19 收尾（议题 03）：形态同样必须是独立词元——"GB2026年5月" 里的数字段
 ' 是标识符的一部分，不是日期；首个命中若不独立，继续找后面真正的独立写法。
-' 2026-09-20 审查修复（议题 03）：独立词元的月份越界同样不得中止扫描。上一版循环体里
+' 2026-09-20 审查修复（议题 03）：有效期文本里独立词元的月份越界不得中止扫描。上一版
 ' 取到独立词元就无条件返回，月份合法与否只决定返回值、不决定是否继续找，于是
 ' "2026年13月 2027年5月" 在首个越界月份处收工，整格被报成「整体无法解析为日期」；
 ' 而同类输入走完整日期路径（2026年13月45日 2027年5月18日）由日期抽取逐个收集、
@@ -9117,20 +9261,14 @@ End Function
 ' 时也不返回，取到合法月份即返回该月，命中耗尽仍未取到才返回失败。
 ' 只要出现过独立词元就置形态命中标志，因此「全都写错」的填写仍归「命中日期形态但
 ' 月份非法」（ceRejectParseFailed），继续出提示行，不得把漏检换成静默。
-' 取值仍是「第一个合法的独立词元」，不改成「取最后一个」：年月解析为报告日期链路与
-' 有效期链路共用，改成取最后一个会连带改变试验结束日期这个校准基准日的口径，
-' 超出本轮范围（见 TryParseDateValue 与 ClassifyCalibrationExpiryText 各自的首/末注释）。
-' 共享本函数的另一面：报告日期链路（TryParseDateValue → TryGetReportTestEndForCalibration）
-' 对「年月写错一个、写对一个」这类输入的接受集合因此同样放宽——本函数修复前对
-' "2026年13月 2027年5月" 返回 False（整格不可解析、正式出具阻断），修复后返回 2027-05-01。
-' 该方向与 2026-09-20 规格 Out of Scope 里「不修改正式支持的日期输入集合」相抵触，但规格
-' 的实施决策同时要求「把『首个独立词元处无条件返回』改为『继续扫描』」而本函数为两条链路
-' 共用，两处要求无法同时满足；此处按实施决策执行，并在此显式记录该顺带影响，供独立审查
-' 与规格所有者裁定，不静默。取值口径（第一个合法词元）与单个年月写法的既有结论均未改变。
+' scanPastInvalidMonth 只由有效期分类入口启用，取值仍是第一个合法独立词元。报告日期链路
+' 保持原行为：首个独立词元月份越界即失败，避免把试验结束日期这个校准基准日的接受集合
+' 从阻断侧放宽。
 Private Function TryParseYearMonth( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date, _
-    Optional ByRef shapeMatched As Boolean) As Boolean
+    Optional ByRef shapeMatched As Boolean, _
+    Optional ByVal scanPastInvalidMonth As Boolean = False) As Boolean
 
     Static regexObject As Object
     Dim matches As Object
@@ -9158,6 +9296,7 @@ Private Function TryParseYearMonth( _
                 TryParseYearMonth = True
                 Exit Function
             End If
+            If Not scanPastInvalidMonth Then Exit Function
         End If
     Next matchItem
 End Function

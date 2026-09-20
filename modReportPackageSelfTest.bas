@@ -424,11 +424,7 @@ Public Function RunReportPackageSeamSelfTests() As String
         calibrationExpiryDate), _
         "A textual expiry date with a preceding equipment name must be accepted."
 
-    ' 2026-09-17 第三轮：恢复的文本日期分支与新增的数字年月分支必须有入库自测。
-    ' 2026-09-19 第四轮审查修复：更正此处路径说明。正式扫描链路是
-    ' TryGetCalibrationExpiryDateForValidation → ClassifyCalibrationExpiryCell；
-    ' 日期语义薄包装 CalibrationExpiryCellHasDateSemantic 已退出正式链路，
-    ' 只剩审查探针 core-probes.bas 的 ReviewDateSemanticPrivate 在用。
+    ' 恢复的文本日期分支与数字年月分支经正式单元格分类链路验证，不另设语义薄包装。
     AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
@@ -736,26 +732,36 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A Date inside the year window must keep its exact value."
 
-    ' 2026-09-18 审查修复（P2 取日期首/末不一致显式化）：有效期入口取格内最后一个
-    ' 日期（区间写法以最晚一个为有效期），报告日期链路 TryParseDateValue 取第一个；
-    ' 两条链路口径不同是有意保留的，这里把差异锁死。
+    ' 有效期入口固定取格内最后一个日期；报告日期链路另有「取第一个」断言。
     AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
         "2026-08-19 2029-08-18", calibrationExpiryDate), _
         "The shared expiry parser must accept a cell text holding several dates."
     AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The expiry entry point must take the last date found in the cell."
 
-    ' 2026-09-20 审查修复（议题 01）：中文与 ISO 混写时两套形态都必须对整串判定。
-    ' 修复前中文正则先跑，组出合法日期后 ISO 正则整段跳过，2029-08-18 从不进入候选，
-    ' 有效期入口取「最后一个」得到 2026-08-19——一台实际有效到 2029-08-18 的设备会被
-    ' 报成「检测时设备已过期」，阻断正式出具并按过期设备发起一次计量系统查询与写回。
-    ' 上面那对固定文本（"2026-08-19 2029-08-18"）是同一道门的纯 ISO 侧，两者互补。
+    ' 混写时仍按原文位置取末项；具体抽取规则由生产函数的契约注释持有。
     AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
         "-2029-08-18", calibrationExpiryDate), _
         "A cell mixing Chinese and ISO date shapes must keep its date semantics."
     AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A cell mixing Chinese and ISO date shapes must take the latest date."
+
+    ' 中文完整日期可以直接接时刻；ISO 形态仍不得从更长数字串里切出部分日期。
+    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
+        "8:00-2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & _
+        ChrW$(&H65E5) & "17:00", calibrationExpiryDate), _
+        "A Chinese date followed immediately by a time must keep its date semantics."
+    AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
+        "A Chinese date-time range must retain its calendar date."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026-05-012", calibrationExpiryDate), _
+        "An ISO date shape inside a longer numeric token must stay rejected."
+    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+        "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
+        "8X", calibrationExpiryDate), _
+        "A Chinese date followed by numeric identifier text must stay rejected."
     calibrationExpiryWorkbook.Close SaveChanges:=False
     Set calibrationExpiryWorkbook = Nothing
 

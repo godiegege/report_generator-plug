@@ -167,3 +167,9 @@ RunReportPackageSeamSelfTests          PASS
 **软观察（不改）**：议题 01/04 已勾满验收项并写明「实施完成」，`Status:` 仍为
 `ready-for-agent`。`docs/agents/issue-tracker.md` 未规定实施后的状态值，同目录 02/03
 同样保留该状态，故维持一致，不单独改动。
+
+2026-09-20（独立审查后续清理）：上面留待后续的三项结构问题已处理。候选三元组改用
+具名下标常量，抽取出口先落到 `candidateDate` 再加入结果；排序函数改名为
+`OrderAndFilterDateCandidates`，显式包含重叠过滤职责；两处自测中的重复缺陷叙事缩成
+行为契约，完整原因只保留在生产解析器注释。议题 03 登记的报告日期接受集合放宽也已撤销，
+详见该票最新 Comments。

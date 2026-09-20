@@ -106,3 +106,9 @@ parser from reading a valid one.`，其余 9 项自测与 2 个探针全部 PASS
 **断言条数与既有口径**：新增断言共 7 条（5 条 `AssertTrue` + 2 条 `AssertEqual`）。
 其中「两个合法年月取靠前」锁的是年月解析的既有取值口径；它与有效期链「取最后一个」看似
 相悖，但规格实施决策已明确豁免（该口径不得借本轮统一），两条链路的差异由各自注释持有。
+
+2026-09-20（独立审查后续裁定）：不接受上文登记的报告日期链路放宽。`TryParseYearMonth`
+新增 `scanPastInvalidMonth` 参数，仅 `ClassifyCalibrationExpiryText`（有效期链路）传 `True`；
+报告日期链路保持默认 `False`，`2026年13月 2027年5月` 继续不可解析并阻断正式出具。
+`RunDeviceRefreshWorkflowSelfTests` 已通过公共入口
+`TryGetReportTestEndForCalibration` 锁定该结论；有效期入口原有 `2027-05-31` 断言继续通过。

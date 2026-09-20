@@ -30,9 +30,12 @@ Failed:
     ReviewCredentialModuleCopy = "ERROR: " & Err.Number & " " & Err.Description
 End Function
 
-' 探针 1 语义入口：CalibrationExpiryCellHasDateSemantic 的形参是 Range，
-' 必须传单元格而不是文本；语义判定以单元格 Value2 的文本为准。
+' 探针 1 语义入口：直接读取单元格分类结果，不在生产模块保留只供探针调用的薄包装。
 Public Function ReviewDateSemanticPrivate(ByVal candidateCell As Range) As Boolean
+    Dim ignoredDate As Date
+    Dim reasonCode As CalibrationExpiryRejectReason
+
+    reasonCode = ClassifyCalibrationExpiryCell(candidateCell, ignoredDate)
     ReviewDateSemanticPrivate = _
-        CalibrationExpiryCellHasDateSemantic(candidateCell)
+        (reasonCode = ceRejectNone) Or (reasonCode = ceRejectYearOutOfWindow)
 End Function

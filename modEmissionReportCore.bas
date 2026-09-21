@@ -13755,6 +13755,8 @@ Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
         U("8D26,53F7,5B58,5165,51ED,636E,7BA1,7406,5668"), "SaveQueryCredentialFromSettings"
     AddPanelButton ws, "G9", QUERY_CRED_CHECK_BUTTON, _
         U("68C0,67E5,8FDE,63A5"), "CheckCalibrationBridgeStatus"
+    ApplySettingsActionButtonTextStyle ws.Buttons(QUERY_CRED_SAVE_BUTTON)
+    ApplySettingsActionButtonTextStyle ws.Buttons(QUERY_CRED_CHECK_BUTTON)
 
     With ws.Range(QUERY_CRED_STATUS_CELL)
         .HorizontalAlignment = xlLeft
@@ -14840,6 +14842,15 @@ Private Sub DeletePanelActionButtons(ByVal ws As Worksheet)
         End If
     Next i
     On Error GoTo 0
+End Sub
+
+' 设置页的三个操作按钮统一文字样式，不改变其他面板按钮的默认字号。
+Public Sub ApplySettingsActionButtonTextStyle(ByVal buttonObject As Object)
+    With buttonObject.Font
+        .Name = U("5B8B,4F53")
+        .Size = 11
+        .Bold = True
+    End With
 End Sub
 
 Private Sub AddPanelButton( _

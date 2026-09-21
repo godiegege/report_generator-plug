@@ -97,11 +97,10 @@ Public Sub EnsureEnergyParameterButton()
         .Name = BUTTON_NAME
         .Caption = U("751F,6210,80FD,8017,53C2,6570,8868")
         .OnAction = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!modEnergyParameterExport.GenerateEnergyParameterDocument"
-        .Font.Bold = True
-        .Font.Size = 11
         .PrintObject = False
         .Placement = xlFreeFloating
     End With
+    modEmissionReportCore.ApplySettingsActionButtonTextStyle btn
     ws.Columns("H:J").ColumnWidth = 12
 End Sub
 

@@ -33,6 +33,7 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim otherReportSheet As Worksheet
     Dim e7ReportSheet As Worksheet
     Dim hiddenReportSheet As Worksheet
+    Dim hiddenTwinSheet As Worksheet
     Dim visibleTwinSheet As Worksheet
     Dim duplicateTwinSheet As Worksheet
     Dim parameterSheet As Worksheet
@@ -415,6 +416,17 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A hidden report must resolve to the configured project row that owns it."
     AssertEqual "QC25E71JEA952", resolvedReportNumber, _
         "A hidden report must resolve the report number its settings row references."
+
+    ' 同号报告全部隐藏时无需唯一识别：它们都不参与校对与出具。
+    Set hiddenTwinSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    hiddenTwinSheet.Name = "HiddenEndurance"
+    hiddenTwinSheet.Range("A1").Value2 = ChrW$(&H62A5) & ChrW$(&H544A) & _
+        ChrW$(&H7F16) & ChrW$(&H53F7) & ChrW$(&HFF1A) & "QC25E71JEA952"
+    hiddenTwinSheet.Visible = xlSheetVeryHidden
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Hidden", configuredReportName, resolvedReportNumber), _
+        "同号报告全部隐藏时，配置行必须仍识别为隐藏报告并跳过。"
 
     ' 同一编号另有可见报告时，配置行仍须落到可见报告，隐藏副本不得抢走
     Set visibleTwinSheet = validationWorkbook.Worksheets.Add( _

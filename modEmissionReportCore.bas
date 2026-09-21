@@ -3570,7 +3570,7 @@ Private Function FindUniqueReportWorksheetByNumber( _
     ' 可见报告一张都没命中时才认隐藏报告：认出来才能按"隐藏即不需生成"跳过，
     ' 而不是报"未找到已配置的报告工作表"阻断校对与出具。
     FindUniqueReportWorksheetByNumber = _
-        FindUniqueHiddenReportWorksheetByNumber(wb, reportNumber)
+        FindHiddenReportWorksheetByNumber(wb, reportNumber)
 End Function
 
 ' matchCount 回传可见报告的命中张数（多于一张时按 2 封顶），让调用方区分
@@ -3606,29 +3606,24 @@ End Function
 ' 各流程拿到名字后按既有的可见性判断跳过（隐藏即不需生成）。
 ' 识别口径比可见报告宽——报告模板常把"报告编号"标签与编号分格填写，
 ' 只按同格文本匹配会认不出——因此同格与分格两种写法都算命中。
-Private Function FindUniqueHiddenReportWorksheetByNumber( _
+' 可见报告已确认没有命中；即使多张隐藏报告同号，本轮也都不需生成。
+' 返回首张隐藏匹配仅供调用方按可见性跳过，不用于选出待校对或出具的报告。
+Private Function FindHiddenReportWorksheetByNumber( _
     ByVal wb As Workbook, _
     ByVal reportNumber As String) As String
 
     Dim ws As Worksheet
-    Dim matchedName As String
-    Dim matchCount As Long
 
     For Each ws In wb.Worksheets
         If ws.Visible <> xlSheetVisible Then
             If Not IsExcludedPdfSheet(ws.Name) Then
                 If HiddenWorksheetHasReportNumber(ws, reportNumber) Then
-                    matchCount = matchCount + 1
-                    matchedName = ws.Name
-                    If matchCount > 1 Then Exit For
+                    FindHiddenReportWorksheetByNumber = ws.Name
+                    Exit Function
                 End If
             End If
         End If
     Next ws
-
-    If matchCount = 1 Then
-        FindUniqueHiddenReportWorksheetByNumber = matchedName
-    End If
 End Function
 
 ' 隐藏报告认号：表头区域里"报告编号"标签所在格、其合并区首格或右侧相邻格

@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunCalibrationBridgeProcessSelfTests",
+    "result":  "FAIL: -2147217952 - 同批内正常设备必须各自返回成功。",
+    "elapsedMs":  1327
+}

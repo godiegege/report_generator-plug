@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunBudgetControlledTests",
+    "result":  "FAIL: -2147218003 - 查询耗时不得计入记录单扫描预算，扫描时钟多走了 602ms",
+    "elapsedMs":  1848
+}

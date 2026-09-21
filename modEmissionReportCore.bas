@@ -4739,6 +4739,8 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     Dim d3Level As String
     Dim c15Level As String
     Dim c16Level As String
+    Dim scanTimeoutRows As Long
+    Dim missingFieldRows As Long
 
     On Error GoTo TestFailed
 
@@ -5089,6 +5091,35 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
         U("9690,85CF,62A5,544A,4E0D,5F97,89E6,53D1,67E5,8BE2,3002")
     reportWs.Visible = xlSheetVisible
+
+    ' 2026-09-21 修复（扫描超时的假阴性）：扫描预算被截断时不得断言
+    ' 「未识别到校准/检定有效期字段」——夹具记录单 C 列就是有效期列，这句为假。
+    ' 超时行必须在（阻断由它承担），结论行必须不在。
+    MarkReportContentChanged fixture, recordWs
+    modQueryAdapter.BeginControlledWritebackFixture
+    modDeviceExpiryRefresh.BeginForcedScanBudgetExpiredFixture
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount, "RDE"
+    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    scanTimeoutRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", "CALIBRATION_SCAN_TIMEOUT")
+    missingFieldRows = CountProofreadingResultsWithFieldText( _
+        fixture, "F", U("672A,8BC6,522B,5230,6821,51C6,002F,68C0") & _
+        U("5B9A,6709,6548,671F,5B57,6BB5"))
+    AssertProofreadingCacheCondition scanTimeoutRows > 0, _
+        U("626B,63CF,88AB,9884,7B97,622A,65AD,65F6") & _
+        U("5FC5,987B,767B,8BB0,8D85,65F6,7ED3,679C") & _
+        U("5E76,963B,65AD,FF0C,5F53,524D,884C,6570") & _
+        U("FF1A") & CStr(scanTimeoutRows)
+    AssertProofreadingCacheCondition missingFieldRows = 0, _
+        U("626B,63CF,672A,5B8C,6210,4E0D,5F97,65AD") & _
+        U("8A00,672A,8BC6,522B,5230,6709,6548,671F") & _
+        U("5B57,6BB5,FF08,8BB0,5F55,5355,91CC,6709") & _
+        U("8FD9,4E00,5217,FF09,FF0C,5F53,524D,884C") & _
+        U("6570,FF1A") & CStr(missingFieldRows)
+    AssertProofreadingCacheCondition CountProofreadingErrors(fixture) > 0, _
+        U("626B,63CF,672A,5B8C,6210,5FC5,987B,4FDD") & _
+        U("6301,963B,65AD,3002")
+
     reportWs.Range("C113").ClearContents
     MarkReportContentChanged fixture, reportWs
     modQueryAdapter.BeginControlledWritebackFixture
@@ -5780,6 +5811,31 @@ Private Function ProofreadingResultLevelAtLocation( _
         ProofreadingResultFieldAtLocation(wb, sheetName, cellAddress, "G")
 End Function
 
+' 自测用：结果表中指定列文本等于 expectedText 的结果行数。列口径见表头：
+' D = 检查类型（如 CALIBRATION_SCAN_TIMEOUT），F = 当前内容（分流文案）。
+' 位置读取器按「位置」列定位单条结果，这一支按类别数行——用于钉住
+' 「某一类结果出了几行」，包括必须为 0 的那一类。
+Private Function CountProofreadingResultsWithFieldText( _
+    ByVal wb As Workbook, _
+    ByVal columnLetter As String, _
+    ByVal expectedText As String) As Long
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
+
+    For rowIndex = 5 To lastRow
+        If StrComp(Trim$(CStr(ws.Cells(rowIndex, columnLetter).Value2)), _
+            expectedText, vbTextCompare) = 0 Then
+
+            CountProofreadingResultsWithFieldText = _
+                CountProofreadingResultsWithFieldText + 1
+        End If
+    Next rowIndex
+End Function
+
 ' 「位置」列文本是否覆盖 sheetName!cellAddress。位置列的形状是
 ' 「表名!地址1,地址2,...」：表名只出现在整串开头，后续地址沿用它。
 ' 2026-09-19 第四轮审查修复：此前按逗号先切分、再对每段单独找表名，没有表名前缀的
@@ -6333,7 +6389,13 @@ Private Sub ScanCalibrationValidityInRecordSection( _
             issueLog, issueCount
     End If
 
-    If headerCount = 0 Then
+    ' 2026-09-21 修复（扫描超时的假阴性）：下面四条结论里，"未识别到字段"
+    ' "未识别到日期""均已核查"三条都建立在把整个区段扫完之上——扫描被预算截断时
+    ' 一概不成立。截断本身已由上面的 CALIBRATION_SCAN_TIMEOUT 按错误登记并阻断，
+    ' 这里再断言"未找到可识别的有效期字段"，就是把超时说成记录单缺字段（记录单里
+    ' 明明有那一列）；断言"均已核查"更会把没扫完的区段说成通过。
+    ' "关联报告试验结束日期缺失"与扫描完成度无关，超时时同样照原口径登记并阻断。
+    If headerCount = 0 And Not scanTimedOut Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
             recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
@@ -6346,14 +6408,14 @@ Private Sub ScanCalibrationValidityInRecordSection( _
             reportName, vbNullString, 2, _
             U("5173,8054,62A5,544A,8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F,7F3A,5931,6216,4E0D,53EF,89E3,6790,FF0C,8BBE,5907,6821,51C6,6709,6548,671F,68C0,67E5,5DF2,963B,65AD,6B63,5F0F,51FA,5177,3002"), _
             issueLog, issueCount
-    ElseIf dateCount = 0 Then
+    ElseIf dateCount = 0 And Not scanTimedOut Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
             recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
             U("5DF2,627E,5230,6709,6548,671F,5B57,6BB5,FF0C,4F46,672A,8BC6,522B,5230,65E5,671F"), 2, _
             U("5DF2,627E,5230,8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5B57,6BB5,FF0C,4F46,6CA1,6709,8BC6,522B,5230,6709,6548,65E5,671F,FF1B,8BF7,68C0,67E5,539F,59CB,8BB0,5F55,4E2D,7684,6709,6548,671F,586B,5199,6216,516C,5F0F,3002"), _
             issueLog, issueCount
-    ElseIf expiredCount = 0 Then
+    ElseIf expiredCount = 0 And Not scanTimedOut Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
             recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _

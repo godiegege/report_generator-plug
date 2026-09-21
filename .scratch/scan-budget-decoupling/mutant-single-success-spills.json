@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunCalibrationBridgeProcessSelfTests",
+    "result":  "FAIL: -2147217947 - 一台设备的成功结果不得套到同批其他设备上。",
+    "elapsedMs":  1852
+}

@@ -1,0 +1,12 @@
+﻿[
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1950
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  561
+    }
+]

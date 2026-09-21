@@ -1,0 +1,17 @@
+[
+    {
+        "mutant": "mutant-batch-sends-first-device-only",
+        "test": "RunCalibrationBridgeProcessSelfTests",
+        "result": "FAIL: -2147217952 - 同批内正常设备必须各自返回成功。"
+    },
+    {
+        "mutant": "mutant-single-success-spills",
+        "test": "RunCalibrationBridgeProcessSelfTests",
+        "result": "FAIL: -2147217947 - 一台设备的成功结果不得套到同批其他设备上。"
+    },
+    {
+        "mutant": "mutant-bridge-ignores-devices",
+        "test": "RunEmbeddedBridgeScriptSelfTests",
+        "result": "FAIL: -2147217960 - 批量请求未返回 results 根节点，标准输出：<result><device>QgBBAFQAQwBIAC0AMQA=</device><status>QUERY_FAILED</status><date></date><message>BOOTSTRAP_CREDENTIAL_UNAVAILABLE</message><management_number></management_number><matched_factory_number"
+    }
+]

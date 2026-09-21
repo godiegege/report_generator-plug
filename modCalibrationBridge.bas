@@ -38,6 +38,19 @@ Private Const DEFAULT_HOST As String = "192.168.133.24"
 Private Const DEFAULT_PORT As String = "8081"
 Private Const PROBE_BUDGET_MS As Long = 8000
 
+' 协议容量（与 calibration_bridge/bridge.vbs 的 MAX_BATCH_DEVICES / MAX_REQUEST_CHARS 对齐）：
+' 任一项超出，桥接在建立会话之前就判 CONFIG_INVALID，整批设备一台也查不成。
+' 调用方（记录单扫描）没有同样的上限，因此由本模块按容量切批，绝不把超限请求发出去。
+Private Const MAX_BATCH_DEVICES As Long = 256
+Private Const MAX_REQUEST_CHARS As Long = 65536
+
+' 结果序列化宽限：子脚本在自己的预算末尾才把整批结果一次性写出（见 bridge.vbs 的
+' ExecuteBatch），所以父进程的强杀截止时间必须晚于交给子脚本的业务截止时间，
+' 否则"预算中途耗尽时已查到的结果照常带回"会被强杀抵消，整批都登记成 ROUND_TIMEOUT。
+' 这段宽限只留给"收尾 + 序列化 + 写出"：覆盖父子两侧起表时点之差（cscript 启动、
+' 载入 MSXML、读标准输入）加上写出耗时，不用于发起新的设备查询。
+Private Const BRIDGE_SERIALIZE_GRACE_MS As Long = 1500
+
 ' RunBridgeProcess 的内部返回码（真实进程退出码为 0 或正数）
 ' 子进程偶发根本起不来：实测同一台机器上连跑 80 次有 2 次退出码 0xC0000142
 ' （STATUS_DLL_INIT_FAILED），标准输出和标准错误都是空的，脚本一行都没执行。
@@ -334,30 +347,50 @@ Private Sub WriteEmbeddedScriptFile(ByVal filePath As String)
     stream.Close
 End Sub
 
-' 生产查询入口：返回 modDeviceExpiryRefresh.CreateQueryResult 格式的结果
+' 生产查询入口（单台）：返回 modDeviceExpiryRefresh.CreateQueryResult 格式的结果。
+' 单台就是一台的批量：走同一条请求与解析路径，不另留一套。
 Public Function QueryDevice(ByVal deviceNumber As String) As Object
+    Dim deviceNumbers As Collection
+    Dim results As Object
+
+    Set deviceNumbers = New Collection
+    deviceNumbers.Add deviceNumber
+
+    Set results = QueryDevices(deviceNumbers)
+    If results.Exists(deviceNumber) Then
+        Set QueryDevice = results(deviceNumber)
+        Exit Function
+    End If
+
+    Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
+        deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
+        "BRIDGE_FAILED", "BRIDGE_FAILED")
+End Function
+
+' 生产查询入口（批量）：按协议容量切批，每批一个子进程查完该批全部设备编号，
+' 握手与两层认证每批只做一次。返回 Dictionary（键为传入的设备编号原文，值为查询结果）。
+' 计量系统每次登录的固定开销（握手 + 业务用户查询 + 设备检索共三次 HTTP）原先按台数
+' 重复，一台慢设备就能吃光整轮预算；批量后这笔开销从 N 次降到每批 1 次。
+' 调用方负责去重：同一编号在集合里出现多次时只回一条结果。
+Public Function QueryDevices(ByVal deviceNumbers As Collection) As Object
     Dim credential As Object
     Dim bootstrapCredential As Object
-    Dim response As Object
-    Dim remainingMs As Long
-    Dim exitCode As Long
-    Dim stdOutText As String
-    Dim stdErrText As String
-    Dim status As String
-    Dim expiryText As String
-    Dim expiryDate As Date
-    Dim message As String
-    Dim parts As Variant
-    Dim queryResult As Object
-    Dim calibrationText As String
-    Dim calibrationDate As Date
-    Dim calibrationAvailable As Boolean
+    Dim results As Object
+    Dim chunkNumbers As Collection
+    Dim deviceNumber As Variant
+
+    Set results = CreateObject("Scripting.Dictionary")
+    results.CompareMode = vbBinaryCompare
+    Set QueryDevices = results
+
+    If deviceNumbers Is Nothing Then Exit Function
+    If deviceNumbers.Count = 0 Then Exit Function
 
     On Error GoTo Failed
     If Not IsCalibrationBridgeReady() Then
         ' 内嵌副本已随工作簿分发，走到这里通常是脚本宿主缺失或释放目录不可写
-        Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
-            deviceNumber, modDeviceExpiryRefresh.QS_ADAPTER_NOT_READY, , False, _
+        FillBatchResults results, deviceNumbers, _
+            modDeviceExpiryRefresh.QS_ADAPTER_NOT_READY, _
             "BRIDGE_NOT_READY " & _
             DecodeU("8BA1,91CF,67E5,8BE2,811A,672C,4E0D,53EF,7528,FF1A,8BF7,786E,8BA4,5DF2,542F,7528") & _
             " Windows " & DecodeU("7684") & " VBScript " & DecodeU("529F,80FD,FF08") & _
@@ -365,7 +398,7 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
             " %LOCALAPPDATA% " & DecodeU("53EF,5199,FF1B,4E5F,53EF,7528") & _
             " ConfigureCalibrationBridge " & DecodeU("6307,5B9A,5DF2,90E8,7F72,7684") & _
             " bridge.vbs" & DecodeU("3002"), _
-            "BRIDGE_NOT_READY")
+            "BRIDGE_NOT_READY"
         Exit Function
     End If
 
@@ -384,92 +417,315 @@ Public Function QueryDevice(ByVal deviceNumber As String) As Object
         GoTo CredentialUnavailable
     End If
 
+    ' 按协议容量切批：超过 MAX_BATCH_DEVICES 台的请求会被桥接整批判 CONFIG_INVALID，
+    ' 而记录单扫描一个区段能收集多少台并无上限（表头数量不封顶），所以上限必须在这里兜住。
+    ' 每批各起一个子进程，批与批之间重新看整轮预算：预算中途耗尽时剩下的批不再启动，
+    ' 由 QueryDeviceChunk 逐台登记 ROUND_TIMEOUT，已经查完的批结果照常留在 results 里。
+    Set chunkNumbers = New Collection
+    For Each deviceNumber In deviceNumbers
+        chunkNumbers.Add CStr(deviceNumber)
+        If chunkNumbers.Count >= MAX_BATCH_DEVICES Then
+            QueryDeviceChunk results, chunkNumbers, _
+                CStr(bootstrapCredential("UserName")), CStr(bootstrapCredential("Password")), _
+                CStr(credential("UserName")), CStr(credential("Password"))
+            Set chunkNumbers = New Collection
+        End If
+    Next deviceNumber
+    If chunkNumbers.Count > 0 Then
+        QueryDeviceChunk results, chunkNumbers, _
+            CStr(bootstrapCredential("UserName")), CStr(bootstrapCredential("Password")), _
+            CStr(credential("UserName")), CStr(credential("Password"))
+    End If
+
+    Set credential = Nothing
+    Set bootstrapCredential = Nothing
+    Exit Function
+
+BootstrapUnavailable:
+    ' 缺的是握手用的接入账号，和业务查询账号分开配置，提示里说清配置位置。
+    ' 工作表不再是接入账号的来源（第 10 行是状态行），提示里不能再指向那一行。
+    FillBatchResults results, deviceNumbers, _
+        modDeviceExpiryRefresh.QS_QUERY_FAILED, _
+        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,FF0C,8BF7,5728") & _
+        modQueryAdapter.GetSharedCredentialPath() & DecodeU("4E2D,586B,5199") & _
+        " BootstrapUserName/BootstrapPassword" & DecodeU("FF0C,6216,6267,884C") & _
+        " modQueryAdapter.ConfigureBootstrapCredentialStore " & DecodeU("914D,7F6E,51ED,636E,7BA1,7406,5668,7684") & _
+        modQueryAdapter.GetBootstrapCredentialTargetName(), _
+        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE"
+    Exit Function
+CredentialUnavailable:
+    ' 程序判定只看 ErrorCode 字段；展示文案在错误码之外补上操作员能照做的提示。
+    ' 只带路径和凭据目标名，不带账号和密码。
+    FillBatchResults results, deviceNumbers, _
+        modDeviceExpiryRefresh.QS_QUERY_FAILED, _
+        "CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,67E5,8BE2,8D26,53F7,FF0C,8BF7,5728,81EA,52A8,5316,8BBE,7F6E,8868,7B2C,0020,0039,0020,884C,586B,5199,8D26,53F7,548C,5BC6,7801,FF0C,6216,5BFC,5165") & _
+        " modQueryCredentialLocal " & DecodeU("6A21,5757,FF0C") & _
+        DecodeU("6216,586B,5199") & " " & modQueryAdapter.GetSharedCredentialPath() & _
+        DecodeU("FF0C,6216,914D,7F6E,0057,0069,006E,0064,006F,0077,0073,51ED,636E,7BA1,7406,5668,7684") & _
+        " EmissionReport_DeviceQuery", _
+        "CREDENTIAL_UNAVAILABLE"
+    Exit Function
+Failed:
+    ' 切批之外的失败（就绪判定、凭据读取抛错）对整批成立；
+    ' 子进程本身的失败由 QueryDeviceChunk 按批登记，不会走到这里。
+    FillBatchResults results, deviceNumbers, _
+        modDeviceExpiryRefresh.QS_QUERY_FAILED, "BRIDGE_FAILED", "BRIDGE_FAILED"
+End Function
+
+' 单批执行：把一批（不超过协议容量）设备编号交给一个桥接子进程，结果直接回填 results。
+' 本批没能拿到结果的设备由各分支兜底登记，绝不留空。
+' 凭据按值传入：整轮只读一次，切批不重复读，也不把凭据对象带进更深的调用层。
+Private Sub QueryDeviceChunk( _
+    ByVal results As Object, _
+    ByVal chunkNumbers As Collection, _
+    ByVal bootstrapUserName As String, ByVal bootstrapPassword As String, _
+    ByVal userName As String, ByVal password As String)
+
+    Dim remainingMs As Long
+    Dim chunkBudgetMs As Long
+    Dim requestXml As String
+    Dim splitIndex As Long
+    Dim exitCode As Long
+    Dim stdOutText As String
+    Dim stdErrText As String
+
+    If chunkNumbers Is Nothing Then Exit Sub
+    If chunkNumbers.Count = 0 Then Exit Sub
+
+    On Error GoTo Failed
     remainingMs = modQueryAdapter.GetRoundRemainingMs()
     If remainingMs <= 0 Then GoTo TimedOut
 
-    exitCode = RunBridgeProcess( _
-        BuildRequestXml("query", deviceNumber, _
-            CStr(bootstrapCredential("UserName")), CStr(bootstrapCredential("Password")), _
-            CStr(credential("UserName")), CStr(credential("Password")), remainingMs), _
-        remainingMs, stdOutText, stdErrText)
-    Set credential = Nothing
-    Set bootstrapCredential = Nothing
-    If exitCode = BRIDGE_TIMED_OUT Then GoTo TimedOut
+    ' 子脚本的业务截止时间早于父进程的强杀截止时间（remainingMs），
+    ' 两者之差就是它收尾并把整批结果写出的时间
+    chunkBudgetMs = ScriptBudgetMs(remainingMs)
+
+    requestXml = BuildBatchRequestXml(chunkNumbers, _
+        bootstrapUserName, bootstrapPassword, userName, password, chunkBudgetMs)
+
+    ' 请求长度与台数同属协议容量。编号异常长时按台数切出来的批仍可能超长，
+    ' 这里对半再拆；拆到只剩一台还超长就照常发出去，CONFIG_INVALID 只落到那一台。
+    If Len(requestXml) > MAX_REQUEST_CHARS And chunkNumbers.Count > 1 Then
+        splitIndex = chunkNumbers.Count \ 2
+        QueryDeviceChunk results, SubCollection(chunkNumbers, 1, splitIndex), _
+            bootstrapUserName, bootstrapPassword, userName, password
+        QueryDeviceChunk results, _
+            SubCollection(chunkNumbers, splitIndex + 1, chunkNumbers.Count), _
+            bootstrapUserName, bootstrapPassword, userName, password
+        Exit Sub
+    End If
+
+    exitCode = RunBridgeProcess(requestXml, remainingMs, stdOutText, stdErrText)
+    If exitCode = BRIDGE_TIMED_OUT Then
+        ApplyTimedOutBatch results, chunkNumbers, stdOutText
+        Exit Sub
+    End If
     If exitCode <> 0 Then GoTo Failed
 
-    Set response = ParseResultXml(stdOutText)
-    If response Is Nothing Then GoTo Failed
-    If modQueryAdapter.FromBase64Unicode(NodeText(response, "device")) <> deviceNumber Then
-        GoTo Failed
+    ApplyBatchResponse results, chunkNumbers, stdOutText
+    Exit Sub
+
+TimedOut:
+    ' 还没启动子进程就已经超时，没有任何输出可回填
+    ApplyTimedOutBatch results, chunkNumbers, vbNullString
+    Exit Sub
+Failed:
+    FillBatchResults results, chunkNumbers, _
+        modDeviceExpiryRefresh.QS_QUERY_FAILED, _
+        BridgeFailureMessage(stdErrText, exitCode), "BRIDGE_FAILED"
+End Sub
+
+' 交给子脚本的业务截止时间：从剩余预算里扣掉结果序列化宽限。
+' 父进程的强杀截止时间仍按剩余预算算，两者之差就是子脚本收尾并写出结果的时间。
+' 剩余预算不够一段宽限时给 0：子脚本会立刻把整批逐台登记成 ROUND_TIMEOUT
+' 并正常写出，而不是被杀在半路，什么都带不回来。
+Private Function ScriptBudgetMs(ByVal remainingMs As Long) As Long
+    ScriptBudgetMs = remainingMs - BRIDGE_SERIALIZE_GRACE_MS
+    If ScriptBudgetMs < 0 Then ScriptBudgetMs = 0
+End Function
+
+' 整轮超时的结果归集：强杀之前子脚本可能已经把整批结果写完（它自己的预算先到期，
+' 或恰好赶在这一轮轮询之间退出），先按响应回填，已经查到的设备照常带回；
+' 回填不到的设备再逐台登记 ROUND_TIMEOUT。
+' 回填本身出错不得把超时改判成桥接失败：已回填的设备留下，其余照走超时兜底。
+Private Sub ApplyTimedOutBatch( _
+    ByVal results As Object, _
+    ByVal chunkNumbers As Collection, _
+    ByVal stdOutText As String)
+
+    On Error Resume Next
+    MergeBatchResponse results, chunkNumbers, stdOutText
+    On Error GoTo 0
+    FillBatchResults results, chunkNumbers, _
+        modDeviceExpiryRefresh.QS_QUERY_FAILED, "ROUND_TIMEOUT", "ROUND_TIMEOUT"
+End Sub
+
+' 仅供自测：暴露业务截止时间的算法，钉住"子脚本的截止时间必须早于父进程强杀"这条口径
+Public Function ScriptBudgetMsForSelfTest(ByVal remainingMs As Long) As Long
+    ScriptBudgetMsForSelfTest = ScriptBudgetMs(remainingMs)
+End Function
+
+' 取集合的一段（含首尾下标），供请求超长时对半拆分
+Private Function SubCollection( _
+    ByVal source As Collection, _
+    ByVal firstIndex As Long, _
+    ByVal lastIndex As Long) As Collection
+
+    Dim result As Collection
+    Dim itemIndex As Long
+
+    Set result = New Collection
+    For itemIndex = firstIndex To lastIndex
+        result.Add source(itemIndex)
+    Next itemIndex
+    Set SubCollection = result
+End Function
+
+' 整批兜底：每台还没有结果的设备各记一条同样的状态与错误代码，设备编号各归各的。
+' 已经有结果的设备不覆盖——批量响应里单台已查到的结果优先于兜底。
+Private Sub FillBatchResults( _
+    ByVal results As Object, _
+    ByVal deviceNumbers As Collection, _
+    ByVal status As String, _
+    ByVal message As String, _
+    ByVal errorCode As String)
+
+    Dim deviceNumber As Variant
+
+    For Each deviceNumber In deviceNumbers
+        If Not results.Exists(CStr(deviceNumber)) Then
+            results.Add CStr(deviceNumber), modDeviceExpiryRefresh.CreateQueryResult( _
+                CStr(deviceNumber), status, , False, message, errorCode)
+        End If
+    Next deviceNumber
+End Sub
+
+' 解析批量响应并兜底：响应里没有出现的设备一律按 BRIDGE_FAILED 记，
+' 不留空、不静默放行。整轮超时那条路径不走这里——那时兜底码是 ROUND_TIMEOUT，
+' 只复用 MergeBatchResponse 的回填部分。
+Private Sub ApplyBatchResponse( _
+    ByVal results As Object, _
+    ByVal deviceNumbers As Collection, _
+    ByVal stdOutText As String)
+
+    MergeBatchResponse results, deviceNumbers, stdOutText
+    FillBatchResults results, deviceNumbers, _
+        modDeviceExpiryRefresh.QS_QUERY_FAILED, "BRIDGE_FAILED", "BRIDGE_FAILED"
+End Sub
+
+' 按响应回填能认出来的结果，不做兜底：results 根节点按 result 列表逐台回填。
+' result 根节点是桥接在建立会话之前就失败的形状（如 CONFIG_INVALID）：该失败对整批
+' 成立，逐台登记；但成功的单结果只认它自己那台设备，绝不把一台的成功套到别的设备上。
+' 响应不可解析（被强杀截断、空输出）时一台也不回填，全交给调用方兜底。
+Private Sub MergeBatchResponse( _
+    ByVal results As Object, _
+    ByVal deviceNumbers As Collection, _
+    ByVal stdOutText As String)
+
+    Dim response As Object
+    Dim resultNodes As Object
+    Dim nodeIndex As Long
+    Dim resultNode As Object
+    Dim deviceText As String
+    Dim requested As Object
+    Dim deviceNumber As Variant
+
+    Set response = ParseResponseXml(stdOutText)
+    If response Is Nothing Then Exit Sub
+
+    Set requested = CreateObject("Scripting.Dictionary")
+    requested.CompareMode = vbBinaryCompare
+    For Each deviceNumber In deviceNumbers
+        If Not requested.Exists(CStr(deviceNumber)) Then requested.Add CStr(deviceNumber), True
+    Next deviceNumber
+
+    If response.documentElement.nodeName = "results" Then
+        Set resultNodes = response.documentElement.SelectNodes("result")
+        For nodeIndex = 0 To resultNodes.Length - 1
+            Set resultNode = resultNodes.Item(nodeIndex)
+            deviceText = modQueryAdapter.FromBase64Unicode(NodeTextOf(resultNode, "device"))
+            If requested.Exists(deviceText) Then
+                If Not results.Exists(deviceText) Then
+                    results.Add deviceText, BuildQueryResult(resultNode, deviceText)
+                End If
+            End If
+        Next nodeIndex
+        Exit Sub
     End If
-    status = NodeText(response, "status")
-    message = NodeText(response, "message")
+
+    Set resultNode = response.documentElement
+    deviceText = modQueryAdapter.FromBase64Unicode(NodeTextOf(resultNode, "device"))
+    If NodeTextOf(resultNode, "status") = modDeviceExpiryRefresh.QS_SUCCESS Then
+        If requested.Exists(deviceText) Then
+            If Not results.Exists(deviceText) Then
+                results.Add deviceText, BuildQueryResult(resultNode, deviceText)
+            End If
+        End If
+        Exit Sub
+    End If
+
+    For Each deviceNumber In deviceNumbers
+        If Not results.Exists(CStr(deviceNumber)) Then
+            results.Add CStr(deviceNumber), BuildQueryResult(resultNode, CStr(deviceNumber))
+        End If
+    Next deviceNumber
+End Sub
+
+' 把一个 result 节点转成查询结果；缺字段或日期不可解析时按桥接失败处理
+Private Function BuildQueryResult( _
+    ByVal resultNode As Object, _
+    ByVal deviceNumber As String) As Object
+
+    Dim status As String
+    Dim message As String
+    Dim expiryText As String
+    Dim expiryDate As Date
+    Dim parts As Variant
+    Dim queryResult As Object
+    Dim calibrationText As String
+    Dim calibrationDate As Date
+    Dim calibrationAvailable As Boolean
+
+    On Error GoTo Failed
+    status = NodeTextOf(resultNode, "status")
+    message = NodeTextOf(resultNode, "message")
     Select Case status
         Case modDeviceExpiryRefresh.QS_SUCCESS
-            expiryText = NodeText(response, "date")
+            expiryText = NodeTextOf(resultNode, "date")
             parts = Split(expiryText, "-")
             If UBound(parts) <> 2 Then GoTo Failed
             expiryDate = DateSerial(CInt(parts(0)), CInt(parts(1)), CInt(parts(2)))
             If Format$(expiryDate, "yyyy-mm-dd") <> expiryText Then GoTo Failed
             ' 最近校准日期是写回门槛的依据：缺失或不可解析时按"不可用"传下去，由工作流拒绝替换
-            calibrationText = OptionalNodeText(response, "calibration_date")
+            calibrationText = OptionalNodeTextOf(resultNode, "calibration_date")
             calibrationAvailable = TryParseIsoDate(calibrationText, calibrationDate)
             Set queryResult = modDeviceExpiryRefresh.CreateQueryResult( _
                 deviceNumber, status, expiryDate, True, vbNullString, vbNullString, _
                 calibrationDate, calibrationAvailable)
             ' 计量系统记录的附加信息（管理编号、仪器名称、检定日期、内部 sid）：
             ' 只供更新记录展示与核对，不参与有效期判定；旧脚本或自测替身缺节点时为空
-            queryResult("ManagementNumber") = OptionalNodeText(response, "management_number")
+            queryResult("ManagementNumber") = OptionalNodeTextOf(resultNode, "management_number")
             queryResult("MatchedFactoryNumber") = modQueryAdapter.FromBase64Unicode( _
-                OptionalNodeText(response, "matched_factory_number"))
+                OptionalNodeTextOf(resultNode, "matched_factory_number"))
             queryResult("DeviceName") = modQueryAdapter.FromBase64Unicode( _
-                OptionalNodeText(response, "device_name"))
-            queryResult("CalibrationDate") = OptionalNodeText(response, "calibration_date")
-            queryResult("Sid") = OptionalNodeText(response, "sid")
-            Set QueryDevice = queryResult
+                OptionalNodeTextOf(resultNode, "device_name"))
+            queryResult("CalibrationDate") = OptionalNodeTextOf(resultNode, "calibration_date")
+            queryResult("Sid") = OptionalNodeTextOf(resultNode, "sid")
+            Set BuildQueryResult = queryResult
         Case modDeviceExpiryRefresh.QS_NOT_FOUND, modDeviceExpiryRefresh.QS_MULTIPLE, _
              modDeviceExpiryRefresh.QS_NO_VALID_DATE, modDeviceExpiryRefresh.QS_QUERY_FAILED
             ' 桥接回传的 message 本身就是协议错误码，同时作为错误码和展示文案
-            Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
+            Set BuildQueryResult = modDeviceExpiryRefresh.CreateQueryResult( _
                 deviceNumber, status, , False, message, message)
         Case Else
             GoTo Failed
     End Select
     Exit Function
 
-BootstrapUnavailable:
-    ' 缺的是握手用的接入账号，和业务查询账号分开配置，提示里说清配置位置。
-    ' 工作表不再是接入账号的来源（第 10 行是状态行），提示里不能再指向那一行。
-    Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
-        deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,FF0C,8BF7,5728") & _
-        modQueryAdapter.GetSharedCredentialPath() & DecodeU("4E2D,586B,5199") & _
-        " BootstrapUserName/BootstrapPassword" & DecodeU("FF0C,6216,6267,884C") & _
-        " modQueryAdapter.ConfigureBootstrapCredentialStore " & DecodeU("914D,7F6E,51ED,636E,7BA1,7406,5668,7684") & _
-        modQueryAdapter.GetBootstrapCredentialTargetName(), _
-        "BOOTSTRAP_CREDENTIAL_UNAVAILABLE")
-    Exit Function
-CredentialUnavailable:
-    ' 程序判定只看 ErrorCode 字段；展示文案在错误码之外补上操作员能照做的提示。
-    ' 只带路径和凭据目标名，不带账号和密码。
-    Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
-        deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "CREDENTIAL_UNAVAILABLE " & DecodeU("672A,8BFB,5230,67E5,8BE2,8D26,53F7,FF0C,8BF7,5728,81EA,52A8,5316,8BBE,7F6E,8868,7B2C,0020,0039,0020,884C,586B,5199,8D26,53F7,548C,5BC6,7801,FF0C,6216,5BFC,5165") & _
-        " modQueryCredentialLocal " & DecodeU("6A21,5757,FF0C") & _
-        DecodeU("6216,586B,5199") & " " & modQueryAdapter.GetSharedCredentialPath() & _
-        DecodeU("FF0C,6216,914D,7F6E,0057,0069,006E,0064,006F,0077,0073,51ED,636E,7BA1,7406,5668,7684") & _
-        " EmissionReport_DeviceQuery", _
-        "CREDENTIAL_UNAVAILABLE")
-    Exit Function
-TimedOut:
-    Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
-        deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        "ROUND_TIMEOUT", "ROUND_TIMEOUT")
-    Exit Function
 Failed:
-    Set QueryDevice = modDeviceExpiryRefresh.CreateQueryResult( _
+    Set BuildQueryResult = modDeviceExpiryRefresh.CreateQueryResult( _
         deviceNumber, modDeviceExpiryRefresh.QS_QUERY_FAILED, , False, _
-        BridgeFailureMessage(stdErrText, exitCode), "BRIDGE_FAILED")
+        "BRIDGE_FAILED", "BRIDGE_FAILED")
 End Function
 
 ' 连接检查（不需要凭据）：返回 "REACHABLE HTTP_404" 一类的状态与代码文本
@@ -487,10 +743,17 @@ Public Function ProbeCalibrationService() As String
         GoTo Cleanup
     End If
     modQueryAdapter.StartRoundBudget PROBE_BUDGET_MS
+    ' 计时段必须包住子进程：整轮预算只累计计时段内的耗时（见
+    ' modQueryAdapter.GetRoundElapsedMs），不开计时段的话 RunBridgeProcess 里的
+    ' 看门狗永远看不到预算耗尽，服务端挂死时要等 cscript //T 的 13 秒兜底，
+    ' 错误码也不再是 ROUND_TIMEOUT。计时段的合上由 Cleanup 兜底，抛错同样走到那里。
+    modQueryAdapter.BeginQuerySegment
+    ' 交给子脚本的业务截止时间同样早于父进程的强杀截止时间，留出写出结果的宽限
     exitCode = RunBridgeProcess( _
         BuildRequestXml("probe", vbNullString, vbNullString, vbNullString, _
-            vbNullString, vbNullString, PROBE_BUDGET_MS), _
+            vbNullString, vbNullString, ScriptBudgetMs(PROBE_BUDGET_MS)), _
         PROBE_BUDGET_MS, stdOutText, stdErrText)
+    modQueryAdapter.EndQuerySegment
     If exitCode = BRIDGE_TIMED_OUT Then
         ProbeCalibrationService = "QUERY_FAILED ROUND_TIMEOUT"
         GoTo Cleanup
@@ -505,6 +768,8 @@ Failed:
     ProbeCalibrationService = "QUERY_FAILED " & BridgeFailureMessage(stdErrText, exitCode)
 Cleanup:
     On Error Resume Next
+    ' 整份预算状态（含计时段深度）按探测前的快照还原：探测不属于校对轮次，
+    ' 抛错路径上没合上的计时段也一并复位，不会把探测耗时算进后面的校对轮。
     modQueryAdapter.RestoreRoundBudgetState previousBudget
     On Error GoTo 0
 End Function
@@ -537,6 +802,45 @@ Private Function BuildRequestXml( _
     AppendValue request, "budget_ms", CStr(budgetMs)
     AppendValue request, "operation", operation
     BuildRequestXml = request.XML
+End Function
+
+' 批量请求 XML：devices 带全部编号，device 仍写列表首项。
+' 两者并存是有意的——device 与旧请求同形，桥接以 devices 为准。
+' 编号一律经 UTF-16LE Base64 传递：前导零、非 ASCII 和 XML 特殊字符都原样往返。
+Private Function BuildBatchRequestXml( _
+    ByVal deviceNumbers As Collection, _
+    ByVal bootstrapUserName As String, ByVal bootstrapPassword As String, _
+    ByVal userName As String, ByVal password As String, ByVal budgetMs As Long) As String
+
+    Dim request As Object
+    Dim devicesNode As Object
+    Dim deviceNode As Object
+    Dim deviceNumber As Variant
+
+    Set request = CreateObject("MSXML2.DOMDocument.6.0")
+    request.appendChild request.createElement("request")
+    AppendValue request, "device", _
+        modQueryAdapter.ToBase64Unicode(CStr(deviceNumbers(1)))
+    AppendValue request, "bootstrap_user", _
+        modQueryAdapter.ToBase64Unicode(bootstrapUserName)
+    AppendValue request, "bootstrap_password", _
+        modQueryAdapter.ToBase64Unicode(bootstrapPassword)
+    AppendValue request, "user", modQueryAdapter.ToBase64Unicode(userName)
+    AppendValue request, "password", modQueryAdapter.ToBase64Unicode(password)
+    AppendValue request, "host", GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Host", DEFAULT_HOST)
+    AppendValue request, "port", GetSetting(SETTINGS_APP, SETTINGS_SECTION, "Port", DEFAULT_PORT)
+    AppendValue request, "budget_ms", CStr(budgetMs)
+    AppendValue request, "operation", "query"
+
+    Set devicesNode = request.createElement("devices")
+    request.documentElement.appendChild devicesNode
+    For Each deviceNumber In deviceNumbers
+        Set deviceNode = request.createElement("device")
+        deviceNode.Text = modQueryAdapter.ToBase64Unicode(CStr(deviceNumber))
+        devicesNode.appendChild deviceNode
+    Next deviceNumber
+
+    BuildBatchRequestXml = request.XML
 End Function
 
 ' 启动 cscript 执行桥接脚本；请求经标准输入传入，超出整轮预算时终止子进程。
@@ -754,6 +1058,17 @@ End Sub
 ' 解析桥接输出；格式不符返回 Nothing
 Private Function ParseResultXml(ByVal xmlText As String) As Object
     Dim response As Object
+
+    Set response = ParseResponseXml(xmlText)
+    If response Is Nothing Then Exit Function
+    If response.documentElement.nodeName <> "result" Then Exit Function
+    Set ParseResultXml = response
+End Function
+
+' 批量响应的根节点可能是 results（逐台结果）或 result（整批性失败与单台形状）
+Private Function ParseResponseXml(ByVal xmlText As String) As Object
+    Dim response As Object
+
     Set response = CreateObject("MSXML2.DOMDocument.6.0")
     response.async = False
     response.validateOnParse = False
@@ -761,13 +1076,30 @@ Private Function ParseResultXml(ByVal xmlText As String) As Object
     response.setProperty "ProhibitDTD", True
     If Not response.LoadXML(xmlText) Then Exit Function
     If response.documentElement Is Nothing Then Exit Function
-    If response.documentElement.nodeName <> "result" Then Exit Function
-    Set ParseResultXml = response
+    If response.documentElement.nodeName <> "result" And _
+       response.documentElement.nodeName <> "results" Then Exit Function
+    Set ParseResponseXml = response
 End Function
 
 ' 缺少节点时抛错，由调用方的错误处理归为 BRIDGE_FAILED
 Private Function NodeText(ByVal response As Object, ByVal name As String) As String
-    NodeText = response.SelectSingleNode("/result/" & name).Text
+    NodeText = NodeTextOf(response.documentElement, name)
+End Function
+
+' 节点级读取：批量响应里每个 result 是一台设备，读取必须相对该节点，
+' 不能再按 /result/xxx 的绝对路径取——那样只会取到第一台。
+Private Function NodeTextOf(ByVal resultNode As Object, ByVal name As String) As String
+    NodeTextOf = resultNode.SelectSingleNode(name).Text
+End Function
+
+Private Function OptionalNodeTextOf( _
+    ByVal resultNode As Object, ByVal name As String) As String
+
+    Dim node As Object
+
+    Set node = resultNode.SelectSingleNode(name)
+    If node Is Nothing Then Exit Function
+    OptionalNodeTextOf = node.Text
 End Function
 
 ' yyyy-mm-dd 文本转日期；空串、格式不符或日期不存在都返回 False
@@ -790,15 +1122,6 @@ ParseFailed:
 End Function
 
 ' 可选节点：旧版脚本或自测替身不输出该节点时返回空串，不报错
-Private Function OptionalNodeText( _
-    ByVal response As Object, ByVal name As String) As String
-
-    Dim node As Object
-    Set node = response.SelectSingleNode("/result/" & name)
-    If node Is Nothing Then Exit Function
-    OptionalNodeText = node.Text
-End Function
-
 ' 失败消息只附带脚本宿主 stderr 的第一行（脚本错误位置），不含业务数据
 ' 失败文案：标准错误有内容就带首行，否则带退出码。
 ' 退出码是区分"脚本报错"和"进程没起来"的唯一线索，空着会让现场无从下手。

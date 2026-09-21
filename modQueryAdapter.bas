@@ -126,10 +126,20 @@ Private Const HELPER_WAIT_LIMIT_SECONDS As Double = 20#
 Private mAdapterRegistry As Object ' Dictionary(adapterType -> adapterImplKey)
 
 ' ---- 时间预算状态 ----
-Private mBudgetStartTime As Double
+' 整轮查询预算只计"花在查询上的时间"：这条预算挡的是计量系统慢，不是记录单大。
+' 记录单扫描是本机 Excel 遍历单元格，再慢也会自己结束，不该把查询额度吃掉；
+' 反过来查询耗时也不计入记录单扫描预算（见
+' modDeviceExpiryRefresh.GetCalibrationScanElapsedMs）。两个预算各自只计自己
+' 那一类时间，互不侵占——共用一段墙钟时，一次慢查询会把扫描预算一并吃光。
 Private mBudgetTotalMs As Long
 Private mBudgetExpired As Boolean
 Private mBudgetStarted As Boolean
+' 查询计时段：mQueryElapsedMs 是已结束计时段的累计毫秒，mQuerySegmentStart 是
+' 当前计时段起点（仅 mQuerySegmentDepth > 0 时有效）。嵌套调用按最外层计时，
+' 不重复累计。
+Private mQueryElapsedMs As Double
+Private mQuerySegmentStart As Double
+Private mQuerySegmentDepth As Long
 
 ' ---- 共享凭据文件路径覆盖（仅供自测，避免写生产部署目录） ----
 Private mCredentialPathOverride As String
@@ -1297,6 +1307,48 @@ Public Function QueryDeviceViaAdapter( _
     Set QueryDeviceViaAdapter = queryResult
 End Function
 
+' 批量查询：真实模式把全部编号交给一个桥接子进程，握手与两层认证只做一次，
+' 各台设备复用同一会话；受控模式没有登录开销，按编号逐台走单台路径，
+' 结果形状与真实模式一致（受控查询计数口径因此不变）。
+' deviceInfoByNumber：Dictionary（键为查询编号，值为设备信息对象，可为 Nothing）。
+' 返回 Dictionary（键为查询编号，值为查询结果）；每个传入编号都必有一条结果。
+Public Function QueryDevicesViaAdapter(ByVal deviceInfoByNumber As Object) As Object
+    Dim results As Object
+    Dim deviceNumbers As Collection
+    Dim key As Variant
+
+    Set results = CreateObject("Scripting.Dictionary")
+    results.CompareMode = vbBinaryCompare
+    Set QueryDevicesViaAdapter = results
+
+    If deviceInfoByNumber Is Nothing Then Exit Function
+    If deviceInfoByNumber.Count = 0 Then Exit Function
+
+    If mAdapterRegistry Is Nothing Then
+        For Each key In deviceInfoByNumber.Keys
+            results.Add CStr(key), NotReadyQueryResult(CStr(key), _
+                DecodeU("9002,914D,5668,6CE8,518C,8868,672A,521D") & _
+                DecodeU("59CB,5316,FF0C,8BF7,5148,8C03,7528") & _
+                " InitializeQueryAdapters" & DecodeU("3002"))
+        Next key
+        Exit Function
+    End If
+
+    If mUseRealAdapters Then
+        Set deviceNumbers = New Collection
+        For Each key In deviceInfoByNumber.Keys
+            deviceNumbers.Add CStr(key)
+        Next key
+        Set QueryDevicesViaAdapter = modCalibrationBridge.QueryDevices(deviceNumbers)
+        Exit Function
+    End If
+
+    For Each key In deviceInfoByNumber.Keys
+        results.Add CStr(key), _
+            QueryDeviceViaAdapter(CStr(key), deviceInfoByNumber(key))
+    Next key
+End Function
+
 Private Function IsAdapterReady(ByVal adapterResult As Object) As Boolean
     If adapterResult Is Nothing Then Exit Function
     If Not adapterResult.Exists("AdapterStatus") Then Exit Function
@@ -1531,13 +1583,15 @@ End Function
 ' ============ 时间预算管理 ============
 
 ' 启动整轮时间预算（一轮 = 一次报告校对执行）
-' totalMs: 整轮预算毫秒数（默认 30000ms = 30s）
+' totalMs: 整轮预算毫秒数（默认 30000ms = 30s），只计查询计时段内的耗时
 ' 默认值与 modDeviceExpiryRefresh.DEFAULT_ROUND_BUDGET_MS 保持一致
 Public Sub StartRoundBudget(Optional ByVal totalMs As Long = 30000)
-    mBudgetStartTime = Timer
     mBudgetTotalMs = totalMs
     mBudgetExpired = False
     mBudgetStarted = True
+    mQueryElapsedMs = 0
+    mQuerySegmentStart = 0
+    mQuerySegmentDepth = 0
 End Sub
 
 ' 本进程是否已经启动过整轮预算
@@ -1558,12 +1612,49 @@ Public Function IsRoundBudgetExpired() As Boolean
     End If
 End Function
 
-' 获取整轮已用时间（毫秒）
+' 获取整轮已用的查询时间（毫秒）：只累计查询计时段内的耗时，
+' 计时段之外的记录单扫描、写回和界面刷新都不计入。
 Public Function GetRoundElapsedMs() As Long
+    Dim totalMs As Double
+
+    totalMs = mQueryElapsedMs
+    If mQuerySegmentDepth > 0 Then
+        totalMs = totalMs + ElapsedMsSince(mQuerySegmentStart)
+    End If
+    GetRoundElapsedMs = CLng(totalMs)
+End Function
+
+' 开始一个查询计时段：此后到 EndQuerySegment 之间的时间计入整轮查询预算。
+' 必须成对调用，查询抛错也要先合上计时段再上抛（见
+' modDeviceExpiryRefresh.QueryDeviceExpiryTimed）——计时段一直开着，
+' 之后的所有时间都会被当成查询时间。
+Public Sub BeginQuerySegment()
+    If mQuerySegmentDepth = 0 Then mQuerySegmentStart = Timer
+    mQuerySegmentDepth = mQuerySegmentDepth + 1
+End Sub
+
+' 结束当前查询计时段，把耗时累计进整轮查询预算；未开始计时段时静默返回
+Public Sub EndQuerySegment()
+    If mQuerySegmentDepth = 0 Then Exit Sub
+
+    mQuerySegmentDepth = mQuerySegmentDepth - 1
+    If mQuerySegmentDepth > 0 Then Exit Sub
+
+    mQueryElapsedMs = mQueryElapsedMs + ElapsedMsSince(mQuerySegmentStart)
+End Sub
+
+' 当前是否处在查询计时段内（供自测与诊断判断计时段是否成对合上）
+Public Function IsQuerySegmentOpen() As Boolean
+    IsQuerySegmentOpen = (mQuerySegmentDepth > 0)
+End Function
+
+' 自 startTick（Timer 值）以来的毫秒数，跨午夜按 24 小时回绕修正
+Private Function ElapsedMsSince(ByVal startTick As Double) As Double
     Dim elapsedSec As Double
-    elapsedSec = Timer - mBudgetStartTime
+
+    elapsedSec = Timer - startTick
     If elapsedSec < 0 Then elapsedSec = elapsedSec + 86400# ' 跨午夜
-    GetRoundElapsedMs = CLng(elapsedSec * 1000)
+    ElapsedMsSince = elapsedSec * 1000#
 End Function
 
 ' 获取整轮剩余预算毫秒数
@@ -1585,20 +1676,24 @@ Public Function CaptureRoundBudgetState() As Object
 
     Set state = CreateObject("Scripting.Dictionary")
     state.CompareMode = vbTextCompare
-    state("StartTime") = mBudgetStartTime
     state("TotalMs") = mBudgetTotalMs
     state("Expired") = mBudgetExpired
     state("Started") = mBudgetStarted
+    state("QueryElapsedMs") = mQueryElapsedMs
+    state("SegmentStart") = mQuerySegmentStart
+    state("SegmentDepth") = mQuerySegmentDepth
     Set CaptureRoundBudgetState = state
 End Function
 
 Public Sub RestoreRoundBudgetState(ByVal state As Object)
     If state Is Nothing Then Exit Sub
 
-    mBudgetStartTime = CDbl(state("StartTime"))
     mBudgetTotalMs = CLng(state("TotalMs"))
     mBudgetExpired = CBool(state("Expired"))
     mBudgetStarted = CBool(state("Started"))
+    mQueryElapsedMs = CDbl(state("QueryElapsedMs"))
+    mQuerySegmentStart = CDbl(state("SegmentStart"))
+    mQuerySegmentDepth = CLng(state("SegmentDepth"))
 End Sub
 
 ' 单次连接预算（默认 3s）：剩余整轮预算不足以完成一次连接时返回 True

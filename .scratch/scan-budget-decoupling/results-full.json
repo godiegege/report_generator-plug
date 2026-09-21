@@ -1,0 +1,57 @@
+[
+  {
+    "test": "RunCredentialTests",
+    "result": "PASS",
+    "elapsedMs": 6259
+  },
+  {
+    "test": "RunDeviceExpiryRefreshSelfTests",
+    "result": "PASS",
+    "elapsedMs": 6221
+  },
+  {
+    "test": "RunDeviceRefreshWorkflowSelfTests",
+    "result": "PASS",
+    "elapsedMs": 2772
+  },
+  {
+    "test": "RunReportProofreadingCacheSelfTests",
+    "result": "PASS",
+    "elapsedMs": 427
+  },
+  {
+    "test": "RunQueryCredentialSecuritySelfTests",
+    "result": "PASS",
+    "elapsedMs": 197
+  },
+  {
+    "test": "RunAdapterControlledTests",
+    "result": "PASS",
+    "elapsedMs": 1060
+  },
+  {
+    "test": "RunBudgetControlledTests",
+    "result": "PASS",
+    "elapsedMs": 1828
+  },
+  {
+    "test": "RunAdapterInfoTests",
+    "result": "PASS",
+    "elapsedMs": 524
+  },
+  {
+    "test": "RunEmbeddedBridgeScriptSelfTests",
+    "result": "PASS",
+    "elapsedMs": 664
+  },
+  {
+    "test": "RunCalibrationBridgeProcessSelfTests",
+    "result": "PASS",
+    "elapsedMs": 15960
+  },
+  {
+    "test": "RunReportPackageSeamSelfTests",
+    "result": "PASS",
+    "elapsedMs": 1795
+  }
+]

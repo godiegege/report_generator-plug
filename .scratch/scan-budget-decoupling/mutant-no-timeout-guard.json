@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunDeviceRefreshWorkflowSelfTests",
+    "result":  "FAIL: -2147219764 - 扫描未完成不得断言未识别到有效期字段（记录单里有这一列），当前行数：1",
+    "elapsedMs":  2602
+}

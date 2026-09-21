@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunEmbeddedBridgeScriptSelfTests",
+    "result":  "FAIL: -2147217960 - 批量请求未返回 results 根节点，标准输出：\u003cresult\u003e\u003cdevice\u003eQgBBAFQAQwBIAC0AMQA=\u003c/device\u003e\u003cstatus\u003eQUERY_FAILED\u003c/status\u003e\u003cdate\u003e\u003c/date\u003e\u003cmessage\u003eBOOTSTRAP_CREDENTIAL_UNAVAILABLE\u003c/message\u003e\u003cmanagement_number\u003e\u003c/management_number\u003e\u003cmatched_factory_number",
+    "elapsedMs":  539
+}

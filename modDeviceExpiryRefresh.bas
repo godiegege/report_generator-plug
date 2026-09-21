@@ -116,19 +116,49 @@ Private mSectionHeaderCache As Object
 Private mControlledQueryCount As Long
 ' DEV-RECAL 受控夹具已进到第几段校准区间：跨轮保留，由 ResetControlledRecalFixture 归零
 Private mControlledRecalStage As Long
+' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
+Private mForcedScanBudgetExpired As Boolean
 
 ' 扫描预算按"轮"计，不按"趟"计：一轮校对会对每个区段各跑一遍设备刷新扫描和
 ' 有效期校验扫描，各自重新计时会让总扫描时间随区段数线性放大，预算就形同虚设。
-' 与整轮查询预算相互独立：查询预算耗尽时扫描仍须继续，否则同轮已缓存的结果用不上。
+' 与整轮查询预算相互独立：查询预算耗尽时扫描仍须继续，否则同轮已缓存的结果用不上；
+' 反过来查询花掉的时间也不算进扫描预算（见 GetCalibrationScanElapsedMs）。
 Public Function IsCalibrationScanBudgetExpired() As Boolean
+    If mForcedScanBudgetExpired Then
+        IsCalibrationScanBudgetExpired = True
+        Exit Function
+    End If
+
+    IsCalibrationScanBudgetExpired = _
+        (GetCalibrationScanElapsedMs() >= RECORD_CALIBRATION_SCAN_BUDGET_MS)
+End Function
+
+' 本轮已用的扫描时间（毫秒）：墙钟耗时扣掉花在查询上的那一部分。
+' 两者共用一段墙钟时，一次慢查询会把扫描预算一并吃光：扫描随即在第一个单元格
+' 就判超时，headerCount 停在 0，于是"没来得及扫到有效期表头"被写成
+' "记录单里没有有效期字段"——记录单里明明有那一列，这是假阴性。
+Public Function GetCalibrationScanElapsedMs() As Long
     Dim elapsedSec As Double
+    Dim scanMs As Double
 
     EnsureScanRoundClock
     elapsedSec = Timer - mScanRoundStartTime
-    If elapsedSec < 0 Then elapsedSec = elapsedSec + 86400#
-    IsCalibrationScanBudgetExpired = _
-        (CLng(elapsedSec * 1000) >= RECORD_CALIBRATION_SCAN_BUDGET_MS)
+    If elapsedSec < 0 Then elapsedSec = elapsedSec + 86400# ' 跨午夜
+
+    scanMs = elapsedSec * 1000# - CDbl(modQueryAdapter.GetRoundElapsedMs())
+    If scanMs < 0 Then scanMs = 0
+    GetCalibrationScanElapsedMs = CLng(scanMs)
 End Function
+
+' 受控夹具：把本轮扫描预算强制判为已耗尽，供自测复现"扫描未完成"的结果登记。
+' 与 mControlledRecalStage 同一口径——跨轮保留，由自测显式关闭。
+Public Sub BeginForcedScanBudgetExpiredFixture()
+    mForcedScanBudgetExpired = True
+End Sub
+
+Public Sub EndForcedScanBudgetExpiredFixture()
+    mForcedScanBudgetExpired = False
+End Sub
 
 Private Sub EnsureScanRoundClock()
     If mScanRoundStarted Then Exit Sub
@@ -314,9 +344,14 @@ Public Function ExecuteDeviceExpiryRefresh( _
     If expiredDevices Is Nothing Then Exit Function
     If expiredDevices.Count = 0 Then Exit Function
 
-    ' 第二步：按查询编号去重，逐台查询（受整轮预算控制）
+    ' 第二步：本区段待查编号一次查完——桥接在一个子进程里复用同一会话，
+    ' 握手与两层认证只做一次；结果预填本轮缓存，下面的逐台循环照旧从缓存取。
+    PrefetchDeviceQueries expiredDevices, recordFormCategory
+
+    ' 第三步：按查询编号去重，逐台应用（受整轮预算控制）
     ' 查询编号通常就是出厂编号；RDE 区段按主机前缀归组（见 ResolveDeviceQueryNumber），
     ' 同前缀的各行共用一次查询，因此拿到同一有效期。
+    ' 预取没能覆盖到的编号（预算已耗尽、或适配器逐台失败）仍走单台路径，不静默跳过。
     For deviceIndex = 1 To expiredDevices.Count
         Set deviceInfo = expiredDevices(deviceIndex)
         deviceNumber = CStr(deviceInfo("DeviceNumber"))
@@ -339,20 +374,20 @@ Public Function ExecuteDeviceExpiryRefresh( _
                 Set queryResult = budgetCheck
                 budgetExhausted = True
             Else
-                Set queryResult = QueryDeviceExpiry(queryNumber, deviceInfo)
+                Set queryResult = QueryDeviceExpiryTimed(queryNumber, deviceInfo)
                 If queryNumber <> vbNullString And Not queryResult Is Nothing Then
                     mRoundDeviceCache.Add queryNumber, queryResult
                 End If
             End If
         End If
 
-        ' 第三步：根据查询结果执行写回和重新校验
+        ' 第四步：根据查询结果执行写回和重新校验
         Set refreshResult = ApplyDeviceRefreshResult( _
             recordWs, deviceInfo, queryResult, reportTestEnd)
 
         If budgetExhausted Then refreshResult("TimedOut") = True
 
-        ' 第四步：生成更新记录，交由校对流程按既有格式登记
+        ' 第五步：生成更新记录，交由校对流程按既有格式登记
         issues.Add BuildRefreshIssue(refreshResult)
     Next deviceIndex
 End Function
@@ -2941,6 +2976,110 @@ Public Function QueryDeviceExpiry( _
 
     Set QueryDeviceExpiry = adapterResult
 End Function
+
+' 带计时的查询：整轮查询预算只计这对括号之间的时间，记录单扫描预算也只扣这一段。
+' 两个预算的边界都划在这里，因此计时段必须一处开始、一处结束——查询抛错时同样
+' 要先合上计时段再把错误原样上抛，否则计时段一直开着，此后的扫描时间会被当成
+' 查询时间，扫描预算就再也不会到期。
+Private Function QueryDeviceExpiryTimed( _
+    ByVal deviceNumber As String, _
+    ByVal deviceInfo As Object) As Object
+
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    modQueryAdapter.BeginQuerySegment
+
+    On Error GoTo QueryRaised
+    Set QueryDeviceExpiryTimed = QueryDeviceExpiry(deviceNumber, deviceInfo)
+    On Error GoTo 0
+
+    modQueryAdapter.EndQuerySegment
+    Exit Function
+
+QueryRaised:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+    On Error GoTo 0
+    modQueryAdapter.EndQuerySegment
+    Err.Raise failureNumber, failureSource, failureText
+End Function
+
+' 带计时的批量查询：计时口径与单台查询一致，计时段一处开、一处合。
+Private Function QueryDevicesTimed(ByVal deviceInfoByNumber As Object) As Object
+    Dim failureNumber As Long
+    Dim failureSource As String
+    Dim failureText As String
+
+    modQueryAdapter.BeginQuerySegment
+
+    On Error GoTo QueryRaised
+    Set QueryDevicesTimed = modQueryAdapter.QueryDevicesViaAdapter(deviceInfoByNumber)
+    On Error GoTo 0
+
+    modQueryAdapter.EndQuerySegment
+    Exit Function
+
+QueryRaised:
+    failureNumber = Err.Number
+    failureSource = Err.Source
+    failureText = Err.Description
+    On Error GoTo 0
+    modQueryAdapter.EndQuerySegment
+    Err.Raise failureNumber, failureSource, failureText
+End Function
+
+' 批量预取：把本区段待查的编号一次交给查询适配器，结果填进本轮缓存。
+' 去重按查询编号（RDE 同一套设备共用一次查询），已在缓存里的不再查；
+' 编号为空的设备行不参与批量，由逐台路径按"未识别到设备编号"处理。
+' 预算已经耗尽时不发起批量：逐台循环里的预算检查点会按原口径登记并保留阻断。
+Private Sub PrefetchDeviceQueries( _
+    ByVal expiredDevices As Collection, _
+    ByVal recordFormCategory As String)
+
+    Dim deviceInfo As Object
+    Dim deviceIndex As Long
+    Dim queryNumber As String
+    Dim pending As Object
+    Dim batchResults As Object
+    Dim key As Variant
+
+    If expiredDevices Is Nothing Then Exit Sub
+    If expiredDevices.Count = 0 Then Exit Sub
+    If modQueryAdapter.IsRoundBudgetExpired() Then Exit Sub
+
+    ' 去重口径与本轮缓存一致（不区分大小写）：计量系统按出厂编号不区分大小写匹配
+    Set pending = CreateObject("Scripting.Dictionary")
+    pending.CompareMode = vbTextCompare
+    For deviceIndex = 1 To expiredDevices.Count
+        Set deviceInfo = expiredDevices(deviceIndex)
+        queryNumber = ResolveDeviceQueryNumber( _
+            CStr(deviceInfo("DeviceNumber")), recordFormCategory)
+        If queryNumber <> vbNullString Then
+            If Not mRoundDeviceCache.Exists(queryNumber) Then
+                If Not pending.Exists(queryNumber) Then pending.Add queryNumber, deviceInfo
+            End If
+        End If
+    Next deviceIndex
+    If pending.Count = 0 Then Exit Sub
+
+    If Not modQueryAdapter.IsAdapterInitialized() Then
+        modQueryAdapter.InitializeQueryAdapters
+    End If
+
+    Set batchResults = QueryDevicesTimed(pending)
+    If batchResults Is Nothing Then Exit Sub
+
+    For Each key In pending.Keys
+        If batchResults.Exists(CStr(key)) Then
+            If Not mRoundDeviceCache.Exists(CStr(key)) Then
+                mRoundDeviceCache.Add CStr(key), batchResults(CStr(key))
+            End If
+        End If
+    Next key
+End Sub
 
 ' 应用设备刷新结果：写回并按单元格实际值重新校验
 Private Function ApplyDeviceRefreshResult( _

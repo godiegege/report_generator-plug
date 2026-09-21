@@ -18,8 +18,11 @@ Const MAX_REQUEST_CHARS = 65536
 Const ROUND_BUDGET_CAP_MS = 30000
 Const CONNECT_TIMEOUT_MS = 3000
 Const RESPONSE_TIMEOUT_MS = 5000
-' 单次运行内两层认证的次数上限：首次 + 会话被拒后重认证一次，禁止无限重试
+' 单次认证过程内两层认证的次数上限：首次 + 会话被拒后重认证一次，禁止无限重试。
+' 认证成功后计数归零：一次运行要连查多台设备，会话中途过期时后面的设备仍须能重认证。
 Const MAX_AUTH_ATTEMPTS = 2
+' 一次运行最多处理的设备台数：请求本身已受 MAX_REQUEST_CHARS 限制，这里再挡一道
+Const MAX_BATCH_DEVICES = 256
 
 ' 设备查询：出厂编号不区分大小写的字面包含匹配；管理编号不参与匹配
 Dim DEVICE_SQL
@@ -95,12 +98,19 @@ Sub StartBudget(budgetMs)
 End Sub
 
 Function RemainingMs(limitMs)
-    Dim elapsed, remain
-    elapsed = Timer - gBudgetStart
-    If elapsed < 0 Then elapsed = elapsed + 86400
-    remain = CLng((gBudgetSec - elapsed) * 1000)
+    Dim remain
+    remain = RemainingBudgetMs()
     If remain <= 0 Then Fail "ROUND_TIMEOUT"
     RemainingMs = MinLng(limitMs, remain)
+End Function
+
+' 剩余预算（毫秒），不抛错：批量查询在每台设备之前自行判断，
+' 预算耗尽的设备逐台登记 ROUND_TIMEOUT，已经查完的设备结果照常带回。
+Function RemainingBudgetMs()
+    Dim elapsed
+    elapsed = Timer - gBudgetStart
+    If elapsed < 0 Then elapsed = elapsed + 86400
+    RemainingBudgetMs = CLng((gBudgetSec - elapsed) * 1000)
 End Function
 
 ' ==================================================================
@@ -1760,6 +1770,9 @@ Sub EnsureAuthenticatedSession(bootstrapUser, bootstrapPassword, loginName, pass
         BootstrapSession bootstrapUser, bootstrapPassword
         If AuthenticateBusinessUser(loginName, password) Then
             gAuthenticated = True
+            ' 认证成功即归零：上限约束的是"连续失败的重认证次数"，
+            ' 不是一次运行里的认证总次数——批量查询中途会话过期仍须能重新建立。
+            gAuthAttempts = 0
             Exit Sub
         End If
     Loop
@@ -1864,7 +1877,7 @@ Function RunOperation(request)
 End Function
 
 Function Execute(request)
-    Dim result, errNumber, errText, code
+    Dim result, errNumber, errText
     Set result = Nothing
     On Error Resume Next
     Set result = RunOperation(request)
@@ -1875,19 +1888,84 @@ Function Execute(request)
         Set Execute = result
         Exit Function
     End If
+    Set Execute = NewResult(request("device"), "QUERY_FAILED", "", _
+        ErrorCodeFor(errNumber, errText))
+End Function
+
+' 异常到固定错误代码的映射：单台查询与批量查询共用同一张表
+Function ErrorCodeFor(errNumber, errText)
     If errNumber = BRIDGE_ERROR Then
-        code = errText
+        ErrorCodeFor = errText
     ElseIf errNumber = -2147012894 Then
         ' ERROR_WINHTTP_TIMEOUT (12002)
-        code = "NETWORK_TIMEOUT"
+        ErrorCodeFor = "NETWORK_TIMEOUT"
     ElseIf errNumber >= -2147012896 And errNumber <= -2147012609 Then
         ' 其他 WinHTTP 错误（12xxx）
-        code = "NETWORK_ERROR"
+        ErrorCodeFor = "NETWORK_ERROR"
     Else
-        code = "RESPONSE_PARSE_FAILED"
+        ErrorCodeFor = "RESPONSE_PARSE_FAILED"
         WScript.StdErr.WriteLine "bridge internal error " & CStr(errNumber) & ": " & errText
     End If
-    Set Execute = NewResult(request("device"), "QUERY_FAILED", "", code)
+End Function
+
+' 批量准备：客户端初始化、凭据校验和两层认证对整批只做一次。
+' 这一步失败对整批成立（凭据不可用、握手被拒等），由调用方逐台登记同一个代码。
+Sub PrepareBatchSession(request)
+    Dim encodedPassword
+    InitClient request("host"), request("port"), request("budget_ms")
+    If Len(request("bootstrap_user")) = 0 Or Len(request("bootstrap_password")) = 0 Then
+        Fail "BOOTSTRAP_CREDENTIAL_UNAVAILABLE"
+    End If
+    If Len(request("user")) = 0 Or Len(request("password")) = 0 Then Fail "CREDENTIAL_UNAVAILABLE"
+    ' 本地算法未确认的密码在握手和业务用户查询之前拒绝
+    encodedPassword = EncodeBusinessPassword(request("password"))
+    encodedPassword = ""
+    EnsureAuthenticatedSession request("bootstrap_user"), request("bootstrap_password"), _
+        request("user"), request("password")
+End Sub
+
+' 批量执行：握手与两层认证只做一次，其后各台设备共用同一会话依次查询。
+' 单台设备自身的失败只归它自己，后面的设备继续查；预算耗尽的设备登记 ROUND_TIMEOUT。
+Function ExecuteBatch(request)
+    Dim devices, results(), i, errNumber, errText, code, result
+    devices = request("devices")
+    ReDim results(UBound(devices))
+
+    Set result = Nothing
+    On Error Resume Next
+    PrepareBatchSession request
+    errNumber = Err.Number
+    errText = Err.Description
+    On Error GoTo 0
+    If errNumber <> 0 Then
+        code = ErrorCodeFor(errNumber, errText)
+        For i = 0 To UBound(devices)
+            Set results(i) = NewResult(devices(i), "QUERY_FAILED", "", code)
+        Next
+        ExecuteBatch = results
+        Exit Function
+    End If
+
+    For i = 0 To UBound(devices)
+        If RemainingBudgetMs() <= 0 Then
+            Set results(i) = NewResult(devices(i), "QUERY_FAILED", "", "ROUND_TIMEOUT")
+        Else
+            Set result = Nothing
+            On Error Resume Next
+            Set result = QueryDevice(devices(i), request("bootstrap_user"), _
+                request("bootstrap_password"), request("user"), request("password"))
+            errNumber = Err.Number
+            errText = Err.Description
+            On Error GoTo 0
+            If errNumber = 0 And Not result Is Nothing Then
+                Set results(i) = result
+            Else
+                Set results(i) = NewResult(devices(i), "QUERY_FAILED", "", _
+                    ErrorCodeFor(errNumber, errText))
+            End If
+        End If
+    Next
+    ExecuteBatch = results
 End Function
 
 ' ==================================================================
@@ -1932,6 +2010,16 @@ Function ResultXml(result)
         "</result>"
 End Function
 
+' 批量结果 XML：根节点 results，内含与请求同序的 result 列表
+Function ResultsXml(results)
+    Dim i, s
+    s = "<results>"
+    For i = 0 To UBound(results)
+        s = s & ResultXml(results(i))
+    Next
+    ResultsXml = s & "</results>"
+End Function
+
 Function ElementText(doc, name)
     Dim node
     Set node = doc.documentElement.selectSingleNode(name)
@@ -1950,6 +2038,8 @@ Function NewRequest()
     r("port") = ""
     r("budget_ms") = ROUND_BUDGET_CAP_MS
     r("operation") = "query"
+    r("devices") = Array()
+    r("batch") = False
     Set NewRequest = r
 End Function
 
@@ -1960,7 +2050,7 @@ End Function
 '   <host>..</host><port>..</port><budget_ms>..</budget_ms><operation>query|probe</operation></request>
 ' bootstrap_* 是握手用的接入凭据，user/password 是业务账号；业务密码只在本进程内比对。
 Function ReadStdinRequest()
-    Dim text, doc, request, budget
+    Dim text, doc, request, budget, deviceNodes, deviceList(), i
     Set request = NewRequest()
     text = ""
     ' 标准输入为空时 ReadAll 会报“超出文件尾”，按无效请求处理
@@ -2007,6 +2097,33 @@ Function ReadStdinRequest()
         Exit Function
     End If
     On Error GoTo 0
+
+    ' devices/device 列表存在即按批量处理；device 单节点仍保留（与旧请求同形，
+    ' 批量请求里它等于列表首项），两者都在时以列表为准。
+    Set deviceNodes = doc.documentElement.selectNodes("devices/device")
+    If deviceNodes.length > 0 Then
+        If deviceNodes.length > MAX_BATCH_DEVICES Then
+            request("operation") = "invalid"
+            Set ReadStdinRequest = request
+            Exit Function
+        End If
+        ReDim deviceList(deviceNodes.length - 1)
+        On Error Resume Next
+        For i = 0 To deviceNodes.length - 1
+            deviceList(i) = Utf16Base64ToString(deviceNodes.item(i).text)
+        Next
+        If Err.Number <> 0 Then
+            Err.Clear
+            On Error GoTo 0
+            request("operation") = "invalid"
+            Set ReadStdinRequest = request
+            Exit Function
+        End If
+        On Error GoTo 0
+        request("devices") = deviceList
+        request("batch") = True
+    End If
+
     request("host") = Trim(ElementText(doc, "host"))
     request("port") = Trim(ElementText(doc, "port"))
     budget = Trim(ElementText(doc, "budget_ms"))
@@ -2093,11 +2210,15 @@ Sub Main()
     End If
     Set request = ReadStdinRequest()
     If request("operation") = "invalid" Then
+        ' 请求本身不可用：只回一条结果，调用方按"整批失败"套到每台设备上
         Set result = NewResult(request("device"), "QUERY_FAILED", "", "CONFIG_INVALID")
+        WScript.StdOut.Write ResultXml(result)
+    ElseIf request("batch") And request("operation") = "query" Then
+        WScript.StdOut.Write ResultsXml(ExecuteBatch(request))
     Else
         Set result = Execute(request)
+        WScript.StdOut.Write ResultXml(result)
     End If
-    WScript.StdOut.Write ResultXml(result)
 End Sub
 
 Main

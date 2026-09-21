@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunBudgetControlledTests",
+    "result":  "FAIL: -2147218003 - 查询计时段内的耗时必须消耗整轮查询预算",
+    "elapsedMs":  1244
+}

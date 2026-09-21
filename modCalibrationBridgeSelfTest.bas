@@ -16,6 +16,18 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     Dim failDevice As String
     Dim callLog As String
     Dim callsBefore As Long
+    Dim legacyDevice As String
+    Dim legacyOkDevice As String
+    Dim budgetDevice As String
+    Dim hangDevice As String
+    Dim bulkInfos As Object
+    Dim bulkIndex As Long
+    Dim expectedCalls As Long
+    Dim probeResult As String
+    Dim probeStart As Double
+    Dim probeElapsedMs As Double
+    Dim batchInfos As Object
+    Dim batchResults As Object
 
     On Error GoTo Failed
     keys = Array("Script", "Host", "Port")
@@ -35,29 +47,84 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
     tempScript = fileSystem.BuildPath(fileSystem.GetSpecialFolder(2), _
         Replace(fileSystem.GetTempName, ".tmp", ".vbs"))
     callLog = tempScript & ".calls"
+    legacyDevice = modQueryAdapter.ToBase64Unicode("LEGACY")
+    legacyOkDevice = modQueryAdapter.ToBase64Unicode("LEGACY-OK")
+    budgetDevice = modQueryAdapter.ToBase64Unicode("BUDGET")
+    hangDevice = modQueryAdapter.ToBase64Unicode("HANG")
     Set output = fileSystem.CreateTextFile(tempScript, True, False)
     output.WriteLine "Option Explicit"
-    output.WriteLine "Dim doc, d, u, b, node, status, dt, msg, fso"
-    ' 每启动一次进程就追加一行，VBA 侧据此断言缺凭据时没有启动子进程
+    output.WriteLine "Dim doc, d, u, b, node, nodes, i, fso, out, bm, hang"
+    ' 每启动一次进程就追加一行，VBA 侧据此断言缺凭据时没有启动子进程，
+    ' 以及批量查询多台设备只启动一次
     output.WriteLine "Set fso = CreateObject(""Scripting.FileSystemObject"")"
     output.WriteLine "fso.OpenTextFile(""" & callLog & """, 8, True).WriteLine ""call"""
     output.WriteLine "Set doc = CreateObject(""MSXML2.DOMDocument.6.0"")"
     output.WriteLine "doc.async = False"
     output.WriteLine "doc.loadXML WScript.StdIn.ReadAll"
-    output.WriteLine "d = doc.documentElement.selectSingleNode(""device"").text"
     output.WriteLine "u = doc.documentElement.selectSingleNode(""user"").text"
     output.WriteLine "Set node = doc.documentElement.selectSingleNode(""bootstrap_user"")"
     output.WriteLine "If node Is Nothing Then b = """" Else b = node.text"
-    output.WriteLine "status = ""QUERY_SUCCESS"": dt = ""2027-05-29"": msg = """""
-    output.WriteLine "If b = """" Or b = u Then status = ""QUERY_FAILED"": " & _
+    ' 回显收到的业务预算，VBA 侧据此断言子脚本的截止时间早于父进程的强杀截止时间
+    output.WriteLine "Set node = doc.documentElement.selectSingleNode(""budget_ms"")"
+    output.WriteLine "If node Is Nothing Then bm = """" Else bm = node.text"
+    ' 连接探测挂住不退：用于验证父进程的预算看门狗自己收手，不必等 cscript //T 兜底
+    output.WriteLine "Set node = doc.documentElement.selectSingleNode(""operation"")"
+    output.WriteLine "If Not node Is Nothing Then"
+    output.WriteLine "  If node.text = ""probe"" Then WScript.Sleep 60000"
+    output.WriteLine "End If"
+    output.WriteLine "Set nodes = doc.documentElement.selectNodes(""devices/device"")"
+    output.WriteLine "If nodes.length = 0 Then"
+    output.WriteLine "  d = doc.documentElement.selectSingleNode(""device"").text"
+    output.WriteLine "  WScript.StdOut.Write ResultFor(d, u, b, True)"
+    ' LEGACY / LEGACY-OK：替身按旧形状只回一条 result，用于钉住
+    ' 「整批性失败套到每台设备、单台成功不得外溢」两条规则
+    output.WriteLine "ElseIf nodes.item(0).text = """ & legacyDevice & """ Then"
+    output.WriteLine "  WScript.StdOut.Write ""<result><device>"" & nodes.item(0).text & " & _
+        """</device><status>QUERY_FAILED</status><date></date>"" & " & _
+        """<message>CONFIG_INVALID</message></result>"""
+    output.WriteLine "ElseIf nodes.item(0).text = """ & legacyOkDevice & """ Then"
+    output.WriteLine "  WScript.StdOut.Write ""<result><device>"" & nodes.item(0).text & " & _
+        """</device><status>QUERY_SUCCESS</status><date>2027-05-29</date>"" & " & _
+        """<message></message></result>"""
+    output.WriteLine "Else"
+    output.WriteLine "  hang = False"
+    output.WriteLine "  For i = 0 To nodes.length - 1"
+    output.WriteLine "    If nodes.item(i).text = """ & hangDevice & """ Then hang = True"
+    output.WriteLine "  Next"
+    output.WriteLine "  out = ""<results>"""
+    ' HANG：模拟预算在批量中途耗尽——已经查完的设备照常写出，最后一台留空，
+    ' 然后挂住不退等父进程强杀。写出的结果必须照常带回，留空的那台才记 ROUND_TIMEOUT。
+    output.WriteLine "  If hang Then"
+    output.WriteLine "    For i = 0 To nodes.length - 2"
+    output.WriteLine "      out = out & ResultFor(nodes.item(i).text, u, b, False)"
+    output.WriteLine "    Next"
+    output.WriteLine "    WScript.StdOut.Write out & ""</results>"""
+    output.WriteLine "    WScript.Sleep 60000"
+    output.WriteLine "  End If"
+    ' 台数多时不再补零碎填充：切批用例一次几百台，填充只会把响应撑到几兆
+    output.WriteLine "  For i = 0 To nodes.length - 1"
+    output.WriteLine "    out = out & ResultFor(nodes.item(i).text, u, b, nodes.length <= 8)"
+    output.WriteLine "  Next"
+    output.WriteLine "  WScript.StdOut.Write out & ""</results>"""
+    output.WriteLine "End If"
+    output.WriteLine "Function ResultFor(d, u, b, pad)"
+    output.WriteLine "  Dim status, dt, msg, tail"
+    output.WriteLine "  status = ""QUERY_SUCCESS"": dt = ""2027-05-29"": msg = """""
+    output.WriteLine "  If b = """" Or b = u Then status = ""QUERY_FAILED"": " & _
         "dt = """": msg = ""BOOTSTRAP_NOT_SEPARATE"""
-    output.WriteLine "If d = """ & failDevice & """ Then status = ""QUERY_FAILED"": " & _
+    output.WriteLine "  If d = """ & failDevice & """ Then status = ""QUERY_FAILED"": " & _
         "dt = """": msg = ""AUTH_REJECTED"""
-    output.WriteLine "If u = """" Then status = ""QUERY_FAILED"": dt = """": " & _
+    output.WriteLine "  If d = """ & budgetDevice & """ Then status = ""QUERY_FAILED"": " & _
+        "dt = """": msg = ""BUDGET_"" & bm"
+    output.WriteLine "  If u = """" Then status = ""QUERY_FAILED"": dt = """": " & _
         "msg = ""CREDENTIAL_UNAVAILABLE"""
-    output.WriteLine "WScript.StdOut.Write ""<result><device>"" & d & ""</device><status>"" & " & _
+    output.WriteLine "  tail = """""
+    output.WriteLine "  If pad Then tail = ""<padding>"" & String(8192, ""x"") & " & _
+        """</padding>"""
+    output.WriteLine "  ResultFor = ""<result><device>"" & d & ""</device><status>"" & " & _
         "status & ""</status><date>"" & dt & ""</date><message>"" & msg & " & _
-        """</message><padding>"" & String(8192, ""x"") & ""</padding></result>"""
+        """</message>"" & tail & ""</result>"""
+    output.WriteLine "End Function"
     output.Close
 
     modCalibrationBridge.ConfigureCalibrationBridge tempScript, "localhost", 8081
@@ -92,6 +159,182 @@ Public Function RunCalibrationBridgeProcessSelfTests() As String
         Err.Raise vbObjectError + 3514, , "进程认证失败未保留失败状态：" & _
             CStr(result("Status")) & "/" & CStr(result("ErrorCode")) & "/" & _
             CStr(result("ErrorMessage"))
+    End If
+
+    ' 3b. 批量查询：多台设备只启动一次子进程（握手与两层认证因此只做一次），
+    '     各台设备各得其结果，单台失败不影响同批其余设备。
+    callsBefore = BridgeCallCount(fileSystem, callLog)
+    Set batchInfos = CreateObject("Scripting.Dictionary")
+    batchInfos.CompareMode = vbBinaryCompare
+    batchInfos.Add "B-001", Nothing
+    batchInfos.Add "FAIL", Nothing
+    batchInfos.Add "B-003", Nothing
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(batchInfos)
+    If BridgeCallCount(fileSystem, callLog) <> callsBefore + 1 Then
+        Err.Raise vbObjectError + 3550, , "批量查询 3 台设备必须只启动一次桥接子进程，实测启动 " & _
+            CStr(BridgeCallCount(fileSystem, callLog) - callsBefore) & " 次。"
+    End If
+    If batchResults.Count <> 3 Then
+        Err.Raise vbObjectError + 3551, , "批量查询必须逐台回结果，实测 " & _
+            CStr(batchResults.Count) & " 条。"
+    End If
+    If CStr(batchResults("B-001")("Status")) <> modDeviceExpiryRefresh.QS_SUCCESS Or _
+       CStr(batchResults("B-003")("Status")) <> modDeviceExpiryRefresh.QS_SUCCESS Then
+        Err.Raise vbObjectError + 3552, , "同批内正常设备必须各自返回成功。"
+    End If
+    If CDate(batchResults("B-003")("ValidDate")) <> DateSerial(2027, 5, 29) Then
+        Err.Raise vbObjectError + 3553, , "批量结果必须按设备各自解析日期。"
+    End If
+    If CStr(batchResults("FAIL")("ErrorCode")) <> "AUTH_REJECTED" Then
+        Err.Raise vbObjectError + 3554, , "同批内单台失败必须保留自己的错误码：" & _
+            CStr(batchResults("FAIL")("ErrorCode"))
+    End If
+
+    ' 3c. 桥接只回一条结果时：失败对整批成立（会话建立之前就失败的形状）
+    Set batchInfos = CreateObject("Scripting.Dictionary")
+    batchInfos.CompareMode = vbBinaryCompare
+    batchInfos.Add "LEGACY", Nothing
+    batchInfos.Add "LEGACY-2", Nothing
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(batchInfos)
+    If CStr(batchResults("LEGACY")("ErrorCode")) <> "CONFIG_INVALID" Or _
+       CStr(batchResults("LEGACY-2")("ErrorCode")) <> "CONFIG_INVALID" Then
+        Err.Raise vbObjectError + 3555, , "单条失败结果必须套到同批每台设备上：" & _
+            CStr(batchResults("LEGACY")("ErrorCode")) & "/" & _
+            CStr(batchResults("LEGACY-2")("ErrorCode"))
+    End If
+
+    ' 3d. 反向：单条成功结果只认它自己那台设备，绝不外溢到没查过的设备
+    Set batchInfos = CreateObject("Scripting.Dictionary")
+    batchInfos.CompareMode = vbBinaryCompare
+    batchInfos.Add "LEGACY-OK", Nothing
+    batchInfos.Add "LEGACY-OTHER", Nothing
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(batchInfos)
+    If CStr(batchResults("LEGACY-OK")("Status")) <> modDeviceExpiryRefresh.QS_SUCCESS Then
+        Err.Raise vbObjectError + 3556, , "单条成功结果必须归到它自己那台设备。"
+    End If
+    If CStr(batchResults("LEGACY-OTHER")("Status")) = modDeviceExpiryRefresh.QS_SUCCESS Then
+        Err.Raise vbObjectError + 3557, , "一台设备的成功结果不得套到同批其他设备上。"
+    End If
+    If CStr(batchResults("LEGACY-OTHER")("ErrorCode")) <> "BRIDGE_FAILED" Then
+        Err.Raise vbObjectError + 3558, , "桥接没有回结果的设备必须按桥接失败记：" & _
+            CStr(batchResults("LEGACY-OTHER")("ErrorCode"))
+    End If
+
+    ' 3e. 交给子脚本的业务截止时间必须早于父进程的强杀截止时间。
+    '     子脚本在自己的预算末尾才把整批结果一次性写出，两个截止时间相同的话，
+    '     结果还没写完进程就被杀了，已经查到的设备也会被当成整轮超时。
+    If modCalibrationBridge.ScriptBudgetMsForSelfTest(30000) >= 30000 Then
+        Err.Raise vbObjectError + 3560, , _
+            "交给子脚本的业务截止时间必须早于父进程的强杀截止时间。"
+    End If
+    If modCalibrationBridge.ScriptBudgetMsForSelfTest(0) < 0 Then
+        Err.Raise vbObjectError + 3561, , "剩余预算不足一段宽限时业务截止时间不得为负。"
+    End If
+    modQueryAdapter.StartRoundBudget 30000
+    Set batchInfos = CreateObject("Scripting.Dictionary")
+    batchInfos.CompareMode = vbBinaryCompare
+    batchInfos.Add "BUDGET", Nothing
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(batchInfos)
+    If CStr(batchResults("BUDGET")("ErrorCode")) <> "BUDGET_" & _
+        CStr(modCalibrationBridge.ScriptBudgetMsForSelfTest(30000)) Then
+        Err.Raise vbObjectError + 3562, , "请求里的业务预算不是扣掉序列化宽限后的口径：" & _
+            CStr(batchResults("BUDGET")("ErrorCode"))
+    End If
+
+    ' 3f. 预算在批量中途耗尽：替身写出已经查完的设备后挂住不退，等父进程的预算
+    '     看门狗强杀。已经写出的结果必须照常带回，只有没写出的那台才记 ROUND_TIMEOUT。
+    Set batchInfos = CreateObject("Scripting.Dictionary")
+    batchInfos.CompareMode = vbBinaryCompare
+    batchInfos.Add "T-001", Nothing
+    batchInfos.Add "HANG", Nothing
+    batchInfos.Add "T-003", Nothing
+    ' 预算要真的走表才会到期：计时段之外的时间一律不计（见 modQueryAdapter.GetRoundElapsedMs）
+    modQueryAdapter.StartRoundBudget 3500
+    modQueryAdapter.BeginQuerySegment
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(batchInfos)
+    modQueryAdapter.EndQuerySegment
+    If CStr(batchResults("T-001")("Status")) <> modDeviceExpiryRefresh.QS_SUCCESS Or _
+       CStr(batchResults("HANG")("Status")) <> modDeviceExpiryRefresh.QS_SUCCESS Then
+        Err.Raise vbObjectError + 3563, , "强杀之前已经写出的结果必须照常带回：" & _
+            CStr(batchResults("T-001")("ErrorCode")) & "/" & _
+            CStr(batchResults("HANG")("ErrorCode"))
+    End If
+    If CStr(batchResults("T-003")("ErrorCode")) <> "ROUND_TIMEOUT" Then
+        Err.Raise vbObjectError + 3564, , "没能写出结果的设备必须逐台登记 ROUND_TIMEOUT：" & _
+            CStr(batchResults("T-003")("ErrorCode"))
+    End If
+
+    ' 3g. 超过协议台数上限（桥接的 MAX_BATCH_DEVICES = 256）时必须按容量切批：
+    '     一次把全部设备发出去会被整批判 CONFIG_INVALID，一台也查不成。
+    modQueryAdapter.StartRoundBudget 30000
+    Set bulkInfos = CreateObject("Scripting.Dictionary")
+    bulkInfos.CompareMode = vbBinaryCompare
+    For bulkIndex = 1 To 300
+        bulkInfos.Add "BULK-" & Format$(bulkIndex, "000"), Nothing
+    Next bulkIndex
+    callsBefore = BridgeCallCount(fileSystem, callLog)
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(bulkInfos)
+    expectedCalls = BridgeCallCount(fileSystem, callLog) - callsBefore
+    If expectedCalls <> 2 Then
+        Err.Raise vbObjectError + 3565, , "300 台设备必须按 256 台上限切成 2 批，实测启动 " & _
+            CStr(expectedCalls) & " 次。"
+    End If
+    If batchResults.Count <> 300 Then
+        Err.Raise vbObjectError + 3566, , "切批后每台设备都要有结果，实测 " & _
+            CStr(batchResults.Count) & " 条。"
+    End If
+    For bulkIndex = 1 To 300
+        If CStr(batchResults("BULK-" & Format$(bulkIndex, "000"))("Status")) <> _
+            modDeviceExpiryRefresh.QS_SUCCESS Then
+            Err.Raise vbObjectError + 3567, , "切批后不得出现整批失败（第 " & _
+                CStr(bulkIndex) & " 台）：" & _
+                CStr(batchResults("BULK-" & Format$(bulkIndex, "000"))("ErrorCode"))
+        End If
+    Next bulkIndex
+
+    ' 3h. 请求长度上限（桥接的 MAX_REQUEST_CHARS = 65536）与台数上限同属协议容量：
+    '     编号异常长时按台数切出来的批仍会超长，必须对半再拆，不能整批判 CONFIG_INVALID。
+    Set batchInfos = CreateObject("Scripting.Dictionary")
+    batchInfos.CompareMode = vbBinaryCompare
+    batchInfos.Add String$(10000, "A"), Nothing
+    batchInfos.Add String$(10000, "B"), Nothing
+    callsBefore = BridgeCallCount(fileSystem, callLog)
+    Set batchResults = modQueryAdapter.QueryDevicesViaAdapter(batchInfos)
+    expectedCalls = BridgeCallCount(fileSystem, callLog) - callsBefore
+    If expectedCalls <> 2 Then
+        Err.Raise vbObjectError + 3568, , "超长请求必须对半拆开分别发出，实测启动 " & _
+            CStr(expectedCalls) & " 次。"
+    End If
+    If CStr(batchResults(String$(10000, "A"))("Status")) <> _
+        modDeviceExpiryRefresh.QS_SUCCESS Or _
+       CStr(batchResults(String$(10000, "B"))("Status")) <> _
+        modDeviceExpiryRefresh.QS_SUCCESS Then
+        Err.Raise vbObjectError + 3569, , "拆开后每台设备都必须各自返回成功：" & _
+            CStr(batchResults(String$(10000, "A"))("ErrorCode")) & "/" & _
+            CStr(batchResults(String$(10000, "B"))("ErrorCode"))
+    End If
+
+    ' 3i. 连接探测同样受探测预算控制：替身挂住不退时，父进程的预算看门狗要自己收手
+    '     并返回 ROUND_TIMEOUT，不能一直等到脚本宿主 //T 的兜底超时（预算 + 5 秒）。
+    '     探测不属于校对轮次，结束后整份预算状态要按探测前的快照还原。
+    modQueryAdapter.StartRoundBudget 30000
+    probeStart = Timer
+    probeResult = modCalibrationBridge.ProbeCalibrationService()
+    probeElapsedMs = (Timer - probeStart) * 1000#
+    If probeElapsedMs < 0 Then probeElapsedMs = probeElapsedMs + 86400000#
+    If probeResult <> "QUERY_FAILED ROUND_TIMEOUT" Then
+        Err.Raise vbObjectError + 3570, , "探测挂死时必须按整轮超时收手：" & probeResult
+    End If
+    If probeElapsedMs > 12000# Then
+        Err.Raise vbObjectError + 3571, , "探测没有受预算控制，等到了脚本宿主的兜底超时：" & _
+            CStr(CLng(probeElapsedMs)) & "ms"
+    End If
+    If modQueryAdapter.IsQuerySegmentOpen() Then
+        Err.Raise vbObjectError + 3572, , "探测结束后查询计时段必须已经合上。"
+    End If
+    If modQueryAdapter.GetRoundTotalBudgetMs() <> 30000 Then
+        Err.Raise vbObjectError + 3573, , "探测结束后必须还原探测前的整轮预算：" & _
+            CStr(modQueryAdapter.GetRoundTotalBudgetMs())
     End If
 
     ' 4. 凭据不可用时 VBA 直接返回 CREDENTIAL_UNAVAILABLE，不启动子进程。
@@ -270,6 +513,27 @@ Public Function RunEmbeddedBridgeScriptSelfTests() As String
             "释放出的脚本未能正常执行，标准输出：" & Left$(stdOutText, 200)
     End If
 
+    ' 3b. 真实脚本的批量形状（全程不联网）：缺接入账号时在建立会话之前就失败，
+    '     必须回 results 根节点并逐台各一条结果，而不是只回一条把其余设备丢掉。
+    Set process = shell.Exec(Chr$(34) & Environ$("SystemRoot") & _
+        "\System32\cscript.exe" & Chr$(34) & " //NoLogo //E:VBScript //T:20 " & _
+        Chr$(34) & scriptPath & Chr$(34))
+    process.StdIn.Write OfflineBatchRequestXml()
+    process.StdIn.Close
+    stdOutText = process.StdOut.ReadAll
+    If InStr(1, stdOutText, "<results>", vbTextCompare) = 0 Then
+        Err.Raise vbObjectError + 3544, , _
+            "批量请求未返回 results 根节点，标准输出：" & Left$(stdOutText, 200)
+    End If
+    If CountOccurrences(stdOutText, "<result>") <> 3 Then
+        Err.Raise vbObjectError + 3545, , "批量请求必须逐台各回一条结果，实测 " & _
+            CStr(CountOccurrences(stdOutText, "<result>")) & " 条。"
+    End If
+    If CountOccurrences(stdOutText, "BOOTSTRAP_CREDENTIAL_UNAVAILABLE") <> 3 Then
+        Err.Raise vbObjectError + 3546, , _
+            "整批性失败必须逐台登记，标准输出：" & Left$(stdOutText, 300)
+    End If
+
     ' 4. 已部署副本优先于内嵌副本：配置一个占位脚本后必须解析到它
     placeholderPath = fileSystem.BuildPath(fileSystem.GetSpecialFolder(2), _
         Replace(fileSystem.GetTempName, ".tmp", ".vbs"))
@@ -325,6 +589,33 @@ Cleanup:
     SafeCloseTextStream placeholderFile
     SafeDeleteFile placeholderPath
     If saved Then RestoreBridgeSettings keys, oldValues
+End Function
+
+' 离线批量请求：三台设备、空凭据。桥接在握手之前就会判定接入账号缺失，
+' 因此不会发出任何网络请求，但仍必须按批量形状逐台回结果。
+Private Function OfflineBatchRequestXml() As String
+    Dim xml As String
+    Dim i As Long
+
+    xml = "<request><device>" & _
+        modQueryAdapter.ToBase64Unicode("BATCH-1") & "</device>" & _
+        "<bootstrap_user></bootstrap_user><bootstrap_password></bootstrap_password>" & _
+        "<user></user><password></password>" & _
+        "<host>localhost</host><port>8081</port>" & _
+        "<budget_ms>3000</budget_ms><operation>query</operation><devices>"
+    For i = 1 To 3
+        xml = xml & "<device>" & _
+            modQueryAdapter.ToBase64Unicode("BATCH-" & CStr(i)) & "</device>"
+    Next i
+    OfflineBatchRequestXml = xml & "</devices></request>"
+End Function
+
+' 子串出现次数：批量响应要数 result 条数，断言与失败消息共用同一个计数
+Private Function CountOccurrences( _
+    ByVal text As String, ByVal token As String) As Long
+
+    If Len(token) = 0 Then Exit Function
+    CountOccurrences = (Len(text) - Len(Replace(text, token, ""))) \ Len(token)
 End Function
 
 ' DeleteSetting 在键或节不存在时抛运行时错误 5，这里按"不存在即已删除"处理

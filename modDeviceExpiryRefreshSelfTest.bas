@@ -1749,6 +1749,8 @@ End Function
 ' 时间预算验证（验收条件 5：连接 3s、响应 5s、整轮 30s）
 Public Function RunBudgetControlledTests() As String
     Dim budgetCheck As Object
+    Dim scanElapsedBefore As Long
+    Dim scanElapsedAfter As Long
 
     On Error GoTo TestFailed
 
@@ -1785,6 +1787,38 @@ Public Function RunBudgetControlledTests() As String
 
     ' ---- B6：等待不超过剩余预算 ----
     AssertTest modQueryAdapter.WaitWithinBudget(20), "预算充足时等待应返回 True"
+
+    ' ---- B7：整轮查询预算只计查询时间 ----
+    ' 这条预算挡的是计量系统慢，不是记录单大：一次查询都没发起时，
+    ' 墙钟流逝不得消耗预算，否则慢工作簿会在首次查询前就被判为预算耗尽。
+    modQueryAdapter.StartRoundBudget 400
+    BusyWaitMs 600
+    AssertTest Not modQueryAdapter.IsRoundBudgetExpired(), _
+        "未发起查询时，墙钟流逝不得消耗整轮查询预算"
+    modQueryAdapter.BeginQuerySegment
+    BusyWaitMs 600
+    modQueryAdapter.EndQuerySegment
+    AssertTest Not modQueryAdapter.IsQuerySegmentOpen(), _
+        "查询计时段必须成对合上，否则此后的时间都会被当成查询时间"
+    AssertTest modQueryAdapter.IsRoundBudgetExpired(), _
+        "查询计时段内的耗时必须消耗整轮查询预算"
+
+    ' ---- B8：查询耗时不得计入记录单扫描预算 ----
+    ' 两者共用一段墙钟时，一次慢查询会把扫描预算一并吃光：扫描随即在第一个
+    ' 单元格就判超时，headerCount 停在 0，"没来得及扫到有效期表头"于是被写成
+    ' "记录单里没有有效期字段"——记录单里明明有那一列，这是假阴性。
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    scanElapsedBefore = modDeviceExpiryRefresh.GetCalibrationScanElapsedMs()
+    modQueryAdapter.BeginQuerySegment
+    BusyWaitMs 600
+    modQueryAdapter.EndQuerySegment
+    scanElapsedAfter = modDeviceExpiryRefresh.GetCalibrationScanElapsedMs()
+    AssertTest modQueryAdapter.GetRoundElapsedMs() >= 500, _
+        "查询计时段内的 600ms 必须计入整轮查询预算，当前：" & _
+        CStr(modQueryAdapter.GetRoundElapsedMs()) & "ms"
+    AssertTest scanElapsedAfter - scanElapsedBefore < 300, _
+        "查询耗时不得计入记录单扫描预算，扫描时钟多走了 " & _
+        CStr(scanElapsedAfter - scanElapsedBefore) & "ms"
 
     RunBudgetControlledTests = "PASS"
     Exit Function
@@ -2378,6 +2412,21 @@ Private Function CreateResultSheet(ByVal wb As Workbook) As Worksheet
     ws.Range("A1:J1").Font.Bold = True
     Set CreateResultSheet = ws
 End Function
+
+' 墙钟等待：不走 modQueryAdapter.WaitWithinBudget（那一支自带预算判定），
+' 预算用例要的正是"时间确实流逝了"这件事本身。
+Private Sub BusyWaitMs(ByVal waitMs As Long)
+    Dim startTick As Double
+    Dim elapsedMs As Double
+
+    startTick = Timer
+    Do
+        elapsedMs = (Timer - startTick) * 1000#
+        If elapsedMs < 0 Then elapsedMs = elapsedMs + 86400000# ' 跨午夜
+        If elapsedMs >= waitMs Then Exit Do
+        DoEvents
+    Loop
+End Sub
 
 Private Sub AssertTest(ByVal condition As Boolean, ByVal messageText As String)
     If Not condition Then

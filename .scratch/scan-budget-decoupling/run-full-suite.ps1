@@ -16,6 +16,23 @@ $watchdog = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList
     '-NoProfile','-ExecutionPolicy','Bypass','-File', $watchdogScript,
     '-PidFile', $pidFile, '-StopFile', $stopFile, '-LogFile', $dlgLog)
 
+# 桥接配置兜底还原：自测入口会把 Script/Host/Port 临时改成替身脚本 + localhost，
+# 正常情况下由 VBA 的 Cleanup 还原。Excel 崩溃、被强杀或自测中途编译失败时 Cleanup
+# 不会跑，配置就留在注册表里；更坏的是下一次自测会把这份被污染的值当成"原值"再还原，
+# 于是它一直粘着，之后的真实校对都在查替身脚本和不存在的 localhost:8081，
+# 表现为设备查询 ROUND_TIMEOUT。因此这里在 Excel 之外再兜一道，无论如何都还原。
+$bridgeKey = 'HKCU:\Software\VB and VBA Program Settings\EmissionReport\CalibrationBridge'
+$bridgeNames = @('Script', 'Host', 'Port')
+$bridgeKeyExisted = Test-Path $bridgeKey
+$bridgeSaved = @{}
+foreach ($n in $bridgeNames) {
+    $v = $null
+    if ($bridgeKeyExisted) {
+        $v = (Get-ItemProperty -Path $bridgeKey -Name $n -ErrorAction SilentlyContinue).$n
+    }
+    $bridgeSaved[$n] = $v
+}
+
 $results = [Collections.Generic.List[object]]::new()
 $excel = New-Object -ComObject Excel.Application
 $book = $null
@@ -70,6 +87,17 @@ try {
     Write-Host "FATAL: $($_.Exception.Message)"
     $results.Add([pscustomobject]@{ test='FATAL'; result="$($_.Exception.Message)"; elapsedMs=0 })
 } finally {
+    if ($bridgeKeyExisted) {
+        foreach ($n in $bridgeNames) {
+            if ($null -eq $bridgeSaved[$n]) {
+                Remove-ItemProperty -Path $bridgeKey -Name $n -ErrorAction SilentlyContinue
+            } else {
+                Set-ItemProperty -Path $bridgeKey -Name $n -Value $bridgeSaved[$n]
+            }
+        }
+    } elseif (Test-Path $bridgeKey) {
+        Remove-Item -Path $bridgeKey -Recurse -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $book) { try { $book.Close($false) } catch {} }
     try { $excel.Quit() } catch {}
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel)

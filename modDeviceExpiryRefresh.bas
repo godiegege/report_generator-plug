@@ -2548,6 +2548,61 @@ Private Function IsCalibrationHeaderText( _
     End If
 End Function
 
+' 两条扫描路径共用设备表边界：下一个同列有效期表头开始新表；其前只有带设备名的
+' 有效期/疑似日期填写才延长本表。空白、普通测量值和隐藏行不表示设备遗漏。
+' 表头行右侧不属于设备数据行，所以打印区更宽本身不构成扫描截断。
+' 越界检查同样计入扫描预算；未检查完只能报扫描超时，不能推断没有遗漏。
+Public Sub ResolveCalibrationScanWindow( _
+    ByVal ws As Worksheet, ByVal headerCell As Range, _
+    ByVal sectionEndRow As Long, ByVal sectionLastCol As Long, _
+    ByRef scanLastRow As Long, ByRef scanLastCol As Long, _
+    ByRef windowTruncated As Boolean, ByRef scanTimedOut As Boolean)
+
+    Dim firstCol As Long, lastCol As Long, lastEquipmentRow As Long
+    Dim r As Long, c As Long, cellKey As String
+    Dim valueCell As Range, seen As Object
+
+    firstCol = MergedFirstColumn(headerCell)
+    lastCol = MergedLastColumn(headerCell)
+    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
+    If scanLastCol > sectionLastCol Then scanLastCol = sectionLastCol
+    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
+    lastEquipmentRow = headerCell.Row
+    scanLastRow = headerCell.Row
+    windowTruncated = False
+    Set seen = CreateObject("Scripting.Dictionary")
+
+    For r = headerCell.Row + 1 To sectionEndRow
+        For c = firstCol To lastCol
+            If IsCalibrationScanBudgetExpired() Then
+                scanTimedOut = True
+                Exit Sub
+            End If
+            Set valueCell = ws.Cells(r, c)
+            If valueCell.MergeCells Then Set valueCell = valueCell.MergeArea.Cells(1, 1)
+            cellKey = valueCell.Address(False, False)
+            If Not seen.Exists(cellKey) Then
+                seen.Add cellKey, True
+                If valueCell.Row > headerCell.Row And _
+                   Not AreaHasHiddenRowsOrColumns(valueCell) Then
+                    ' 先保留设备日期，避免“有效期至”等数据文本被当成下一表头。
+                    If modEmissionReportCore.IsCalibrationExpiryScanCandidate( _
+                        ws, headerCell, valueCell) Then
+                        lastEquipmentRow = valueCell.Row
+                    ElseIf IsCalibrationHeaderText( _
+                        NormalizeRecordTitleText(SafeReadCellText(valueCell))) Then
+                        GoTo BoundaryFound
+                    End If
+                End If
+            End If
+        Next c
+    Next r
+BoundaryFound:
+    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
+    windowTruncated = (lastEquipmentRow > scanLastRow)
+    If lastEquipmentRow < scanLastRow Then scanLastRow = lastEquipmentRow
+End Sub
+
 ' 从有效期表头收集过期设备信息
 Private Sub CollectExpiredFromHeader( _
     ByVal ws As Worksheet, _
@@ -2568,6 +2623,7 @@ Private Sub CollectExpiredFromHeader( _
     Dim lastCol As Long
     Dim scanLastRow As Long
     Dim scanLastCol As Long
+    Dim headerWindowTruncated As Boolean
     Dim r As Long
     Dim c As Long
 
@@ -2582,10 +2638,12 @@ Private Sub CollectExpiredFromHeader( _
     CollectExpiredFromCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
         reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
 
+    ResolveCalibrationScanWindow ws, headerCell, sectionEndRow, sectionLastCol, _
+        scanLastRow, scanLastCol, headerWindowTruncated, scanTimedOut
+    If scanTimedOut Then Exit Sub
+    If headerWindowTruncated Then scanWindowTruncated = True
+
     ' 向右扫描
-    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
-    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
-    If sectionLastCol > scanLastCol Then scanWindowTruncated = True
     For c = lastCol + 1 To scanLastCol
         If IsCalibrationScanBudgetExpired() Then
             scanTimedOut = True
@@ -2597,9 +2655,6 @@ Private Sub CollectExpiredFromHeader( _
     Next c
 
     ' 向下扫描
-    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
-    If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
-    If sectionEndRow > scanLastRow Then scanWindowTruncated = True
     For r = headerCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
             If IsCalibrationScanBudgetExpired() Then

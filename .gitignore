@@ -24,10 +24,8 @@ __pycache__/
 .scratch/**/isolated-cache/
 
 # 弹窗看门狗与运行脚本之间的运行期握手文件：进程号与停止标记，不入库
-.scratch/**/excel-pid.txt
-.scratch/**/watchdog-stop.txt
-.scratch/**/probe-pid.txt
-.scratch/**/probe-stop.txt
+.scratch/**/*-pid.txt
+.scratch/**/*-stop.txt
 
 # 弹窗看门狗记录的弹窗日志：脚本运行期产物，不入库
 .scratch/**/dialogs.log
@@ -35,3 +33,15 @@ __pycache__/
 
 # 复审工具留存的源码快照：与仓库历史里的同一版本逐字重复，不入库
 .scratch/**/snapshot/
+
+# 工作簿比对工具从 XLSM 提取的模块源码与逐模块 diff：与仓库源码逐字重复，不入库
+.scratch/**/wb-*.bas
+.scratch/**/diff-*.txt
+
+# 工作簿比对提取的整模块源码转储目录：与仓库源码逐字重复，不入库
+.scratch/**/extracted/
+.scratch/**/extracted-utf8/
+.scratch/**/norm/
+.scratch/**/fixed-modules/
+.scratch/**/old-modules/
+.scratch/**/*.workbook.bas

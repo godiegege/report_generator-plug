@@ -6608,6 +6608,133 @@ Private Function CalibrationHeaderHasEquipmentContext( _
     Next r
 End Function
 
+Public Function RunCalibrationScanBoundarySelfTests() As String
+    Dim fixture As Workbook
+    Dim recordWs As Worksheet
+    Dim failureText As String
+
+    On Error GoTo Failed
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set recordWs = fixture.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.PageSetup.PrintArea = "$A$1:$P$90"
+    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
+    recordWs.Range("A4:B4").Value = Array("DEV-BOUNDARY", "电子天平")
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2027, 1, 1)
+    recordWs.Range("P3").Value2 = "备注"
+    recordWs.Range("B80:C80").Value = Array("称重次数", 3)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+
+    ' 含表头关键词的有效期文本仍是设备数据，自身及后续过期设备都必须阻断。
+    ' 留空编号让自动更新保留阻断，避免自测依赖外部查询或改写有效期。
+    recordWs.Range("A4").ClearContents
+    recordWs.Range("C4").NumberFormat = "@"
+    recordWs.Range("C4").Value2 = "有效期至2024-01-01"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1, 1
+    recordWs.Range("A5:B5").Value = Array(vbNullString, "电子天平")
+    recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C5").Value = DateSerial(2024, 6, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2, 2
+    recordWs.Range("C4").Value2 = "已校准，有效期至2025-06-30"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2, 2
+    recordWs.Range("A5:C5").ClearContents
+    recordWs.Range("A4").Value2 = "DEV-BOUNDARY"
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2027, 1, 1)
+
+    ' 空白间隔不代表设备表结束，窗口外的真实设备仍须提示。
+    recordWs.Range("A50:B50").Value = Array("DEV-OUTSIDE", "电子天平")
+    recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C50").Value = DateSerial(2027, 1, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 1
+    recordWs.Range("C50").NumberFormat = "@"
+    recordWs.Range("C50").Value2 = "2026-13-45"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 1
+    recordWs.Range("C50").Value2 = "9999-08-19"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 1
+
+    ' 无设备名称或已隐藏的填写不属于本轮校对范围。
+    recordWs.Range("B50").ClearContents
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+    recordWs.Range("B50").Value2 = "电子天平"
+    recordWs.Rows(50).Hidden = True
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+    recordWs.Rows(50).Hidden = False
+    recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C50").Value = DateSerial(2027, 1, 1)
+
+    ' 后面的独立设备表由它自己的表头扫描，不算前表遗漏。
+    recordWs.Range("A45:C45").Value = recordWs.Range("A3:C3").Value
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+    fixture.Close SaveChanges:=False
+    RunCalibrationScanBoundarySelfTests = "PASS"
+    Exit Function
+Failed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    On Error GoTo 0
+    RunCalibrationScanBoundarySelfTests = "FAIL: " & failureText
+End Function
+
+Private Sub AssertCalibrationScanBoundaryCase( _
+    ByVal fixture As Workbook, ByVal recordWs As Worksheet, _
+    ByVal expectedWarnings As Long, ByVal expectedDates As Long, _
+    Optional ByVal expectedExpired As Long = 0)
+
+    Dim issues As Collection, issue As Variant, refreshWarnings As Long
+    Dim resultWs As Worksheet, seen As Object, suspects As Object, parsed As Object
+    Dim header As Variant, outputRow As Long, issueCount As Long, dateCount As Long
+    Dim expiredCount As Long, validationWarnings As Long, r As Long
+    Dim warningAdded As Boolean, timedOut As Boolean, issueLog As String
+    Dim refreshBlocked As Long, validationBlocked As Long
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    Set issues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
+        recordWs, 1, 90, "Report", "TEST-BOUNDARY", DateSerial(2026, 1, 1))
+    For Each issue In issues
+        If CStr(issue("Code")) = "CALIBRATION_SCAN_WINDOW_TRUNCATED" Then
+            refreshWarnings = refreshWarnings + 1
+        End If
+        If CLng(issue("Severity")) = 2 Then refreshBlocked = refreshBlocked + 1
+    Next issue
+    AssertProofreadingCacheCondition refreshWarnings = expectedWarnings, _
+        "自动更新扫描截断警告数错误：" & CStr(refreshWarnings)
+    AssertProofreadingCacheCondition refreshBlocked = expectedExpired, _
+        "自动更新遗漏了过期设备阻断：" & CStr(refreshBlocked)
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    Set resultWs = PrepareProofreadingSheet(fixture)
+    Set seen = CreateObject("Scripting.Dictionary")
+    Set suspects = CreateObject("Scripting.Dictionary")
+    Set parsed = CreateObject("Scripting.Dictionary")
+    outputRow = 5
+    For Each header In Array("C3", "C45")
+        If recordWs.Range(CStr(header)).Value2 = "有效期" Then
+            ScanCalibrationDatesFromHeader recordWs, recordWs.Range(CStr(header)), _
+                1, 90, True, DateSerial(2026, 1, 1), "Report", "TEST-BOUNDARY", _
+                seen, dateCount, expiredCount, suspects, parsed, 16, warningAdded, _
+                timedOut, resultWs, outputRow, issueLog, issueCount
+        End If
+    Next header
+    For r = 5 To outputRow - 1
+        If resultWs.Cells(r, "D").Value2 = "CALIBRATION_SCAN_WINDOW_TRUNCATED" Then
+            validationWarnings = validationWarnings + 1
+        End If
+        If resultWs.Cells(r, "G").Value2 = "错误" Then validationBlocked = validationBlocked + 1
+    Next r
+    AssertProofreadingCacheCondition Not timedOut, "边界夹具不应扫描超时。"
+    AssertProofreadingCacheCondition validationWarnings = expectedWarnings, _
+        "有效期校验扫描截断警告数错误：" & CStr(validationWarnings)
+    AssertProofreadingCacheCondition dateCount = expectedDates, _
+        "有效期校验遗漏了扫描窗口内的设备日期：" & CStr(dateCount)
+    AssertProofreadingCacheCondition expiredCount = expectedExpired, _
+        "有效期校验遗漏了过期设备：" & CStr(expiredCount)
+    AssertProofreadingCacheCondition validationBlocked = expectedExpired, _
+        "有效期校验遗漏了过期设备阻断：" & CStr(validationBlocked)
+End Sub
+
 Private Sub ScanCalibrationDatesFromHeader( _
     ByVal ws As Worksheet, _
     ByVal headerCell As Range, _
@@ -6634,6 +6761,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
     Dim lastCol As Long
     Dim scanLastRow As Long
     Dim scanLastCol As Long
+    Dim headerWindowTruncated As Boolean
     Dim r As Long
     Dim c As Long
 
@@ -6653,8 +6781,10 @@ Private Sub ScanCalibrationDatesFromHeader( _
         suspectRegistry, parsedExpiryCache, _
         wsResult, outputRow, issueLog, issueCount
 
-    scanLastCol = lastCol + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS
-    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
+    modDeviceExpiryRefresh.ResolveCalibrationScanWindow ws, headerCell, _
+        sectionEndRow, sectionLastCol, scanLastRow, scanLastCol, _
+        headerWindowTruncated, scanTimedOut
+    If scanTimedOut Then Exit Sub
 
     For c = lastCol + 1 To scanLastCol
         If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
@@ -6668,11 +6798,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
             wsResult, outputRow, issueLog, issueCount
     Next c
 
-    scanLastRow = headerCell.Row + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS
-    If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
-
-    If Not scanWindowWarningAdded And _
-       (sectionLastCol > scanLastCol Or sectionEndRow > scanLastRow) Then
+    If Not scanWindowWarningAdded And headerWindowTruncated Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
             ws.Name & "!" & headerCell.Address(False, False), _
@@ -7217,6 +7343,24 @@ Private Function TryGetRecordDateFromCell( _
             parsedDate = CDate(serialValue)
             TryGetRecordDateFromCell = True
         End If
+    End If
+End Function
+
+' 边界查找必须保留写错或年份越窗的设备日期，不能只把成功解析的日期视作数据行。
+' 枚举留在本模块内部，避免 VBA 动态装载时的跨模块枚举类型问题。
+Public Function IsCalibrationExpiryScanCandidate( _
+    ByVal ws As Worksheet, ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range) As Boolean
+
+    Dim expiryDate As Date
+    Dim reason As CalibrationExpiryRejectReason
+
+    If TryGetCalibrationExpiryDateForValidation( _
+        ws, expiryHeaderCell, candidateCell, expiryDate, reason) Then
+        IsCalibrationExpiryScanCandidate = True
+    Else
+        IsCalibrationExpiryScanCandidate = _
+            (reason = ceRejectParseFailed Or reason = ceRejectYearOutOfWindow)
     End If
 End Function
 

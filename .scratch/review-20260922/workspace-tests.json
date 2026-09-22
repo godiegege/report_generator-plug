@@ -1,0 +1,17 @@
+﻿[
+    {
+        "test":  "RunBoundaryBugProbes3",
+        "result":  "PASS",
+        "elapsedMs":  881
+    },
+    {
+        "test":  "RunBoundaryBugProbes",
+        "result":  "PASS",
+        "elapsedMs":  2899
+    },
+    {
+        "test":  "RunCalibrationScanBoundarySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1370
+    }
+]

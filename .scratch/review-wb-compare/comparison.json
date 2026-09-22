@@ -1,0 +1,205 @@
+{
+  "workbook_sha256": "f5e099031b319ed7b4b9ec66989e788c483e8e2566fc1cd42d5d9c1c31d8ea3a",
+  "modules": {
+    "ThisWorkbook": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet1": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet3": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet10": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet5": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet7": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet9": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet11": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet13": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet15": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet17": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet8": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet23": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet4": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet26": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet6": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet16": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet19": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet14": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet2": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet18": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet12": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet20": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet28": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet27": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet25": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet24": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet22": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "Sheet21": {
+      "extracted": true,
+      "repo_match": null
+    },
+    "clsReportProofreadChangeTracker": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "clsReportProofreadChangeTracker.cls",
+      "same_code": false,
+      "diff_lines": 9
+    },
+    "modCalibrationBridge": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modCalibrationBridge.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modCalibrationBridgeScript": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modCalibrationBridgeScript.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modDeviceExpiryRefresh": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modDeviceExpiryRefresh.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modEmissionReportCore": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modEmissionReportCore.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modEmissionReportMenu": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modEmissionReportMenu.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modEnergyParameterExport": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modEnergyParameterExport.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modOfficeSafety": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modOfficeSafety.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modQueryAdapter": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modQueryAdapter.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modQueryCredentialLocal": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modQueryCredentialLocal.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modReportPackage": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modReportPackage.bas",
+      "same_code": true,
+      "diff_lines": 0
+    },
+    "modReportValidation": {
+      "extracted": true,
+      "repo_match": null,
+      "repo_file": "modReportValidation.bas",
+      "same_code": true,
+      "diff_lines": 0
+    }
+  }
+}

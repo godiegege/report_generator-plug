@@ -25,6 +25,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# VBE 按系统 ANSI 代码页保存源码字节，而工程代码页记录仍是 936。系统开启"Beta 版：使用 Unicode UTF-8
+# 提供全球语言支持"（ACP=65001）时，中文会以 UTF-8 字节写入，在普通中文 Windows 上打开即乱码并报语法错误。
+$acp = [Text.Encoding]::Default.CodePage
+if ($acp -ne 936) {
+    throw ("系统 ANSI 代码页为 $acp，不是 936（GBK），生成的工作簿在中文 Windows 上会乱码。" +
+        '请在"区域 → 管理 → 更改系统区域设置"中取消勾选"Beta 版：使用 Unicode UTF-8 提供全球语言支持"，重启后再运行。')
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Source = (Resolve-Path -LiteralPath $Source).Path
 if ($Output -eq '') {

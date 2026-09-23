@@ -14,26 +14,17 @@ Public Function ParseObject(ByVal source As String) As Object
     If position <= Len(source) Then FailJson
 End Function
 
+' 按字符类整体替换而非逐字拼接：文件文字和图片 base64 可达数 MB，逐字拼接耗时呈平方级。
 Public Function Quote(ByVal value As String) As String
-    Dim i As Long
-    Dim ch As String
     Dim code As Long
-    Dim result As String
-    For i = 1 To Len(value)
-        ch = Mid$(value, i, 1)
-        code = AscW(ch) And &HFFFF&
-        Select Case ch
-            Case """": result = result & "\"""
-            Case "\": result = result & "\\"
-            Case Else
-                If code < 32 Then
-                    result = result & "\u" & Right$("0000" & Hex$(code), 4)
-                Else
-                    result = result & ch
-                End If
-        End Select
-    Next i
-    Quote = """" & result & """"
+    value = Replace(value, "\", "\\")
+    value = Replace(value, """", "\""")
+    For code = 0 To 31
+        If InStr(value, Chr$(code)) > 0 Then
+            value = Replace(value, Chr$(code), "\u" & Right$("0000" & Hex$(code), 4))
+        End If
+    Next code
+    Quote = """" & value & """"
 End Function
 
 Private Function ReadValue(ByVal source As String, ByRef pos As Long, _

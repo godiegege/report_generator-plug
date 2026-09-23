@@ -105,6 +105,7 @@ Private Sub PrepareWorkflowSheets()
 
     RemoveLegacyConsoleSheets
     modEmissionReportCore.PrepareWorkflowInteractionSheets
+    modArkImageResults.EnsureImageResultPanel
     modEnergyParameterExport.EnsureEnergyParameterButton
     EnsurePdfGenerationSheet
     EnsureProofreadingActionButton
@@ -561,6 +562,7 @@ Private Sub ArrangeWorkflowSheetOrder()
     names = Array( _
         U("81EA,52A8,5316,8BBE,7F6E"), _
         U("94FE,63A5,66FF,6362,8BBE,7F6E"), _
+        U("7ED3,679C,8BC6,522B"), _
         U("7167,7247,63D2,5165,8BBE,7F6E"), _
         U("62A5,544A,6821,5BF9"), _
         U("751F,6210,0050,0044,0046"), _
@@ -569,7 +571,11 @@ Private Sub ArrangeWorkflowSheetOrder()
     On Error GoTo SafeExit
 
     For i = LBound(names) To UBound(names)
-        Set ws = GetWorksheetIfExists(CStr(names(i)))
+        If CStr(names(i)) = U("7ED3,679C,8BC6,522B") Then
+            Set ws = modArkImageResults.ImageResultPanel(ThisWorkbook)
+        Else
+            Set ws = GetWorksheetIfExists(CStr(names(i)))
+        End If
         If Not ws Is Nothing Then
             If previousWs Is Nothing Then
                 If ws.Index <> 1 Then ws.Move Before:=ThisWorkbook.Worksheets(1)
@@ -585,8 +591,12 @@ SafeExit:
 End Sub
 
 Private Sub ApplyWorkflowTabHints()
+    Dim resultPanel As Worksheet
+
     SetTabColorIfExists U("81EA,52A8,5316,8BBE,7F6E"), RGB(91, 155, 213)
     SetTabColorIfExists U("94FE,63A5,66FF,6362,8BBE,7F6E"), RGB(91, 155, 213)
+    Set resultPanel = modArkImageResults.ImageResultPanel(ThisWorkbook)
+    resultPanel.Tab.Color = RGB(91, 155, 213)
     SetTabColorIfExists U("7167,7247,63D2,5165,8BBE,7F6E"), RGB(112, 173, 71)
     SetTabColorIfExists U("62A5,544A,6821,5BF9"), RGB(255, 192, 0)
     SetTabColorIfExists U("751F,6210,0050,0044,0046"), RGB(31, 78, 121)

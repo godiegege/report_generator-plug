@@ -1,4 +1,4 @@
-# 图片试验结果提取
+# 试验结果识别（原图片试验结果提取）
 
 使用火山方舟普通推理 API 的 GLM-5.3-Flash，从用户主动选择的 PNG/JPEG 图片提取
 蒸发、加油和 RDE 试验结果。默认模型为官方列出的 `glm-5-3-flash-260828`，
@@ -26,3 +26,32 @@
 - https://docs.volcengine.com/docs/ark/model-release-announcement?lang=zh
 - https://docs.volcengine.com/docs/ark/chat-api?lang=zh
 
+
+## 2026-09-23 扩展：多格式结果识别
+
+- 设置页由“图片结果识别”改为“结果识别”；旧面板在初始化时就地改名、刷新说明、补齐默认映射
+  （布局版本记在 XFD2，只升级一次，用户已填映射与模型设置不动）。
+- 按所选文件扩展名自动处理：
+  - PNG/JPEG：直接上传视觉识别（原流程）。
+  - Excel（xlsx/xlsm/xls/csv）：本 Excel 只读打开可见工作表，按“第N行: 单元格<Tab>…”取显示
+    文本；每张表最多送 400 个非空行（SHED 报告的逐分钟 dataLog 只取开头），截断写入提取说明。
+  - PDF、DOCX：释放内嵌脚本 `result_extract/result_text.ps1`（生成为 `modArkResultTextScript`）
+    交 PowerShell 隐藏执行，只用 .NET 解析：PDF 支持 FlateDecode、对象流、ToUnicode/WinAnsi、
+    表单 XObject，按版面坐标重排成行、表格单元格以 Tab 分隔，按页标 `[Page N]`；无文字层或
+    加密时提示截图后按图片识别。不经 Word：Word 自动化打开 PDF 会弹出转换提示而挂起，
+    非只读打开还会在结果目录留下 `~$` 锁文件。
+  - 旧版 .doc：交独立 wscript 子进程调 Word 只读读取，超时终止子进程及其启动的 Word。
+  - 文字超过 15 万字拒绝而不截断。
+- 提示词按 GB 18352.6-2016 口径：RDE（II 型）NOx/PN/CO/CO2 的市区、总行程，取移动平均窗口法
+  结果为最终值，整段原始排放记为“总行程(原始)”；蒸发（IV 型）热浸损失、昼间换气损失（第1天/
+  第2天）、蒸发排放总量，SHED 报告取相邻测量的 HC 质量差，热浸/昼间分文件时只报本段；
+  加油（VII 型，ORVR）加油排放质量、加油量、单位加油量排放。
+- 同时提取试验日期（阶段“试验”）：单日为“试验日期”，跨天为“试验开始日期/试验结束日期”；
+  值须为 yyyy-mm-dd 的真实日期且不晚于今天，否则降为不确定。确认写入时日期写成真实日期
+  （目标已是日期格式则沿用，否则 yyyy-mm-dd），数值仍按文本写入。
+- 核对页：文字来源在下方逐行列出送识别的原文（最多 5000 行，按文本存放）；图片来源仍嵌原图。
+
+### 验证
+
+`tests/verify_result_recognition.ps1`（隔离 Excel，不调用方舟）：单元测试、日期写入探针；
+`-SampleDir` 逐个提取样例目录文件并打印摘要。未配置 ARK_API_KEY，在线识别未验证。

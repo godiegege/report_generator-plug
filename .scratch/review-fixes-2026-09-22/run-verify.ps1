@@ -64,11 +64,29 @@ try {
         $component.Name = $file.BaseName
         $component.CodeModule.AddFromString($source)
     }
+    $unitPath = Join-Path $root 'tests/modArkImageTests.bas'
+    $unitSource = [IO.File]::ReadAllText($unitPath)
+    $unitSource = [regex]::Replace($unitSource, '(?m)^Attribute[^\r\n]*\r?\n', '')
+    $unitComponent = $book.VBProject.VBComponents.Add(1)
+    $unitComponent.Name = 'modArkImageTests'
+    $unitComponent.CodeModule.AddFromString($unitSource)
     Write-Host "imported $($files.Count) modules"
     $importedNames = @($book.VBProject.VBComponents | ForEach-Object { $_.Name })
     if ($importedNames -notcontains 'modArkImageMapping') {
         throw 'modArkImageMapping 未被导入'
     }
+
+    $pngPath = Join-Path $PSScriptRoot 'test-image.png'
+    [IO.File]::WriteAllBytes($pngPath, [Convert]::FromBase64String(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8A' +
+        'AusB9YwC6i8AAAAASUVORK5CYII='))
+    try {
+        $unitResult = [string]$excel.Run(
+            "'$($book.Name)'!modArkImageTests.RunArkImageUnitTests", $pngPath)
+    } catch {
+        $unitResult = "HARNESS_ERROR: $($_.Exception.Message)"
+    }
+    Add-Result 'F-image-unit' ($(if ($unitResult -eq 'PASS') {'PASS'} else {'FAIL'})) $unitResult
 
     # ---------- Part A：两个 VBA 自测入口 ----------
     foreach ($test in @('RunCalibrationScanBoundarySelfTests', 'RunAllDeviceExpiryTests')) {
@@ -101,7 +119,7 @@ try {
         throw "核对页列头与预期列位不符：L7=$($ws.Range('L7').Text) P7=$($ws.Range('P7').Text)"
     }
     # 与 CreateReviewSheet 一致：数据区文本格式，避免日期/数字串被 Excel 强制转换。
-    $ws.Range('A8:U16').NumberFormat = '@'
+    $ws.Range('A8:U18').NumberFormat = '@'
     function Set-ReviewRow([int]$r, [object[]]$values) {
         $ws.Range("A$r").Resize(1, $values.Count).Value2 = $values
     }
@@ -117,7 +135,10 @@ try {
     Set-ReviewRow 14 @('蒸发','NOx','循环','5.5','ppm','证据','待核对','','报告','C10','ppm','','是','有原因')
     Set-ReviewRow 15 @('蒸发','NOx','循环','4.4','ppm','证据','待核对','','报告','C11','ppm','XYZ-2026-0009','是','有原因')
     Set-ReviewRow 16 @('RDE','CO','全程','3.3','mg/km','证据','待核对','','记录单','D4','mg/km','REC-2026-0002','是','记录单回填')
+    Set-ReviewRow 17 @('蒸发','NOx','循环','6.6','ppm','证据','待核对','','报告','XFE1','ppm',$ok8,'是','有原因')
+    Set-ReviewRow 18 @('蒸发','NOx','循环','6.6','ppm','证据','待核对','','报告','A9999999','ppm',$ok8,'是','有原因')
     $target.Range('C5').Value2 = '(旧值)'
+    $record.Range('D4').Formula = '=1+2'
     # 注意：本机中文版 Excel 上 NumberFormat = "General" 会报 1004（区域相关格式名），
     # 夹具不设置 General——新工作簿单元格默认就是 General；生产代码只用 "@"（区域无关）。
 
@@ -155,6 +176,7 @@ try {
     Expect-B ("$($ws.Range('O16').Text)" -match '^已写入') "O16=$($ws.Range('O16').Text)"
     Expect-B ("$($ws.Range('L16').Text)" -eq 'REC-2026-0002') "L16=$($ws.Range('L16').Text)"
     Expect-B ("$($ws.Range('P16').Text)" -eq 'RDE/CO/全程 -> 记录单!D4') "P16=$($ws.Range('P16').Text)"
+    Expect-B ("$($ws.Range('Q16').Text)" -eq '公式: =1+2') "Q16=$($ws.Range('Q16').Text)"
     # 缓存失效标记（人工改动同口径）
     $marker = Get-ChangeMarker
     $beforeNum = if ($markerBefore -match '^=(\d+)$') { [long]$Matches[1] } else { 0 }
@@ -166,18 +188,46 @@ try {
     # 拒绝路径：O9 空（未确认），O10-O15 拒绝且无留痕，目标单元格未被改动
     $cOk = $true; $cDetail = [Collections.Generic.List[string]]::new()
     if ("$($ws.Range('O9').Text)" -ne '') { $cOk = $false; $cDetail.Add("O9=$($ws.Range('O9').Text)") }
-    foreach ($r in 10..15) {
+    foreach ($r in @(10..15) + @(17..18)) {
         $nv = "$($ws.Range("O$r").Text)"
         if ($nv -notmatch '^拒绝：') { $cOk = $false; $cDetail.Add("O$r=$nv") }
         if ("$($ws.Range("P$r").Text)$($ws.Range("T$r").Text)" -ne '') { $cOk = $false; $cDetail.Add("P/T$r 有留痕") }
     }
     if ("$($ws.Range('O14').Text)" -notmatch '报告编号未填写') { $cOk = $false; $cDetail.Add("O14=$($ws.Range('O14').Text)") }
     if ("$($ws.Range('O15').Text)" -notmatch '不一致') { $cOk = $false; $cDetail.Add("O15=$($ws.Range('O15').Text)") }
+    foreach ($r in 17..18) {
+        if ("$($ws.Range("O$r").Text)" -notmatch '地址无效') {
+            $cOk = $false; $cDetail.Add("O$r=$($ws.Range("O$r").Text)")
+        }
+    }
     foreach ($addr in @('C7','C8','C9','C10','C11')) {
         if ("$($target.Range($addr).Text)" -ne '') { $cOk = $false; $cDetail.Add("$addr被写入") }
     }
     # A0 是非法地址（行号为 0），目标侧无法引用；O13 的拒绝文案即证明。
     Add-Result 'C-reject' ($(if ($cOk) {'PASS'} else {'FAIL'})) ($cDetail -join '; ')
+
+    # A cleared result must not allow the same review row to overwrite the original audit.
+    $originalAudit = [string]$ws.Range('Q8').Value2
+    $originalTime = [string]$ws.Range('R8').Value2
+    $ws.Range('M10:M15').Value2 = '否'
+    $ws.Range('M17:M18').Value2 = '否'
+    $ws.Range('O8').ClearContents()
+    $ws.Range('O16').Value2 = 'edited result'
+    $markerBeforeRepeat = Get-ChangeMarker
+    $ws.Activate()
+    $excel.Run("'$($book.Name)'!modArkImageResults.ApplyReviewedImageResults")
+    $markerAfterRepeat = Get-ChangeMarker
+    $repeatOk = ([string]$target.Range('C5').Value2 -eq '12.5') -and
+        ([string]$ws.Range('Q8').Value2 -eq $originalAudit) -and
+        ([string]$ws.Range('R8').Value2 -eq $originalTime) -and
+        ([string]$ws.Range('O8').Value2 -eq '') -and
+        ([string]$record.Range('D4').Value2 -eq '3.3') -and
+        ($markerAfterRepeat -eq $markerBeforeRepeat)
+    $repeatDetail = "target=$($target.Range('C5').Value2); " +
+        "original=$($ws.Range('Q8').Value2); time=$($ws.Range('R8').Value2); " +
+        "result=$($ws.Range('O8').Value2); record=$($record.Range('D4').Value2); " +
+        "marker=$markerBeforeRepeat->$markerAfterRepeat"
+    Add-Result 'G-repeat' ($(if ($repeatOk) {'PASS'} else {'FAIL'})) $repeatDetail
 
     # ---------- Part D：P2 变异试验 ----------
     # 在 IsCalibrationValidityHeaderCell 的空文本守卫后插入 Exit Function，强/弱两个分支
@@ -236,6 +286,34 @@ try {
             $v = [string]$excel.Run("'" + $check.Name + "'!modArkImageResults.IsMeasurementNumber", '12.5')
             if ($v -ne 'True') { $eOk = $false; $eDetail += "; probe=$v" }
         } catch { $eOk = $false; $eDetail += "; probe-error=$($_.Exception.Message)" }
+        $panelOk = $true
+        try {
+            $excel.Run("'$($check.Name)'!modEmissionReportMenu.OpenEmissionReportConsole")
+            $panels = @($check.Worksheets | Where-Object {
+                [string]$_.Range('XFD1').Value2 -eq 'ER_ARK_IMAGE_PANEL_V1'
+            })
+            if ($panels.Count -ne 1) { throw "panel count = $($panels.Count)" }
+            $panel = $panels[0]
+            $panel.Range('B3').Value2 = 'custom-model'
+            $firstName = [string]$panel.Name
+            $excel.Run("'$($check.Name)'!modEmissionReportMenu.OpenEmissionReportConsole")
+            $panels = @($check.Worksheets | Where-Object {
+                [string]$_.Range('XFD1').Value2 -eq 'ER_ARK_IMAGE_PANEL_V1'
+            })
+            if ($panels.Count -ne 1 -or [string]$panels[0].Name -ne $firstName -or
+                [string]$panels[0].Range('B3').Value2 -ne 'custom-model') {
+                throw 'panel initialization was not idempotent'
+            }
+            if ([string]$panel.Buttons('ER_ARK_SELECT').OnAction -notmatch 'SelectResultImage' -or
+                [string]$panel.Buttons('ER_ARK_EXTRACT').OnAction -notmatch 'ExtractResultImage') {
+                throw 'panel buttons are not connected'
+            }
+        } catch {
+            $panelOk = $false
+            $eDetail += "; panel-error=$($_.Exception.Message)"
+        }
+        Add-Result 'H-panel' ($(if ($panelOk) {'PASS'} else {'FAIL'})) `
+            'Console creates one panel and preserves its settings on a second initialization.'
         # 跨模块调用探针：modArkImageResults 编译通过即证明 modArkImageMapping 引用可解析；
         # 无核对页时应抛出模块自身的 Fail 错误（COM 异常回到调用方，不弹 VBA 错误框）。
         try {
@@ -264,7 +342,7 @@ try {
     } elseif (Test-Path $bridgeKey) {
         Remove-Item -Path $bridgeKey -Recurse -Force -ErrorAction SilentlyContinue
     }
-    foreach ($junk in @('p1-empty.xlsx')) {
+    foreach ($junk in @('p1-empty.xlsx', 'p1-smoke.xlsm', 'test-image.png')) {
         Remove-Item (Join-Path $PSScriptRoot $junk) -ErrorAction SilentlyContinue
     }
     if ($null -ne $book) { try { $book.Close($false) } catch {} }

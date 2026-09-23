@@ -1,4 +1,4 @@
-# 使用工作区模块运行四个伪表头探针、八个边界探针与内置双路径自测。
+﻿# 使用工作区模块运行四个伪表头探针、八个边界探针与内置双路径自测。
 param([string]$OutFile = 'head-results.json')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -51,7 +51,7 @@ try {
     foreach ($file in $files) {
         $source = [IO.File]::ReadAllText($file.FullName)
         if ($file.Name -in @('modDeviceExpiryRefresh.bas', 'modEmissionReportCore.bas')) {
-            $source = (git -C $root show ('HEAD:' + $file.Name)) -join "`r`n"
+            $source = (git -C $root show ('6cfd64c:' + $file.Name)) -join "`r`n"
         }
         $type = 1
         if ($file.Extension -eq '.cls') {
@@ -63,7 +63,7 @@ try {
         $component.Name = $file.BaseName
         $component.CodeModule.AddFromString($source)
     }
-    Write-Host "imported $($files.Count) modules (HEAD comparison)"
+    Write-Host "imported $($files.Count) modules (6cfd64c comparison)"
 
     $tests = @('RunReviewFindingProbe')
     foreach ($test in $tests) {
@@ -106,5 +106,3 @@ if ($failed) {
     exit 1
 }
 Write-Host "`nALL PASS"
-
-

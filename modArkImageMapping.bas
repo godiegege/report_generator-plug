@@ -2,12 +2,13 @@ Attribute VB_Name = "modArkImageMapping"
 Option Explicit
 Option Private Module
 
-' 图片识别结果的确认写入（modArkImageResults 核对页上的"确认写入选中项"按钮）。
+' 结果识别的确认写入（modArkImageResults 核对页上的"确认写入选中项"按钮）。
 ' 只处理 modArkImageResults.IsImageReviewSheet 认定的核对页；只有"确认写入"列填"是"的行
 ' 才落笔，缺失/不确定项、单位不一致、报告编号缺失或与报告页不符、目标配置不完整或非法
 ' 的行一律拒绝并写回确认结果列。每一行写入都在核对页留痕（CONTEXT.md 人工覆盖留痕）：
 ' 报告编号、覆盖字段、原值/公式、新值、操作人、操作时间、覆盖原因、确认结果，并按报告
 ' 内容变更口径登记，使下一轮校对重新执行。核对页列位统一取 ArkReviewColumn 枚举。
+' 试验日期项按 yyyy-mm-dd 校验、写成真实日期；其余识别项按非负测量数值写成文本。
 
 Private Const APPLIED_PREFIX As String = "已写入"
 
@@ -18,12 +19,13 @@ Public Sub ApplyReviewedImageResults()
     Dim applied As Long
     Dim rejected As Long
     Dim skipped As Long
+    Dim priorWrites As Long
     Dim summary As String
 
     On Error GoTo Failed
     Set review = ActiveReviewSheet()
     If review Is Nothing Then
-        Fail "请先在图片识别核对页上点击本按钮。"
+        Fail "请先在结果识别核对页上点击本按钮。"
     End If
 
     lastRow = review.Cells(review.Rows.Count, 1).End(xlUp).Row
@@ -34,9 +36,9 @@ Public Sub ApplyReviewedImageResults()
     For r = ARK_REVIEW_FIRST_DATA_ROW To lastRow
         If Not IsRowConfirmed(review, r) Then
             skipped = skipped + 1
-        ElseIf Left$(CStr(review.Cells(r, arcResult).Value2), _
-                     Len(APPLIED_PREFIX)) = APPLIED_PREFIX Then
+        ElseIf HasPriorWrite(review, r) Then
             skipped = skipped + 1 ' 已写入过的行不重复落笔。
+            priorWrites = priorWrites + 1
         ElseIf ApplyRow(review, r) Then
             applied = applied + 1
         Else
@@ -45,20 +47,38 @@ Public Sub ApplyReviewedImageResults()
     Next r
 
     If applied = 0 And rejected = 0 Then
-        MsgBox "没有可写入的行：请把要写入行的确认写入列填为是。", _
-               vbExclamation, "图片结果写入"
+        If priorWrites > 0 Then
+            MsgBox "已写入过，未重复写入。", vbInformation, "结果写入"
+        Else
+            MsgBox "没有可写入的行：请把要写入行的确认写入列填为是。", _
+                   vbExclamation, "结果写入"
+        End If
         Exit Sub
     End If
 
     summary = "已写入 " & applied & " 项"
     If rejected > 0 Then summary = summary & "；拒绝 " & rejected & " 项（见确认结果列）"
     If skipped > 0 Then summary = summary & "；未处理 " & skipped & " 项"
-    MsgBox summary & "。", vbInformation, "图片结果写入"
+    MsgBox summary & "。", vbInformation, "结果写入"
     Exit Sub
 Failed:
     ' 按钮入口：与 modArkImageResults 其他入口一致，报错走提示框而不是 VBA 调试框。
-    MsgBox Err.Description, vbExclamation, "图片结果写入"
+    MsgBox Err.Description, vbExclamation, "结果写入"
 End Sub
+
+Private Function HasPriorWrite(ByVal review As Worksheet, ByVal r As Long) As Boolean
+    Dim column As Long
+
+    ' 只要已有写入留痕，就要求人工复核，避免重复写入。
+    For column = arcField To arcWritten
+        If Len(CStr(review.Cells(r, column).Value2)) > 0 Then
+            HasPriorWrite = True
+            Exit Function
+        End If
+    Next column
+    HasPriorWrite = Left$(CStr(review.Cells(r, arcResult).Value2), _
+                          Len(APPLIED_PREFIX)) = APPLIED_PREFIX
+End Function
 
 ' 当前活动工作表是核对页时返回它；否则仅当工作簿里只有一张核对页时返回它，
 ' 多张核对页时要求先激活目标页，避免写错页。
@@ -138,8 +158,16 @@ Private Function ApplyRow(ByVal review As Worksheet, ByVal r As Long) As Boolean
     review.Cells(r, arcOperator).Value2 = operatorName
     review.Cells(r, arcWritten).Value2 = writtenText
 
-    targetCell.NumberFormat = "@"
-    targetCell.Value2 = writtenText
+    If modArkImageResults.IsTestDateMetric(CStr(review.Cells(r, arcMetric).Value2)) Then
+        ' 试验日期写成真实日期，校对链路按日期读取；目标已是日期格式时沿用其显示格式。
+        If Not IsDateNumberFormat(CStr(targetCell.NumberFormat)) Then
+            targetCell.NumberFormat = "yyyy-mm-dd"
+        End If
+        targetCell.Value = modArkImageResults.TestDateValue(writtenText)
+    Else
+        targetCell.NumberFormat = "@"
+        targetCell.Value2 = writtenText
+    End If
     targetWritten = True
 
     WriteResult review, r, APPLIED_PREFIX & " " & _
@@ -243,7 +271,12 @@ Private Function PrecheckRow(ByVal review As Worksheet, ByVal r As Long, _
         reason = "识别值为空，不能写入。"
         Exit Function
     End If
-    If Not modArkImageResults.IsMeasurementNumber(valueText) Then
+    If modArkImageResults.IsTestDateMetric(CStr(review.Cells(r, arcMetric).Value2)) Then
+        If Not modArkImageResults.IsTestDateText(valueText) Then
+            reason = "识别值不是有效试验日期（yyyy-mm-dd，且不晚于今天）：" & valueText
+            Exit Function
+        End If
+    ElseIf Not modArkImageResults.IsMeasurementNumber(valueText) Then
         reason = "识别值不是非负测量数值：" & valueText
         Exit Function
     End If
@@ -251,11 +284,31 @@ Private Function PrecheckRow(ByVal review As Worksheet, ByVal r As Long, _
     PrecheckRow = True
 End Function
 
+' 目标单元格已是日期显示格式（含中文"年"格式）时沿用，否则改为 yyyy-mm-dd。
+Private Function IsDateNumberFormat(ByVal formatText As String) As Boolean
+    Dim plain As String
+    plain = LCase$(formatText)
+    If plain = "general" Or plain = "@" Then Exit Function
+    IsDateNumberFormat = (InStr(plain, "y") > 0 Or InStr(plain, "e") > 0 Or _
+                          InStr(plain, "年") > 0) And InStr(plain, "d") + InStr(plain, "日") > 0
+End Function
+
 Private Function IsValidCellAddress(ByVal address As String) As Boolean
     Dim regex As Object
+    Dim match As Object
+    Dim letters As String
+    Dim columnNumber As Long
+    Dim i As Long
+
     Set regex = CreateObject("VBScript.RegExp")
-    regex.Pattern = "^[A-Z]{1,3}[1-9][0-9]{0,6}$"
-    IsValidCellAddress = regex.Test(address)
+    regex.Pattern = "^([A-Z]{1,3})([1-9][0-9]{0,6})$"
+    If Not regex.Test(address) Then Exit Function
+    Set match = regex.Execute(address)(0)
+    letters = match.SubMatches(0)
+    For i = 1 To Len(letters)
+        columnNumber = columnNumber * 26 + Asc(Mid$(letters, i, 1)) - Asc("A") + 1
+    Next i
+    IsValidCellAddress = columnNumber <= 16384 And CLng(match.SubMatches(1)) <= 1048576
 End Function
 
 Private Function SheetExists(ByVal wb As Workbook, ByVal name As String) As Boolean

@@ -63,3 +63,8 @@ Status: resolved
 语句括号失衡导致编译错误、Excel 崩溃。已修正夹具（改为断言计数递增；变异改为在
 `IsCalibrationValidityHeaderCell` 空文本守卫后插入 `Exit Function`），并把写入入口
 改为提示框报错。复跑 A–E 全部 PASS，退出码 0。生产代码的写入逻辑本身无缺陷。
+
+2026-09-23：本文"原因与修复"中的列位描述（N=处理结果、O/P/Q/R 留痕）属 19 列旧
+布局，已被 `03-override-audit-trail.md` 的 21 列新布局（含报告编号、覆盖字段，
+列位走 `ArkReviewColumn` 枚举）取代；P1 本体结论（缺失模块已补齐、按钮可解析、
+写入与留痕可用）不变。

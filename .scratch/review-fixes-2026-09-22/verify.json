@@ -1,5 +1,10 @@
 ﻿[
     {
+        "part":  "F-image-unit",
+        "status":  "PASS",
+        "detail":  "PASS"
+    },
+    {
         "part":  "A-selftests",
         "status":  "PASS",
         "detail":  "RunCalibrationScanBoundarySelfTests =\u003e PASS"
@@ -20,6 +25,11 @@
         "detail":  ""
     },
     {
+        "part":  "G-repeat",
+        "status":  "PASS",
+        "detail":  "target=12.5; original=(旧值); time=2026-09-23 14:06:41; result=; record=3.3; marker==47-\u003e=47"
+    },
+    {
         "part":  "D-mutation",
         "status":  "PASS",
         "detail":  "变异后自测失败，报错指向新断言：FAIL: -2147219764 - 零阻断用例缺少“已核查有效期”通过行：有效期表头可能被漏识，日期未实际参与核查。"
@@ -28,6 +38,11 @@
         "part":  "D-restore",
         "status":  "PASS",
         "detail":  "还原后自测 =\u003e PASS"
+    },
+    {
+        "part":  "H-panel",
+        "status":  "PASS",
+        "detail":  "Console creates one panel and preserves its settings on a second initialization."
     },
     {
         "part":  "E-import",

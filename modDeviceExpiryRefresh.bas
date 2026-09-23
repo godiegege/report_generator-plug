@@ -39,7 +39,6 @@ Public Const QS_ADAPTER_NOT_READY As String = "ADAPTER_NOT_READY"' 适配器未�
 ' ---- 写回状态代码 ----
 Private Const WS_WRITTEN As String = "DATE_WRITTEN"            ' 已覆盖新日期
 Private Const WS_SAME_DATE As String = "SAME_DATE_SKIPPED"     ' 相同日期跳过
-Private Const WS_FORMULA As String = "FORMULA_NOT_REPLACED"    ' 公式不替换
 Private Const WS_PROTECTED As String = "CELL_PROTECTED"        ' 受保护/只读
 Private Const WS_WRITE_FAILED As String = "WRITE_FAILED"       ' 写回出错
 Private Const WS_NO_WRITE_NEEDED As String = "NO_WRITE_NEEDED" ' 无需写回
@@ -3327,13 +3326,10 @@ Private Function ApplyDeviceRefreshResult( _
             End If
 
             ' ---- 日期不同且检测当日有效——尝试写回 ----
-            ' 有效期为公式时保留公式，不追改来源
+            ' 有效期为公式时同样替换为计量系统日期：公式算出的是旧有效期，保留公式会让
+            ' 已查到并通过检测当日核验的新日期无法落地。原公式登记到更新记录备查。
             If Left$(valueCell.Formula, 1) = "=" Then
-                result("WriteStatus") = WS_FORMULA
-                result("StatusDetail") = DecodeU("5355,5143,683C,4E3A,516C,5F0F,FF0C,4E0D,66FF,6362,3002")
-                result("Blocking") = True
-                Set ApplyDeviceRefreshResult = result
-                Exit Function
+                result("OriginalFormula") = CStr(valueCell.Formula)
             End If
 
             ' 受保护单元格、只读工作簿和写入异常分别登记，不混为一谈
@@ -3542,6 +3538,12 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
         Case WS_WRITTEN
             sb = sb & BuildDateContextText(result) & _
                 DecodeU("5904,7406,FF1A,81EA,52A8,66F4,65B0,3002")
+            ' 原单元格为公式（…），已替换为日期值。
+            If result.Exists("OriginalFormula") Then
+                sb = sb & DecodeU("539F,5355,5143,683C,4E3A,516C,5F0F,FF08") & _
+                    CStr(result("OriginalFormula")) & _
+                    DecodeU("FF09,FF0C,5DF2,66FF,6362,4E3A,65E5,671F,503C,3002")
+            End If
             If CBool(result("Blocking")) Then
                 sb = sb & DecodeU("65B0,65E5,671F,4ECD,8FC7,671F,FF0C,7EE7,7EED,963B,65AD,3002")
             Else
@@ -3567,10 +3569,6 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
                 DecodeU("5904,7406,FF1A,4E0D,91CD,590D,5199,56DE,FF1B,5BF9,672C,62A5") & _
                 DecodeU("544A,68C0,6D4B,7ED3,675F,65E5,4EA6,6709,6548,FF0C,4E0D,963B") & _
                 DecodeU("65AD,3002")
-
-        Case WS_FORMULA
-            sb = sb & BuildDateContextText(result) & _
-                DecodeU("5355,5143,683C,4E3A,516C,5F0F,FF0C,672A,66FF,6362,3002,963B,65AD,3002")
 
         Case WS_CONTROLLED_REJECTED
             sb = sb & BuildDateContextText(result) & DecodeU( _

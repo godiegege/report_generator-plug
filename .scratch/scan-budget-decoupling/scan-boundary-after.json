@@ -1,0 +1,17 @@
+[
+  {
+    "test": "RunCalibrationScanBoundarySelfTests",
+    "result": "PASS",
+    "elapsedMs": 1127
+  },
+  {
+    "test": "RunDeviceExpiryRefreshSelfTests",
+    "result": "PASS",
+    "elapsedMs": 5917
+  },
+  {
+    "test": "RunDeviceRefreshWorkflowSelfTests",
+    "result": "PASS",
+    "elapsedMs": 2786
+  }
+]

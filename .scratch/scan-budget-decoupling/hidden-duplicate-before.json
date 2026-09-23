@@ -1,0 +1,5 @@
+{
+  "test": "RunReportPackageSeamSelfTests",
+  "result": "FAIL: -2147218103 - 同号报告全部隐藏时，配置行必须仍识别为隐藏报告并跳过。",
+  "elapsedMs": 1282
+}

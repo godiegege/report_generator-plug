@@ -1,0 +1,5 @@
+﻿{
+    "test":  "RunBoundaryBugProbes",
+    "result":  "FAIL: InWindowEdge=1(expect 0); MisalignedNextHeader=1(expect 0); MergedHeaderAndCell=1(expect 0); HeaderAtSectionEnd=1(expect 0); HiddenRowDevice=1(expect 0); StackedSameColumnTables=1(expect 0); ",
+    "elapsedMs":  2448
+}

@@ -1,0 +1,76 @@
+---
+
++++
+
+@@ -4963,6 +4963,20 @@
+
+ recordws.range("P3").value2="备注"
+ recordws.range("B80:C80").value=array("称重次数",3)
+ assertcalibrationscanboundarycasefixture,recordws,0,1
++recordws.range("A4").clearcontents
++recordws.range("C4").numberformat="@"
++recordws.range("C4").value2="有效期至2024-01-01"
++assertcalibrationscanboundarycasefixture,recordws,0,1,1
++recordws.range("A5:B5").value=array(vbnullstring,"电子天平")
++recordws.range("C5").numberformat="yyyy-mm-dd"
++recordws.range("C5").value=dateserial(2024,6,1)
++assertcalibrationscanboundarycasefixture,recordws,0,2,2
++recordws.range("C4").value2="已校准，有效期至2025-06-30"
++assertcalibrationscanboundarycasefixture,recordws,0,2,2
++recordws.range("A5:C5").clearcontents
++recordws.range("A4").value2="DEV-BOUNDARY"
++recordws.range("C4").numberformat="yyyy-mm-dd"
++recordws.range("C4").value=dateserial(2027,1,1)
+ recordws.range("A50:B50").value=array("DEV-OUTSIDE","电子天平")
+ recordws.range("C50").numberformat="yyyy-mm-dd"
+ recordws.range("C50").value=dateserial(2027,1,1)
+@@ -4994,12 +5008,14 @@
+
+ endfunction
+ privatesubassertcalibrationscanboundarycase(_
+ byvalfixtureasworkbook,byvalrecordwsasworksheet,_
+-byvalexpectedwarningsaslong,byvalexpecteddatesaslong)
++byvalexpectedwarningsaslong,byvalexpecteddatesaslong,_
++optionalbyvalexpectedexpiredaslong=0)
+ dimissuesascollection,issueasvariant,refreshwarningsaslong
+ dimresultwsasworksheet,seenasobject,suspectsasobject,parsedasobject
+ dimheaderasvariant,outputrowaslong,issuecountaslong,datecountaslong
+ dimexpiredcountaslong,validationwarningsaslong,raslong
+ dimwarningaddedasboolean,timedoutasboolean,issuelogasstring
++dimrefreshblockedaslong,validationblockedaslong
+ moddeviceexpiryrefresh.initializedevicerefreshround
+ setissues=moddeviceexpiryrefresh.executedeviceexpiryrefresh(_
+ recordws,1,90,"Report","TEST-BOUNDARY",dateserial(2026,1,1))
+@@ -5007,9 +5023,12 @@
+
+ ifcstr(issue("Code"))="CALIBRATION_SCAN_WINDOW_TRUNCATED"then
+ refreshwarnings=refreshwarnings+1
+ endif
++ifclng(issue("Severity"))=2thenrefreshblocked=refreshblocked+1
+ nextissue
+ assertproofreadingcacheconditionrefreshwarnings=expectedwarnings,_
+ "自动更新扫描截断警告数错误："&cstr(refreshwarnings)
++assertproofreadingcacheconditionrefreshblocked=expectedexpired,_
++"自动更新遗漏了过期设备阻断："&cstr(refreshblocked)
+ moddeviceexpiryrefresh.initializedevicerefreshround
+ setresultws=prepareproofreadingsheet(fixture)
+ setseen=createobject("Scripting.Dictionary")
+@@ -5028,12 +5047,17 @@
+
+ ifresultws.cells(r,"D").value2="CALIBRATION_SCAN_WINDOW_TRUNCATED"then
+ validationwarnings=validationwarnings+1
+ endif
++ifresultws.cells(r,"G").value2="错误"thenvalidationblocked=validationblocked+1
+ nextr
+ assertproofreadingcacheconditionnottimedout,"边界夹具不应扫描超时。"
+ assertproofreadingcacheconditionvalidationwarnings=expectedwarnings,_
+ "有效期校验扫描截断警告数错误："&cstr(validationwarnings)
+ assertproofreadingcacheconditiondatecount=expecteddates,_
+ "有效期校验遗漏了扫描窗口内的设备日期："&cstr(datecount)
++assertproofreadingcacheconditionexpiredcount=expectedexpired,_
++"有效期校验遗漏了过期设备："&cstr(expiredcount)
++assertproofreadingcacheconditionvalidationblocked=expectedexpired,_
++"有效期校验遗漏了过期设备阻断："&cstr(validationblocked)
+ endsub
+ privatesubscancalibrationdatesfromheader(_
+ byvalwsasworksheet,_

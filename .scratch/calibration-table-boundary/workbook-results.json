@@ -1,0 +1,12 @@
+[
+  {
+    "stage": "before",
+    "result": "window=3;timeouts=0;e7=0;expiry=2;issues=10",
+    "elapsedMs": 22310
+  },
+  {
+    "stage": "after",
+    "result": "window=0;timeouts=0;e7=0;expiry=2;issues=7",
+    "elapsedMs": 18254
+  }
+]

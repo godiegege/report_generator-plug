@@ -97,11 +97,10 @@ Public Sub EnsureEnergyParameterButton()
         .Name = BUTTON_NAME
         .Caption = U("751F,6210,80FD,8017,53C2,6570,8868")
         .OnAction = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!modEnergyParameterExport.GenerateEnergyParameterDocument"
-        .Font.Bold = True
-        .Font.Size = 11
         .PrintObject = False
         .Placement = xlFreeFloating
     End With
+    modEmissionReportCore.ApplySettingsActionButtonTextStyle btn
     ws.Columns("H:J").ColumnWidth = 12
 End Sub
 
@@ -122,6 +121,7 @@ Public Sub GenerateEnergyParameterDocument()
     Dim rawLabelText As String
     Dim valueText As String
     Dim valueIsMissing As Boolean
+    Dim issueText As String
     Dim mapped As Boolean
     Dim tableTouched As Boolean
     Dim filledCount As Long
@@ -163,7 +163,6 @@ Public Sub GenerateEnergyParameterDocument()
         Exit Sub
     End If
     Set ws = ThisWorkbook.Worksheets(U("53C2,6570"))
-    ValidateRequiredEnergyParameters ws
 
     templatePath = ResolveTemplatePath()
     If templatePath = vbNullString Then Exit Sub
@@ -227,7 +226,8 @@ Public Sub GenerateEnergyParameterDocument()
 
                     mapped = False
                     valueIsMissing = False
-                    valueText = ResolveEnergyParameter(labelText, ws, mapped)
+                    valueText = ResolveEnergyParameterForExport( _
+                        labelText, ws, mapped, issueText)
 
                     ' Unrecognised rows and unrelated Word tables are left intact.
                     If mapped Then
@@ -247,6 +247,10 @@ Public Sub GenerateEnergyParameterDocument()
                                 If missingCount <= 10 Then
                                     If missingList <> vbNullString Then missingList = missingList & vbCrLf
                                     missingList = missingList & rawLabelText
+                                    If issueText <> vbNullString Then
+                                        missingList = missingList & U("FF08") & _
+                                            issueText & U("FF09")
+                                    End If
                                 End If
                             Else
                                 filledCount = filledCount + 1
@@ -617,8 +621,8 @@ Private Function BuildOutputPath(ByVal ws As Worksheet) As String
     Dim candidate As String
     Dim indexValue As Long
 
-    baseName = CleanFileName(CStr(ws.Range("V8").Value2))
-    If IsBlankLike(baseName) Then baseName = CleanFileName(CStr(ws.Range("H6").Value2))
+    baseName = CleanFileName(OutputNameCellText(ws, "V8"))
+    If IsBlankLike(baseName) Then baseName = CleanFileName(OutputNameCellText(ws, "H6"))
     If IsBlankLike(baseName) Then baseName = U("80FD,8017,53C2,6570") & "_" & Format$(Now, "yyyymmdd_hhnnss")
 
     candidate = CombinePath(ThisWorkbook.Path, baseName & "_" & U("80FD,8017,53C2,6570,8868") & ".docx")
@@ -634,6 +638,34 @@ Private Function BuildOutputPath(ByVal ws As Worksheet) As String
         indexValue = indexValue + 1
     Loop While FileExists(candidate)
     BuildOutputPath = candidate
+End Function
+
+' An error-valued naming cell counts as blank so the fallback name is used.
+Private Function OutputNameCellText(ByVal ws As Worksheet, ByVal addressText As String) As String
+    Dim v As Variant
+    v = ws.Range(addressText).Value2
+    If Not IsError(v) Then OutputNameCellText = CStr(v)
+End Function
+
+' Missing, error-valued or unrecognised parameters are only flagged as missing
+' (red dash plus reason) and never stop generation. Only template structure
+' errors still block the caller.
+Public Function ResolveEnergyParameterForExport( _
+    ByVal key As String, _
+    ByVal ws As Worksheet, _
+    ByRef mapped As Boolean, _
+    ByRef issueText As String) As String
+
+    issueText = vbNullString
+    On Error GoTo ResolveFailed
+    ResolveEnergyParameterForExport = ResolveEnergyParameter(key, ws, mapped)
+    Exit Function
+
+ResolveFailed:
+    ' Case Else never reads the sheet, so a failure implies a mapped label.
+    mapped = True
+    issueText = Err.Description
+    ResolveEnergyParameterForExport = DashValue()
 End Function
 
 Private Function ResolveEnergyParameter(ByVal key As String, ByVal ws As Worksheet, ByRef mapped As Boolean) As String
@@ -911,7 +943,7 @@ Private Function ResolveEnergyParameter(ByVal key As String, ByVal ws As Workshe
             ResolveEnergyParameter = DashValue()
             mapped = True
         Case U("7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,989D,5B9A,529F,7387,002F,8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069,006E,002F,004E,00B7,006D,0029")
-            ResolveEnergyParameter = CombineRatedMotor(ws)
+            ResolveEnergyParameter = ReadRatedMotorCombination(ws)
             mapped = True
         Case U("7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,5CF0,503C,529F,7387,002F,8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069,006E,002F,004E,00B7,006D,0029")
             ResolveEnergyParameter = ReadPeakMotorCombination(ws)
@@ -1065,7 +1097,12 @@ End Sub
 Public Function NormalizeTirePressureForExport( _
     ByVal valueText As String) As String
 
-    NormalizeTirePressureForExport = KpaToMpa(valueText)
+    ' A blank pressure is simply missing; only filled values are parsed.
+    If IsBlankLike(valueText) Then
+        NormalizeTirePressureForExport = DashValue()
+    Else
+        NormalizeTirePressureForExport = KpaToMpa(valueText)
+    End If
 End Function
 
 Private Function SplitValuePart(ByVal valueText As String, ByVal partIndex As Long) As String

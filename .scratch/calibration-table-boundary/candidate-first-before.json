@@ -1,0 +1,17 @@
+﻿[
+    {
+        "test":  "RunBoundaryBugProbes3",
+        "result":  "FAIL: FakeHeaderIsolatedDevice=0(expect 1); FakeHeaderSplitsTable=6(expect 10); AnnotatedExpiryText=6(expect 10); ",
+        "elapsedMs":  1181
+    },
+    {
+        "test":  "RunBoundaryBugProbes",
+        "result":  "PASS",
+        "elapsedMs":  2375
+    },
+    {
+        "test":  "RunCalibrationScanBoundarySelfTests",
+        "result":  "FAIL: -2147219764 - 自动更新遗漏了过期设备阻断：0",
+        "elapsedMs":  509
+    }
+]

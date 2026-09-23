@@ -1,0 +1,22 @@
+---
+
++++
+
+@@ -1896,13 +1896,12 @@
+
+ seen.addcellkey,true
+ ifvaluecell.row>headercell.rowand_
+ notareahashiddenrowsorcolumns(valuecell)then
+-ifiscalibrationheadertext(_
+-normalizerecordtitletext(safereadcelltext(valuecell)))then
+-gotoboundaryfound
+-endif
+ ifmodemissionreportcore.iscalibrationexpiryscancandidate(_
+ ws,headercell,valuecell)then
+ lastequipmentrow=valuecell.row
++elseifiscalibrationheadertext(_
++normalizerecordtitletext(safereadcelltext(valuecell)))then
++gotoboundaryfound
+ endif
+ endif
+ endif

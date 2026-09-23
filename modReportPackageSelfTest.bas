@@ -33,6 +33,7 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim otherReportSheet As Worksheet
     Dim e7ReportSheet As Worksheet
     Dim hiddenReportSheet As Worksheet
+    Dim hiddenTwinSheet As Worksheet
     Dim visibleTwinSheet As Worksheet
     Dim duplicateTwinSheet As Worksheet
     Dim parameterSheet As Worksheet
@@ -195,6 +196,25 @@ Public Function RunReportPackageSeamSelfTests() As String
             energyParameterWorkbook.Worksheets(1)), _
         modEmissionReportCore.DecodeUnicodeText( _
             "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570,5FC5,987B,8BFB,53D6,9053,8DEF,963B,529B,4E2D,7684,56FD,516D,0020,0041,002F,0042,002F,0043,0020,503C,3002")
+    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
+        "A blank tire pressure must be flagged as missing without blocking.", False
+    energyParameterWorkbook.Worksheets(1).Range("H24").Value2 = "abc"
+    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
+        "An unrecognised tire pressure must be flagged as missing without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("H122").Value2 = "251/300"
+    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+        "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,989D,5B9A,529F,7387,002F,8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069,006E,002F,004E,00B7,006D,0029", _
+        "An incomplete rated motor combination must be flagged as missing without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("A137").ClearContents
+    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+        "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570", _
+        "A missing road load row must be flagged as missing without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("H14").Formula = "=NA()"
+    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+        "8F66,8F86,7C7B,578B", _
+        "An error-valued parameter cell must be flagged as missing without blocking."
     energyParameterWorkbook.Close SaveChanges:=False
     Set energyParameterWorkbook = Nothing
 
@@ -415,6 +435,17 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A hidden report must resolve to the configured project row that owns it."
     AssertEqual "QC25E71JEA952", resolvedReportNumber, _
         "A hidden report must resolve the report number its settings row references."
+
+    ' 同号报告全部隐藏时无需唯一识别：它们都不参与校对与出具。
+    Set hiddenTwinSheet = validationWorkbook.Worksheets.Add( _
+        After:=validationWorkbook.Worksheets(validationWorkbook.Worksheets.Count))
+    hiddenTwinSheet.Name = "HiddenEndurance"
+    hiddenTwinSheet.Range("A1").Value2 = ChrW$(&H62A5) & ChrW$(&H544A) & _
+        ChrW$(&H7F16) & ChrW$(&H53F7) & ChrW$(&HFF1A) & "QC25E71JEA952"
+    hiddenTwinSheet.Visible = xlSheetVeryHidden
+    AssertTrue modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+        validationWorkbook, "E7Hidden", configuredReportName, resolvedReportNumber), _
+        "同号报告全部隐藏时，配置行必须仍识别为隐藏报告并跳过。"
 
     ' 同一编号另有可见报告时，配置行仍须落到可见报告，隐藏副本不得抢走
     Set visibleTwinSheet = validationWorkbook.Worksheets.Add( _
@@ -897,6 +928,27 @@ Private Function CreateEnergyParameterFixture() As Workbook
         "1.C" & ChrW$(&HFF1A) & "0.0266"
     Set CreateEnergyParameterFixture = workbook
 End Function
+
+Private Sub AssertEnergyParameterFlaggedMissing( _
+    ByVal parameterSheet As Worksheet, _
+    ByVal keyHexUnits As String, _
+    ByVal messageText As String, _
+    Optional ByVal expectReason As Boolean = True)
+
+    Dim mapped As Boolean
+    Dim issueText As String
+    Dim valueText As String
+    Dim reasonReported As Boolean
+
+    valueText = modEnergyParameterExport.ResolveEnergyParameterForExport( _
+        modEmissionReportCore.DecodeUnicodeText(keyHexUnits), _
+        parameterSheet, mapped, issueText)
+    AssertTrue mapped, messageText & " (label must stay mapped)"
+    AssertEqual ChrW$(&H2014) & ChrW$(&H2014), valueText, messageText
+    reasonReported = (Len(issueText) > 0)
+    AssertTrue reasonReported = expectReason, _
+        messageText & " (reason presence must match; got: " & issueText & ")"
+End Sub
 
 Private Function CreateMisleadingVinLabelFixture() As Workbook
 

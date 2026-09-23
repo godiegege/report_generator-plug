@@ -1,0 +1,52 @@
+﻿[
+    {
+        "part":  "F-image-unit",
+        "status":  "PASS",
+        "detail":  "PASS"
+    },
+    {
+        "part":  "A-selftests",
+        "status":  "PASS",
+        "detail":  "RunCalibrationScanBoundarySelfTests =\u003e PASS"
+    },
+    {
+        "part":  "A-selftests",
+        "status":  "PASS",
+        "detail":  "RunAllDeviceExpiryTests =\u003e 工作簿级校对验证: PASS\r\n\r\n适配器与预算验证: PASS\r\n  A. 受控适配器场景: PASS\r\n  B. 时间预算验证: PASS\r\n  C. 凭据接口验证: PASS\r\n  D. 未就绪分支文档: PASS\r\n\r\n正式校对流程验证: PASS\r\n\r\n扫描窗口边界验证: PASS"
+    },
+    {
+        "part":  "B-apply",
+        "status":  "PASS",
+        "detail":  ""
+    },
+    {
+        "part":  "C-reject",
+        "status":  "PASS",
+        "detail":  ""
+    },
+    {
+        "part":  "G-repeat",
+        "status":  "PASS",
+        "detail":  "target=12.5; original=(旧值); time=2026-09-23 14:06:41; result=; record=3.3; marker==47-\u003e=47"
+    },
+    {
+        "part":  "D-mutation",
+        "status":  "PASS",
+        "detail":  "变异后自测失败，报错指向新断言：FAIL: -2147219764 - 零阻断用例缺少“已核查有效期”通过行：有效期表头可能被漏识，日期未实际参与核查。"
+    },
+    {
+        "part":  "D-restore",
+        "status":  "PASS",
+        "detail":  "还原后自测 =\u003e PASS"
+    },
+    {
+        "part":  "H-panel",
+        "status":  "PASS",
+        "detail":  "Console creates one panel and preserves its settings on a second initialization."
+    },
+    {
+        "part":  "E-import",
+        "status":  "PASS",
+        "detail":  "exit=0; modules=16; hasMapping=True; mapping-call=returned"
+    }
+]

@@ -1,0 +1,12 @@
+[
+  {
+    "stage": "before",
+    "result": "1;issues=11",
+    "elapsedMs": 13084
+  },
+  {
+    "stage": "after",
+    "result": "0;issues=10",
+    "elapsedMs": 20077
+  }
+]

@@ -1,0 +1,67 @@
+﻿[
+    {
+        "test":  "RunCredentialTests",
+        "result":  "PASS",
+        "elapsedMs":  8187
+    },
+    {
+        "test":  "RunDeviceExpiryRefreshSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  6496
+    },
+    {
+        "test":  "RunDeviceRefreshWorkflowSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  3915
+    },
+    {
+        "test":  "RunReportProofreadingCacheSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  333
+    },
+    {
+        "test":  "RunQueryCredentialSecuritySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  285
+    },
+    {
+        "test":  "RunAdapterControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  1664
+    },
+    {
+        "test":  "RunBudgetControlledTests",
+        "result":  "PASS",
+        "elapsedMs":  1837
+    },
+    {
+        "test":  "RunAdapterInfoTests",
+        "result":  "PASS",
+        "elapsedMs":  761
+    },
+    {
+        "test":  "RunEmbeddedBridgeScriptSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  693
+    },
+    {
+        "test":  "RunCalibrationBridgeProcessSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  16415
+    },
+    {
+        "test":  "RunReportPackageSeamSelfTests",
+        "result":  "PASS",
+        "elapsedMs":  1790
+    },
+    {
+        "test":  "RunCalibrationScanBoundarySelfTests",
+        "result":  "PASS",
+        "elapsedMs":  2140
+    },
+    {
+        "test":  "RunAllDeviceExpiryTests",
+        "result":  "工作簿级校对验证: PASS\r\n\r\n适配器与预算验证: PASS\r\n  A. 受控适配器场景: PASS\r\n  B. 时间预算验证: PASS\r\n  C. 凭据接口验证: PASS\r\n  D. 未就绪分支文档: PASS\r\n\r\n正式校对流程验证: PASS\r\n\r\n扫描窗口边界验证: PASS",
+        "elapsedMs":  24778
+    }
+]

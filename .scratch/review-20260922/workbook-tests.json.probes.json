@@ -1,0 +1,18 @@
+﻿[
+    {
+        "scenario":  "plain-date",
+        "result":  "lastRow=6;truncated=False;timedOut=False;refreshBlocked=1;dates=2;expired=1"
+    },
+    {
+        "scenario":  "nameless-date",
+        "result":  "lastRow=4;truncated=False;timedOut=False;refreshBlocked=0;dates=1;expired=0"
+    },
+    {
+        "scenario":  "named-date",
+        "result":  "lastRow=4;truncated=False;timedOut=False;refreshBlocked=0;dates=1;expired=0"
+    },
+    {
+        "scenario":  "annotation",
+        "result":  "lastRow=4;truncated=False;timedOut=False;refreshBlocked=0;dates=1;expired=0"
+    }
+]

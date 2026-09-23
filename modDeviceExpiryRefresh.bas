@@ -39,7 +39,6 @@ Public Const QS_ADAPTER_NOT_READY As String = "ADAPTER_NOT_READY"' 适配器未�
 ' ---- 写回状态代码 ----
 Private Const WS_WRITTEN As String = "DATE_WRITTEN"            ' 已覆盖新日期
 Private Const WS_SAME_DATE As String = "SAME_DATE_SKIPPED"     ' 相同日期跳过
-Private Const WS_FORMULA As String = "FORMULA_NOT_REPLACED"    ' 公式不替换
 Private Const WS_PROTECTED As String = "CELL_PROTECTED"        ' 受保护/只读
 Private Const WS_WRITE_FAILED As String = "WRITE_FAILED"       ' 写回出错
 Private Const WS_NO_WRITE_NEEDED As String = "NO_WRITE_NEEDED" ' 无需写回
@@ -309,6 +308,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Dim budgetExhausted As Boolean
     Dim scanWindowTruncated As Boolean
     Dim scanTimedOut As Boolean
+    Dim scanWindowDiagnostic As String
 
     Set issues = New Collection
     Set ExecuteDeviceExpiryRefresh = issues
@@ -321,14 +321,14 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Set expiredDevices = CollectExpiredDevicesInSection( _
         recordWs, sectionStartRow, sectionEndRow, _
         reportSheetName, reportNumber, reportTestEnd, _
-        scanWindowTruncated, scanTimedOut, recordFormCategory)
+        scanWindowTruncated, scanTimedOut, scanWindowDiagnostic, recordFormCategory)
 
     ' 校对入口会对同一区段另跑一遍有效期校验扫描并自行登记这两条诊断，
     ' 由调用方关掉这里的登记，避免同一区段出现两条相同的截断/超时结果。
     If includeScanDiagnostics Then
         If scanWindowTruncated Then
             issues.Add BuildScanWindowWarningIssue( _
-                recordWs, sectionStartRow, sectionEndRow)
+                recordWs, sectionStartRow, sectionEndRow, scanWindowDiagnostic)
         End If
         If scanTimedOut Then
             issues.Add BuildScanTimeoutIssue( _
@@ -2448,6 +2448,7 @@ Private Function CollectExpiredDevicesInSection( _
     ByVal reportTestEnd As Date, _
     ByRef scanWindowTruncated As Boolean, _
     ByRef scanTimedOut As Boolean, _
+    ByRef scanWindowDiagnostic As String, _
     Optional ByVal recordFormCategory As String = vbNullString) As Collection
 
     Dim results As New Collection
@@ -2500,7 +2501,7 @@ Private Function CollectExpiredDevicesInSection( _
                         reportName, reportNumber, reportTestEnd, _
                         sectionRange.Column + sectionRange.Columns.Count - 1, _
                         seenDateCells, results, scanWindowTruncated, scanTimedOut, _
-                        recordFormCategory
+                        scanWindowDiagnostic, recordFormCategory
                 End If
             End If
         End If
@@ -2548,6 +2549,65 @@ Private Function IsCalibrationHeaderText( _
     End If
 End Function
 
+' 两条扫描路径共用设备表边界：下一个同列有效期表头开始新表；其前只有带设备名的
+' 有效期/疑似日期填写才延长本表。空白、普通测量值和隐藏行不表示设备遗漏。
+' 表头行右侧不属于设备数据行，所以打印区更宽本身不构成扫描截断。
+' 能开新表的只有同行左侧带名称列的表头：没有名称列的“有效期”文本（如附注
+' “有效期见附页”）下方取不到设备名、本就不参与校准判断，把它当成新表只会把
+' 上一张表提前截断、静默漏掉其后的设备。
+' 越界检查同样计入扫描预算；未检查完只能报扫描超时，不能推断没有遗漏。
+Public Sub ResolveCalibrationScanWindow( _
+    ByVal ws As Worksheet, ByVal headerCell As Range, _
+    ByVal sectionEndRow As Long, ByVal sectionLastCol As Long, _
+    ByRef scanLastRow As Long, ByRef scanLastCol As Long, _
+    ByRef windowTruncated As Boolean, ByRef scanTimedOut As Boolean)
+
+    Dim firstCol As Long, lastCol As Long, lastEquipmentRow As Long
+    Dim r As Long, c As Long, cellKey As String
+    Dim valueCell As Range, seen As Object
+
+    firstCol = MergedFirstColumn(headerCell)
+    lastCol = MergedLastColumn(headerCell)
+    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
+    If scanLastCol > sectionLastCol Then scanLastCol = sectionLastCol
+    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
+    lastEquipmentRow = headerCell.Row
+    scanLastRow = headerCell.Row
+    windowTruncated = False
+    Set seen = CreateObject("Scripting.Dictionary")
+
+    For r = headerCell.Row + 1 To sectionEndRow
+        For c = firstCol To lastCol
+            If IsCalibrationScanBudgetExpired() Then
+                scanTimedOut = True
+                Exit Sub
+            End If
+            Set valueCell = ws.Cells(r, c)
+            If valueCell.MergeCells Then Set valueCell = valueCell.MergeArea.Cells(1, 1)
+            cellKey = valueCell.Address(False, False)
+            If Not seen.Exists(cellKey) Then
+                seen.Add cellKey, True
+                If valueCell.Row > headerCell.Row And _
+                   Not AreaHasHiddenRowsOrColumns(valueCell) Then
+                    ' 先保留设备日期，避免“有效期至”等数据文本被当成下一表头。
+                    If modEmissionReportCore.IsCalibrationExpiryScanCandidate( _
+                        ws, headerCell, valueCell) Then
+                        lastEquipmentRow = valueCell.Row
+                    ElseIf IsCalibrationHeaderText( _
+                        NormalizeRecordTitleText(SafeReadCellText(valueCell))) Then
+                        If modEmissionReportCore.CalibrationHeaderHasNameColumn( _
+                            ws, valueCell) Then GoTo BoundaryFound
+                    End If
+                End If
+            End If
+        Next c
+    Next r
+BoundaryFound:
+    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
+    windowTruncated = (lastEquipmentRow > scanLastRow)
+    If lastEquipmentRow < scanLastRow Then scanLastRow = lastEquipmentRow
+End Sub
+
 ' 从有效期表头收集过期设备信息
 Private Sub CollectExpiredFromHeader( _
     ByVal ws As Worksheet, _
@@ -2562,12 +2622,14 @@ Private Sub CollectExpiredFromHeader( _
     ByRef results As Collection, _
     ByRef scanWindowTruncated As Boolean, _
     ByRef scanTimedOut As Boolean, _
+    ByRef scanWindowDiagnostic As String, _
     Optional ByVal recordFormCategory As String = vbNullString)
 
     Dim firstCol As Long
     Dim lastCol As Long
     Dim scanLastRow As Long
     Dim scanLastCol As Long
+    Dim headerWindowTruncated As Boolean
     Dim r As Long
     Dim c As Long
 
@@ -2582,10 +2644,21 @@ Private Sub CollectExpiredFromHeader( _
     CollectExpiredFromCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
         reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
 
+    ResolveCalibrationScanWindow ws, headerCell, sectionEndRow, sectionLastCol, _
+        scanLastRow, scanLastCol, headerWindowTruncated, scanTimedOut
+    If scanTimedOut Then Exit Sub
+    If headerWindowTruncated Then
+        scanWindowTruncated = True
+        ' 一个区段只出一条截断警告：记下第一处截断的表头和它的实际窗口末行，
+        ' 光有 DOWN_ROWS 这个常量定位不到是哪张表被截断。
+        If scanWindowDiagnostic = vbNullString Then
+            scanWindowDiagnostic = "HEADER=" & headerCell.Address(False, False) & _
+                "; DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+                "; SCAN_LAST_ROW=" & CStr(scanLastRow)
+        End If
+    End If
+
     ' 向右扫描
-    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
-    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
-    If sectionLastCol > scanLastCol Then scanWindowTruncated = True
     For c = lastCol + 1 To scanLastCol
         If IsCalibrationScanBudgetExpired() Then
             scanTimedOut = True
@@ -2597,9 +2670,6 @@ Private Sub CollectExpiredFromHeader( _
     Next c
 
     ' 向下扫描
-    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
-    If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
-    If sectionEndRow > scanLastRow Then scanWindowTruncated = True
     For r = headerCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
             If IsCalibrationScanBudgetExpired() Then
@@ -3256,13 +3326,10 @@ Private Function ApplyDeviceRefreshResult( _
             End If
 
             ' ---- 日期不同且检测当日有效——尝试写回 ----
-            ' 有效期为公式时保留公式，不追改来源
+            ' 有效期为公式时同样替换为计量系统日期：公式算出的是旧有效期，保留公式会让
+            ' 已查到并通过检测当日核验的新日期无法落地。原公式登记到更新记录备查。
             If Left$(valueCell.Formula, 1) = "=" Then
-                result("WriteStatus") = WS_FORMULA
-                result("StatusDetail") = DecodeU("5355,5143,683C,4E3A,516C,5F0F,FF0C,4E0D,66FF,6362,3002")
-                result("Blocking") = True
-                Set ApplyDeviceRefreshResult = result
-                Exit Function
+                result("OriginalFormula") = CStr(valueCell.Formula)
             End If
 
             ' 受保护单元格、只读工作簿和写入异常分别登记，不混为一谈
@@ -3471,6 +3538,12 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
         Case WS_WRITTEN
             sb = sb & BuildDateContextText(result) & _
                 DecodeU("5904,7406,FF1A,81EA,52A8,66F4,65B0,3002")
+            ' 原单元格为公式（…），已替换为日期值。
+            If result.Exists("OriginalFormula") Then
+                sb = sb & DecodeU("539F,5355,5143,683C,4E3A,516C,5F0F,FF08") & _
+                    CStr(result("OriginalFormula")) & _
+                    DecodeU("FF09,FF0C,5DF2,66FF,6362,4E3A,65E5,671F,503C,3002")
+            End If
             If CBool(result("Blocking")) Then
                 sb = sb & DecodeU("65B0,65E5,671F,4ECD,8FC7,671F,FF0C,7EE7,7EED,963B,65AD,3002")
             Else
@@ -3496,10 +3569,6 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
                 DecodeU("5904,7406,FF1A,4E0D,91CD,590D,5199,56DE,FF1B,5BF9,672C,62A5") & _
                 DecodeU("544A,68C0,6D4B,7ED3,675F,65E5,4EA6,6709,6548,FF0C,4E0D,963B") & _
                 DecodeU("65AD,3002")
-
-        Case WS_FORMULA
-            sb = sb & BuildDateContextText(result) & _
-                DecodeU("5355,5143,683C,4E3A,516C,5F0F,FF0C,672A,66FF,6362,3002,963B,65AD,3002")
 
         Case WS_CONTROLLED_REJECTED
             sb = sb & BuildDateContextText(result) & DecodeU( _
@@ -3627,10 +3696,14 @@ Private Function BuildAdapterSourceDescription(ByVal result As Object) As String
     End If
 End Function
 
+' 截断只由设备末行超出表头下方 DOWN_ROWS 行触发，与右侧列预算无关，诊断串因此
+' 不输出 RIGHT_COLS。本条是区段级警告、Location 只到区段，实际边界由扫描侧经
+' scanWindowDiagnostic 带上来（表头地址 + 实际窗口末行），与校验路径口径一致。
 Private Function BuildScanWindowWarningIssue( _
     ByVal ws As Worksheet, _
     ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long) As Object
+    ByVal sectionEndRow As Long, _
+    ByVal scanWindowDiagnostic As String) As Object
 
     Dim issue As Object
 
@@ -3638,8 +3711,7 @@ Private Function BuildScanWindowWarningIssue( _
     issue.CompareMode = vbTextCompare
     issue("Code") = "CALIBRATION_SCAN_WINDOW_TRUNCATED"
     issue("Location") = ws.Name & "!" & CStr(sectionStartRow) & ":" & CStr(sectionEndRow)
-    issue("Actual") = "DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-        "; RIGHT_COLS=" & CStr(RECORD_CALIBRATION_SCAN_RIGHT_COLS)
+    issue("Actual") = scanWindowDiagnostic
     issue("Severity") = 1
     issue("Summary") = DecodeU( _
         "6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002")

@@ -49,15 +49,18 @@ Public Function RunAllDeviceExpiryTests() As String
     Dim workbookResult As String
     Dim ticketResult As String
     Dim workflowResult As String
+    Dim boundaryResult As String
 
     workflowResult = modEmissionReportCore.RunDeviceRefreshWorkflowSelfTests()
     workbookResult = RunDeviceExpiryRefreshSelfTests()
     ticketResult = RunTicket07Tests()
+    boundaryResult = modEmissionReportCore.RunCalibrationScanBoundarySelfTests()
 
     RunAllDeviceExpiryTests = _
         "工作簿级校对验证: " & workbookResult & vbCrLf & vbCrLf & _
         "适配器与预算验证: " & ticketResult & vbCrLf & vbCrLf & _
-        "正式校对流程验证: " & workflowResult
+        "正式校对流程验证: " & workflowResult & vbCrLf & vbCrLf & _
+        "扫描窗口边界验证: " & boundaryResult
 End Function
 
 ' 票据 07 测试统一入口
@@ -139,7 +142,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "编号缺失时不应发起查询"
     CloseFixture fixtureWorkbook
 
-    ' ------- 测试 2：公式不被替换 ----------------
+    ' ------- 测试 2：公式单元格查到新有效期后替换为日期值并登记原公式 ----------------
     Set fixtureWorkbook = CreateDeviceFixture( _
         "DEV-001", "底盘测功机", DateSerial(2023, 1, 1))
     Set recordSheet = fixtureWorkbook.Worksheets(1)
@@ -150,9 +153,14 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-002", _
         testEndDate, outputRow, issueLog, issueCount)
 
-    AssertTest Left$(recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Formula, 1) = "=", _
-        "公式单元格不得被替换"
-    AssertTest deviceRefreshResult, "公式不替换时仍须阻断"
+    AssertTest Not recordSheet.Range(FIXTURE_EXPIRY_COL & "2").HasFormula, _
+        "公式单元格查到新有效期后应替换为日期值"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate, _
+        "公式单元格应写回计量系统有效期"
+    AssertTest Not deviceRefreshResult, "公式单元格替换为有效日期后不应阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "=DATE(2023,1,1)", vbTextCompare) > 0, _
+        "公式替换：记录须登记原公式，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
     ' ------- 测试 3：受保护单元格不强行写入 ----------------

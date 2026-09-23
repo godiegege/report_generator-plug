@@ -1,0 +1,17 @@
+[
+  {
+    "test": "RunReportPackageSeamSelfTests",
+    "result": "PASS",
+    "elapsedMs": 2217
+  },
+  {
+    "test": "RunReportProofreadingCacheSelfTests",
+    "result": "PASS",
+    "elapsedMs": 344
+  },
+  {
+    "test": "RunBudgetControlledTests",
+    "result": "PASS",
+    "elapsedMs": 1830
+  }
+]

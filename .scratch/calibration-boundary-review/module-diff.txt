@@ -1,0 +1,1682 @@
+=== clsReportProofreadChangeTracker: 2 hunk(s), +10 -1 ===
+--- workbook:clsReportProofreadChangeTracker
++++ repo:clsReportProofreadChangeTracker.cls
+@@ -1,3 +1,12 @@
++VERSION 1.0 CLASS
++BEGIN
++  MultiUse = -1  'True
++END
++Attribute VB_Name = "clsReportProofreadChangeTracker"
++Attribute VB_GlobalNameSpace = False
++Attribute VB_Creatable = False
++Attribute VB_PredeclaredId = False
++Attribute VB_Exposed = False
+ Option Explicit
+ Private WithEvents ExcelApplication As Excel.Application
+ Attribute ExcelApplication.VB_VarHelpID = -1
+@@ -6,7 +15,7 @@
+     Set mWorkbook = wb
+     Set ExcelApplication = Application
+ End Sub
+-Private Sub ExcelApplication_SheetChange(ByVal Sh As Object, ByVal target As Range)
++Private Sub ExcelApplication_SheetChange(ByVal Sh As Object, ByVal Target As Range)
+     On Error GoTo TrackingFailed
+     If mWorkbook Is Nothing Then Exit Sub
+     If Not (Sh.Parent Is mWorkbook) Then Exit Sub
+=== modCalibrationBridge: 58 hunk(s), +198 -198 ===
+--- workbook:modCalibrationBridge
++++ repo:modCalibrationBridge.bas
+@@ -8,27 +8,27 @@
+ #End If
+
+ '==========================================================================
+-' 鐢熶骇鏌ヨ�㈡ˉ鎺ワ紙VBScript 鐗堬級
++' 生产查询桥接（VBScript 版）
+ '
+-' 鐢� Windows 鑴氭湰瀹夸富 cscript 鎵ц�屾ˉ鎺ヨ剼鏈�锛屼笉渚濊禆 Python 杩愯�岀幆澧冦��
++' 由 Windows 脚本宿主 cscript 执行桥接脚本，不依赖 Python 运行环境。
+ '
+-' 鑴氭湰鎸変笁绾цВ鏋愶紝鍓嶈�呬笉瀛樺湪鎵嶇敤鍚庤�咃細
+-'   1) ConfigureCalibrationBridge 鍐欏叆褰撳墠鐢ㄦ埛娉ㄥ唽琛ㄧ殑鏄惧紡璺�寰勶紙IT 缁熶竴閮ㄧ讲鐢�锛�
+-'   2) 宸ヤ綔绨挎梺鐨� calibration_bridge\bridge.vbs
+-'   3) modCalibrationBridgeScript 涓�鐨勫唴宓屽壇鏈�锛岄�栨�′娇鐢ㄦ椂閲婃斁鍒�
+-'      %LOCALAPPDATA%\EmissionReport\bridge\<鑴氭湰SHA-1鍓�16浣�>\bridge.vbs
+-' 鍥犳�ゅ伐浣滅翱鍙�浠ュ崟鐙�澶嶅埗鍒颁换浣曠洰褰曚娇鐢�锛屼笉蹇呭甫鐫� calibration_bridge 鏂囦欢澶广��
+-' 鍏变韩鍑�鎹�鏂囦欢 credential.ini 鍙�鍦�"宸查儴缃茬洰褰�"閲屾壘锛屼笉璺熼殢鍐呭祵閲婃斁鐩�褰曘��
++' 脚本按三级解析，前者不存在才用后者：
++'   1) ConfigureCalibrationBridge 写入当前用户注册表的显式路径（IT 统一部署用）
++'   2) 工作簿旁的 calibration_bridge\bridge.vbs
++'   3) modCalibrationBridgeScript 中的内嵌副本，首次使用时释放到
++'      %LOCALAPPDATA%\EmissionReport\bridge\<脚本SHA-1前16位>\bridge.vbs
++' 因此工作簿可以单独复制到任何目录使用，不必带着 calibration_bridge 文件夹。
++' 共享凭据文件 credential.ini 只在"已部署目录"里找，不跟随内嵌释放目录。
+ '
+-' 鐧诲綍鍒嗕袱灞傦紝涓ゅ�楄处鍙峰垎鍒�璇诲彇锛氭帴鍏ヨ处鍙峰彧鐢ㄤ簬鎻℃墜鎹㈠彇浼氳瘽锛�
+-' 涓氬姟璐﹀彿鍙�鐢ㄤ簬鏌ヨ��涓氬姟鐢ㄦ埛璁板綍锛屼笟鍔″瘑鐮佸湪妗ユ帴杩涚▼鍐呬笌 rsb.pwd 鏈�鍦版瘮瀵癸紝
+-' 涓嶄細鍙戦�佺粰鏈嶅姟绔�銆傛帴鍏ヨ处鍙锋湁鍐呯疆榛樿�ゅ�硷紙瑙� modQueryAdapter锛夛紝鐜板満閫氬父鍙�閰嶄笟鍔¤处鍙凤紱
+-' 浠讳竴濂楄处鍙风己澶遍兘鐩存帴杩斿洖閿欒��鐮侊紝涓嶅惎鍔ㄥ瓙杩涚▼銆�
+-' 涓ゅ�楀嚟鎹�鐢� modQueryAdapter 姣忚疆鍚勮�诲彇涓�娆★紙杩愯�屾椂缂撳瓨锛夛紝
+-' 涓庤�惧�囩紪鍙蜂竴璧蜂互 UTF-16LE Base64 缂栫爜缁忔爣鍑嗚緭鍏ヤ紶缁欐ˉ鎺ヨ繘绋嬶紱
+-' 鍛戒护琛屼笂鍙�鏈夌粡杩囨牎楠岀殑鑴氭湰瀹夸富涓庤剼鏈�璺�寰勶紝涓嶅嚭鐜拌�惧�囥�佽处鍙锋垨瀵嗙爜銆�
+-' 妗ユ帴杩涚▼瀹屾垚涓ゅ眰璁よ瘉銆佸浐瀹氬弬鏁板寲鍙�璇绘煡璇㈠拰浜岃繘鍒惰В鐮侊紝鏍囧噯杈撳嚭鍙�杩斿洖
+-' 璁惧�囩紪鍙凤紙Base64锛夈�佺姸鎬併�佹湁鏁堟湡鍜岄敊璇�浠ｇ爜锛涗細璇� Cookie 涓� apicode 闅忚繘绋嬮��鍑洪噴鏀俱��
++' 登录分两层，两套账号分别读取：接入账号只用于握手换取会话，
++' 业务账号只用于查询业务用户记录，业务密码在桥接进程内与 rsb.pwd 本地比对，
++' 不会发送给服务端。接入账号有内置默认值（见 modQueryAdapter），现场通常只配业务账号；
++' 任一套账号缺失都直接返回错误码，不启动子进程。
++' 两套凭据由 modQueryAdapter 每轮各读取一次（运行时缓存），
++' 与设备编号一起以 UTF-16LE Base64 编码经标准输入传给桥接进程；
++' 命令行上只有经过校验的脚本宿主与脚本路径，不出现设备、账号或密码。
++' 桥接进程完成两层认证、固定参数化只读查询和二进制解码，标准输出只返回
++' 设备编号（Base64）、状态、有效期和错误代码；会话 Cookie 与 apicode 随进程退出释放。
+ '==========================================================================
+
+ Private Const SETTINGS_APP As String = "EmissionReport"
+@@ -37,24 +37,24 @@
+ Private Const DEFAULT_PORT As String = "8081"
+ Private Const PROBE_BUDGET_MS As Long = 8000
+
+-' 鍗忚��瀹归噺锛堜笌 calibration_bridge/bridge.vbs 鐨� MAX_BATCH_DEVICES / MAX_REQUEST_CHARS 瀵归綈锛夛細
+-' 浠讳竴椤硅秴鍑猴紝妗ユ帴鍦ㄥ缓绔嬩細璇濅箣鍓嶅氨鍒� CONFIG_INVALID锛屾暣鎵硅�惧�囦竴鍙颁篃鏌ヤ笉鎴愩��
+-' 璋冪敤鏂癸紙璁板綍鍗曟壂鎻忥級娌℃湁鍚屾牱鐨勪笂闄愶紝鍥犳�ょ敱鏈�妯″潡鎸夊�归噺鍒囨壒锛岀粷涓嶆妸瓒呴檺璇锋眰鍙戝嚭鍘汇��
++' 协议容量（与 calibration_bridge/bridge.vbs 的 MAX_BATCH_DEVICES / MAX_REQUEST_CHARS 对齐）：
++' 任一项超出，桥接在建立会话之前就判 CONFIG_INVALID，整批设备一台也查不成。
++' 调用方（记录单扫描）没有同样的上限，因此由本模块按容量切批，绝不把超限请求发出去。
+ Private Const MAX_BATCH_DEVICES As Long = 256
+ Private Const MAX_REQUEST_CHARS As Long = 65536
+
+-' 缁撴灉搴忓垪鍖栧�介檺锛氬瓙鑴氭湰鍦ㄨ嚜宸辩殑棰勭畻鏈�灏炬墠鎶婃暣鎵圭粨鏋滀竴娆℃�у啓鍑猴紙瑙� bridge.vbs 鐨�
+-' ExecuteBatch锛夛紝鎵�浠ョ埗杩涚▼鐨勫己鏉�鎴�姝㈡椂闂村繀椤绘櫄浜庝氦缁欏瓙鑴氭湰鐨勪笟鍔℃埅姝㈡椂闂达紝
+-' 鍚﹀垯"棰勭畻涓�閫旇�楀敖鏃跺凡鏌ュ埌鐨勭粨鏋滅収甯稿甫鍥�"浼氳��寮烘潃鎶垫秷锛屾暣鎵归兘鐧昏�版垚 ROUND_TIMEOUT銆�
+-' 杩欐�靛�介檺鍙�鐣欑粰"鏀跺熬 + 搴忓垪鍖� + 鍐欏嚭"锛氳�嗙洊鐖跺瓙涓や晶璧疯〃鏃剁偣涔嬪樊锛坈script 鍚�鍔ㄣ��
+-' 杞藉叆 MSXML銆佽�绘爣鍑嗚緭鍏ワ級鍔犱笂鍐欏嚭鑰楁椂锛屼笉鐢ㄤ簬鍙戣捣鏂扮殑璁惧�囨煡璇�銆�
++' 结果序列化宽限：子脚本在自己的预算末尾才把整批结果一次性写出（见 bridge.vbs 的
++' ExecuteBatch），所以父进程的强杀截止时间必须晚于交给子脚本的业务截止时间，
++' 否则"预算中途耗尽时已查到的结果照常带回"会被强杀抵消，整批都登记成 ROUND_TIMEOUT。
++' 这段宽限只留给"收尾 + 序列化 + 写出"：覆盖父子两侧起表时点之差（cscript 启动、
++' 载入 MSXML、读标准输入）加上写出耗时，不用于发起新的设备查询。
+ Private Const BRIDGE_SERIALIZE_GRACE_MS As Long = 1500
+
+-' RunBridgeProcess 鐨勫唴閮ㄨ繑鍥炵爜锛堢湡瀹炶繘绋嬮��鍑虹爜涓� 0 鎴栨�ｆ暟锛�
+-' 瀛愯繘绋嬪伓鍙戞牴鏈�璧蜂笉鏉ワ細瀹炴祴鍚屼竴鍙版満鍣ㄤ笂杩炶窇 80 娆℃湁 2 娆￠��鍑虹爜 0xC0000142
+-' 锛圫TATUS_DLL_INIT_FAILED锛夛紝鏍囧噯杈撳嚭鍜屾爣鍑嗛敊璇�閮芥槸绌虹殑锛岃剼鏈�涓�琛岄兘娌℃墽琛屻��
+-' 涓嶉噸璇曠殑璇濈幇鍦鸿〃鐜颁负璁惧�囨煡璇㈤殢鏈哄け璐ヤ竴娆★紱鏃犺緭鍑轰篃鍙�鑳芥槸鑴氭湰鎵ц�屼腑閫斿穿婧冿紝
+-' 鍥犳�や笉鑳戒繚璇佽�锋眰鏈�鍙戝嚭銆傛ˉ鎺ュ彧鍋氬彧璇绘煡璇�锛岄噸澶嶈皟鐢ㄦ病鏈夊啓鍏ュ壇浣滅敤銆�
++' RunBridgeProcess 的内部返回码（真实进程退出码为 0 或正数）
++' 子进程偶发根本起不来：实测同一台机器上连跑 80 次有 2 次退出码 0xC0000142
++' （STATUS_DLL_INIT_FAILED），标准输出和标准错误都是空的，脚本一行都没执行。
++' 不重试的话现场表现为设备查询随机失败一次；无输出也可能是脚本执行中途崩溃，
++' 因此不能保证请求未发出。桥接只做只读查询，重复调用没有写入副作用。
+ Private Const BRIDGE_LAUNCH_ATTEMPTS As Long = 3
+ Private Const BRIDGE_LAUNCH_RETRY_MS As Long = 150
+
+@@ -62,17 +62,17 @@
+ Private Const BRIDGE_NOT_READY As Long = -2
+ Private Const BRIDGE_TIMED_OUT As Long = -3
+
+-' 鍐呭祵鑴氭湰閲婃斁鐩�褰曪紙%LOCALAPPDATA% 涓嬶級锛屾寜鑴氭湰 SHA-1 鍒嗙洰褰曪紝鑴氭湰涓�鍙樺氨钀藉埌鏂扮洰褰�
++' 内嵌脚本释放目录（%LOCALAPPDATA% 下），按脚本 SHA-1 分目录，脚本一变就落到新目录
+ Private Const EMBEDDED_CACHE_RELATIVE As String = "\EmissionReport\bridge\"
+
+-' ADODB.Stream 甯搁噺锛堝悗鏈熺粦瀹氾紝涓嶅紩鐢ㄧ被鍨嬪簱锛�
++' ADODB.Stream 常量（后期绑定，不引用类型库）
+ Private Const ADO_TYPE_BINARY As Long = 1
+ Private Const ADO_SAVE_OVERWRITE As Long = 2
+
+-' 鏈�娆� Excel 浼氳瘽宸查噴鏀惧苟鏍￠獙杩囩殑鍐呭祵鑴氭湰璺�寰勶紝閬垮厤姣忓彴璁惧�囬兘閲嶅�嶅啓鐩�
++' 本次 Excel 会话已释放并校验过的内嵌脚本路径，避免每台设备都重复写盘
+ Private mEmbeddedScriptPath As String
+
+-' 鑴氭湰璺�寰勫拰鏈嶅姟鍦板潃淇濆瓨鍒板綋鍓嶇敤鎴锋敞鍐岃〃锛屼笉闅忓伐浣滅翱浼犳挱锛涗笉淇濆瓨浠讳綍鍑�鎹�銆�
++' 脚本路径和服务地址保存到当前用户注册表，不随工作簿传播；不保存任何凭据。
+ Public Sub ConfigureCalibrationBridge( _
+     ByVal scriptPath As String, ByVal host As String, Optional ByVal port As Long = 8081)
+
+@@ -85,14 +85,14 @@
+     SaveSetting SETTINGS_APP, SETTINGS_SECTION, "Script", scriptPath
+     SaveSetting SETTINGS_APP, SETTINGS_SECTION, "Host", host
+     SaveSetting SETTINGS_APP, SETTINGS_SECTION, "Port", CStr(port)
+-    ' 娓呯悊 Python 鐗堥仐鐣欑殑瑙ｉ噴鍣ㄨ矾寰勯厤缃�
++    ' 清理 Python 版遗留的解释器路径配置
+     On Error Resume Next
+     DeleteSetting SETTINGS_APP, SETTINGS_SECTION, "Python"
+     On Error GoTo 0
+ End Sub
+
+-' 宸查儴缃茶剼鏈�璺�寰勶細娉ㄥ唽琛ㄦ樉寮忛厤缃�浼樺厛锛屽叾娆″伐浣滅翱鏃佺殑 calibration_bridge\bridge.vbs銆�
+-' 涓よ�呴兘涓嶅瓨鍦ㄦ椂杩斿洖绌轰覆鈥斺�旀�ゆ椂鐢卞唴宓屽壇鏈�鍏滃簳锛屾湰鍑芥暟涓嶅仛閲婃斁锛屼繚鎸佹棤鍓�浣滅敤銆�
++' 已部署脚本路径：注册表显式配置优先，其次工作簿旁的 calibration_bridge\bridge.vbs。
++' 两者都不存在时返回空串——此时由内嵌副本兜底，本函数不做释放，保持无副作用。
+ Public Function GetCalibrationBridgeScriptPath() As String
+     Dim fileSystem As Object
+     Dim configuredPath As String
+@@ -116,8 +116,8 @@
+     End If
+ End Function
+
+-' 宸查儴缃茬殑妗ユ帴鐩�褰曪紙涓嶅惈鍐呭祵閲婃斁鐩�褰曪級銆傚叡浜�鍑�鎹�鏂囦欢 credential.ini 鍙�鍦ㄨ繖閲屾壘锛�
+-' 鍐呭祵鍓�鏈�閲婃斁鍒版湰鏈虹紦瀛樼洰褰曪紝鎶婂嚟鎹�涔熻窡杩囧幓浼氳�╁叡浜�鐩橀儴缃茬殑璐﹀彿澶辨晥銆�
++' 已部署的桥接目录（不含内嵌释放目录）。共享凭据文件 credential.ini 只在这里找：
++' 内嵌副本释放到本机缓存目录，把凭据也跟过去会让共享盘部署的账号失效。
+ Public Function GetDeployedBridgeFolder() As String
+     Dim deployedScript As String
+     Dim separatorPos As Long
+@@ -135,8 +135,8 @@
+     GetDeployedBridgeFolder = Left$(deployedScript, separatorPos)
+ End Function
+
+-' 瀹為檯浜ょ粰 cscript 鐨勮剼鏈�璺�寰勶細宸查儴缃插壇鏈�浼樺厛锛岄兘娌℃湁鏃堕噴鏀惧唴宓屽壇鏈�銆�
+-' 杩斿洖绌轰覆琛ㄧず鑴氭湰涓嶅彲鐢�锛堝唴宓岄噴鏀句篃澶辫触锛夈��
++' 实际交给 cscript 的脚本路径：已部署副本优先，都没有时释放内嵌副本。
++' 返回空串表示脚本不可用（内嵌释放也失败）。
+ Public Function ResolveBridgeScriptPath() As String
+     Dim deployedScript As String
+
+@@ -149,9 +149,9 @@
+     ResolveBridgeScriptPath = MaterializeEmbeddedBridgeScript()
+ End Function
+
+-' 褰撳墠鑴氭湰鏉ユ簮鎻忚堪锛堣瘖鏂�涓庤�剧疆鐣岄潰鐢�锛屼笉鍚�浠讳綍鍑�鎹�锛夈��
+-' materializeIfNeeded = False 鏃朵笉瑙﹀彂鍐呭祵閲婃斁锛屽彧璇存槑"灏嗗湪棣栨�℃煡璇㈡椂閲婃斁"锛�
+-' 閬垮厤姣忔�℃墦寮�宸ヤ綔娴佸氨寰�纾佺洏鍐欎竴娆¤剼鏈�銆�
++' 当前脚本来源描述（诊断与设置界面用，不含任何凭据）。
++' materializeIfNeeded = False 时不触发内嵌释放，只说明"将在首次查询时释放"，
++' 避免每次打开工作流就往磁盘写一次脚本。
+ Public Function GetCalibrationBridgeSourceDescription( _
+     Optional ByVal materializeIfNeeded As Boolean = True) As String
+
+@@ -173,7 +173,7 @@
+         Exit Function
+     End If
+
+-    ' 涓嶅厑璁搁噴鏀炬椂锛岀紦瀛樺け鏁堢瓑鍚屼簬杩樻病閲婃斁锛氬彧璇存槑灏嗗湪棣栨�℃煡璇㈡椂閲婃斁锛屼笉鍐欑洏
++    ' 不允许释放时，缓存失效等同于还没释放：只说明将在首次查询时释放，不写盘
+     If Not materializeIfNeeded Then
+         If Not IsEmbeddedScriptFileUsable(mEmbeddedScriptPath) Then
+             GetCalibrationBridgeSourceDescription = DecodeU("5185,5D4C,526F,672C,FF08,9996,6B21,67E5,8BE2,65F6,91CA,653E,5230,672C,673A,7F13,5B58,76EE,5F55,FF09")
+@@ -190,8 +190,8 @@
+     End If
+ End Function
+
+-' 鑴氭湰鏉ユ簮鐭�鏍囩�撅紙璁剧疆鐣岄潰鐘舵�佽�岀敤锛涘畬鏁磋矾寰勮�佽繛鎺ユ��鏌ュ脊绐楋級銆�
+-' 涓� GetCalibrationBridgeSourceDescription 鍚屽彛寰勶紝鍙�鏄�涓嶅甫璺�寰勩��
++' 脚本来源短标签（设置界面状态行用；完整路径见连接检查弹窗）。
++' 与 GetCalibrationBridgeSourceDescription 同口径，只是不带路径。
+ Public Function GetCalibrationBridgeSourceShortText( _
+     Optional ByVal materializeIfNeeded As Boolean = True) As String
+
+@@ -224,7 +224,7 @@
+     End If
+ End Function
+
+-' 妗ユ帴绋嬪簭涓庤剼鏈�瀹夸富鏄�鍚﹀氨缁�
++' 桥接程序与脚本宿主是否就绪
+ Public Function IsCalibrationBridgeReady() As Boolean
+     If Not CreateObject("Scripting.FileSystemObject").FileExists(ScriptHostPath()) Then
+         Exit Function
+@@ -232,16 +232,16 @@
+     IsCalibrationBridgeReady = (Len(ResolveBridgeScriptPath()) > 0)
+ End Function
+
+-' 鎶婂唴宓岃剼鏈�閲婃斁鍒� %LOCALAPPDATA%\EmissionReport\bridge\<sha1>\bridge.vbs銆�
+-' 鐩�褰曞悕甯﹁剼鏈�鍝堝笇锛屽崌绾у悗鑷�鍔ㄨ惤鍒版柊鐩�褰曪紝涓嶄細澶嶇敤鏃у壇鏈�锛�
+-' 鍚屼竴浼氳瘽鍙�閲婃斁涓�娆★紝瀛楄妭鏁颁笉绗﹁�嗕负閲婃斁澶辫触锛屼笉杩斿洖鍗婃埅鑴氭湰锛�
+-' 澶嶇敤鍓嶆牎楠岀紦瀛樻枃浠讹紝缂撳瓨琚�娓呯悊鎴栨埅鏂�鏃堕噸鏂伴噴鏀俱��
+-' 浠呬緵鑷�娴嬶細璺宠繃閮ㄧ讲鍓�鏈�鍜岀紦瀛橈紝瀹為檯鎵ц�屽唴宓岃剼鏈�鍐欑洏銆�
++' 把内嵌脚本释放到 %LOCALAPPDATA%\EmissionReport\bridge\<sha1>\bridge.vbs。
+... (714 more diff lines)
+=== modCalibrationBridgeScript: 1 hunk(s), +9 -9 ===
+--- workbook:modCalibrationBridgeScript
++++ repo:modCalibrationBridgeScript.bas
+@@ -2,23 +2,23 @@
+ Option Private Module
+
+ '========================================================================
+-' 鍐呭祵璁￠噺鏌ヨ�㈡ˉ鎺ヨ剼鏈�锛堣嚜鍔ㄧ敓鎴愶紝璇峰嬁鎵嬪伐缂栬緫锛�
++' 内嵌计量查询桥接脚本（自动生成，请勿手工编辑）
+ '
+-' 鐢� tools/build_bridge_script_module.py 浠� calibration_bridge/bridge.vbs 鐢熸垚銆�
+-' 鑴氭湰浠� Base64 宓屽叆锛屽�煎叆 VBA 鏃朵笉鍙楃郴缁熶唬鐮侀〉褰卞搷锛�
+-' modCalibrationBridge 鍦ㄩ渶瑕佹椂鎶婂畠閲婃斁鍒版湰鏈虹紦瀛樼洰褰曞啀浜ょ粰 cscript 鎵ц�屻��
++' 由 tools/build_bridge_script_module.py 从 calibration_bridge/bridge.vbs 生成。
++' 脚本以 Base64 嵌入，导入 VBA 时不受系统代码页影响；
++' modCalibrationBridge 在需要时把它释放到本机缓存目录再交给 cscript 执行。
+ '
+-' 鏀瑰姩 bridge.vbs 鍚庡繀椤婚噸鏂拌繍琛岀敓鎴愯剼鏈�锛屽苟澶嶈窇
+-' modCalibrationBridgeSelfTest.RunEmbeddedBridgeScriptSelfTests銆�
++' 改动 bridge.vbs 后必须重新运行生成脚本，并复跑
++' modCalibrationBridgeSelfTest.RunEmbeddedBridgeScriptSelfTests。
+ '========================================================================
+
+-' 婧愯剼鏈�瀛楄妭鏁帮紝閲婃斁鍚庣敤浜庢牎楠屽啓鐩樺畬鏁存��
++' 源脚本字节数，释放后用于校验写盘完整性
+ Public Const BRIDGE_SCRIPT_BYTES As Long = 80268
+
+-' 婧愯剼鏈� SHA-1锛岀敤浣滄湰鏈虹紦瀛樼洰褰曞悕锛氳剼鏈�涓�鍙樺氨钀藉埌鏂扮洰褰曪紝涓嶄細澶嶇敤鏃у壇鏈�
++' 源脚本 SHA-1，用作本机缓存目录名：脚本一变就落到新目录，不会复用旧副本
+ Public Const BRIDGE_SCRIPT_SHA1 As String = "b92261b70c43bb59ab7e69b71d89f36796de9c8d"
+
+-' 瀹屾暣鑴氭湰鐨� Base64 鏂囨湰
++' 完整脚本的 Base64 文本
+ Public Function BridgeScriptBase64() As String
+     Dim parts As String
+     parts = parts & Chunk01()
+=== modCalibrationBridgeSelfTest: NOT IN WORKBOOK ===
+=== modDeviceExpiryRefresh: 166 hunk(s), +561 -561 ===
+--- workbook:modDeviceExpiryRefresh
++++ repo:modDeviceExpiryRefresh.bas
+@@ -2,126 +2,126 @@
+ Option Private Module
+
+ '==========================================================================
+-' 璁惧�囨湁鏁堟湡鑷�鍔ㄦ洿鏂版ā鍧�
+-' 娑电洊绁ㄦ嵁 02-06锛�
+-'   02: 璁惧�囩紪鍙疯�诲彇涓庣�荤嚎鏌ヨ�㈠�戠害
+-'   03: 瀹屾垚鍗曡�惧�囨牎瀵规洿鏂伴棴鐜�
+-'   04: 鍚岃疆澶氳�惧�囧幓閲嶄笌鑼冨洿淇濇姢
+-'   05: 鏌ヨ�㈡垨鍐欏洖澶辫触鏃朵繚鐣欓樆鏂�
+-'   06: 杩炵画鏍″�归噸璇曚笌缂撳瓨涓�鑷存��
++' 设备有效期自动更新模块
++' 涵盖票据 02-06：
++'   02: 设备编号读取与离线查询契约
++'   03: 完成单设备校对更新闭环
++'   04: 同轮多设备去重与范围保护
++'   05: 查询或写回失败时保留阻断
++'   06: 连续校对重试与缓存一致性
+ '
+-' 鍏抽敭绾︽潫锛�
+-'   - 鏈夋晥鏈熻瘑鍒�澶嶇敤 modEmissionReportCore.TryGetCalibrationExpiryDateForValidation锛�
+-'     淇濇寔"鏃ユ湡璇�涔� + 鍚岃�岃�惧�囧悕绉� + 鏈�灏忓勾浠�"涓夐噸鍒ゅ畾锛屼笉鍦ㄦ湰妯″潡鍙﹀缓瑙ｆ瀽瑙勫垯銆�
+-'   - 鍙楁帶妯℃嫙鏌ヨ�㈠彧鑳界敱 modQueryAdapter.EnableControlledAdapters 鏄惧紡寮�鍚�锛�
+-'     浠讳綍寮傚父閮戒笉寰楀洖閫�鍒�"妯℃嫙鎴愬姛"锛屽惁鍒欎細鎶婅櫄鏋勬棩鏈熷啓杩涜�板綍鍗曞苟瑙ｉ櫎鍑哄叿闃绘柇銆�
+-'   - 涓�杞�鏍″�硅皟鐢ㄤ竴娆� InitializeDeviceRefreshRound锛涙暣杞�鏃堕棿棰勭畻鍦ㄩ偅閲屽惎鍔�锛�
+-'     鍖烘�靛叆鍙ｅ彧娑堣垂棰勭畻锛屼笉閲嶇疆棰勭畻銆�
+-'   - 鍏变韩璁板綍鍗曠殑鍐欏洖渚濇嵁蹇呴』钀藉埌宸ヤ綔绨垮彴璐︼紙闅愯棌瀹氫箟鍚嶇О锛夛細杞�娆＄姸鎬佹瘡杞�娓呯┖锛�
+-'     鑰屽崟鍏冩牸閲屽凡鏄�鏂版湁鏁堟湡锛屽彧闈犺繘绋嬪唴缂撳瓨浼氬湪涓嬩竴杞�鍜岄噸寮�宸ヤ綔绨垮悗涓㈡帀闃绘柇銆�
+-'   - 鍚屼竴鍗曞厓鏍煎厛鍚庡�氭�¤嚜鍔ㄦ洿鏂版椂锛屾瘡娆＄殑鏍″噯鍖洪棿閮借�佺暀瀛橈細澶嶅垽鎸夋姤鍛婅嚜韬�鐨勮瘯楠�
+-'     缁撴潫鏃ユ寫瑕嗙洊瀹冪殑閭ｄ竴娈碉紝鍙�淇濈暀鏈�鏂颁竴娆′細鎶婃洿鏃╃殑鎶ュ憡璇�鍒や负妫�娴嬫椂宸茶繃鏈熴��
+-'   - 鍑哄巶缂栧彿鍘熸牱杩涘叆鏇存柊璁板綍锛涘彧鏈� RDE 璁板綍鍗曞尯娈垫寜 ResolveDeviceQueryNumber 鐨�
+-'     涓绘満鍓嶇紑瑙勫垯寰楀嚭鏌ヨ�㈢紪鍙峰苟褰掔粍锛屼笖璁板綍閲屽悓鏃跺啓鏄庡嚭鍘傜紪鍙蜂笌鏌ヨ�㈢紪鍙枫��
++' 关键约束：
++'   - 有效期识别复用 modEmissionReportCore.TryGetCalibrationExpiryDateForValidation，
++'     保持"日期语义 + 同行设备名称 + 最小年份"三重判定，不在本模块另建解析规则。
++'   - 受控模拟查询只能由 modQueryAdapter.EnableControlledAdapters 显式开启，
++'     任何异常都不得回退到"模拟成功"，否则会把虚构日期写进记录单并解除出具阻断。
++'   - 一轮校对调用一次 InitializeDeviceRefreshRound；整轮时间预算在那里启动，
++'     区段入口只消费预算，不重置预算。
++'   - 共享记录单的写回依据必须落到工作簿台账（隐藏定义名称）：轮次状态每轮清空，
++'     而单元格里已是新有效期，只靠进程内缓存会在下一轮和重开工作簿后丢掉阻断。
++'   - 同一单元格先后多次自动更新时，每次的校准区间都要留存：复判按报告自身的试验
++'     结束日挑覆盖它的那一段，只保留最新一次会把更早的报告误判为检测时已过期。
++'   - 出厂编号原样进入更新记录；只有 RDE 记录单区段按 ResolveDeviceQueryNumber 的
++'     主机前缀规则得出查询编号并归组，且记录里同时写明出厂编号与查询编号。
+ '==========================================================================
+
+-' ---- 鏌ヨ�㈢粨鏋滅姸鎬佷唬鐮� ----
+-Public Const QS_SUCCESS As String = "QUERY_SUCCESS"           ' 鏌ヨ�㈡垚鍔燂紝鏈夋湁鏁堟棩鏈�
+-Public Const QS_NO_NUMBER As String = "DEVICE_NO_NUMBER"      ' 璁惧�囪�屾棤缂栧彿
+-Public Const QS_NOT_FOUND As String = "DEVICE_NOT_FOUND"      ' 缂栧彿鏈�鎵惧埌
+-Public Const QS_MULTIPLE As String = "DEVICE_MULTIPLE_MATCHES" ' 澶氭潯鍖归厤
+-Public Const QS_QUERY_FAILED As String = "QUERY_FAILED"       ' 鏌ヨ�㈣繃绋嬪け璐�
+-Public Const QS_NO_VALID_DATE As String = "NO_VALID_DATE"     ' 鏃犳湁鏁堟棩鏈�
+-Public Const QS_PARSE_FAILED As String = "RESPONSE_PARSE_FAILED" ' 鍝嶅簲涓嶅彲瑙ｆ瀽
+-Public Const QS_ADAPTER_NOT_READY As String = "ADAPTER_NOT_READY" ' 閫傞厤鍣ㄦ湭灏辩华
+-
+-' ---- 鍐欏洖鐘舵�佷唬鐮� ----
+-Private Const WS_WRITTEN As String = "DATE_WRITTEN"            ' 宸茶�嗙洊鏂版棩鏈�
+-Private Const WS_SAME_DATE As String = "SAME_DATE_SKIPPED"     ' 鐩稿悓鏃ユ湡璺宠繃
+-Private Const WS_FORMULA As String = "FORMULA_NOT_REPLACED"    ' 鍏�寮忎笉鏇挎崲
+-Private Const WS_PROTECTED As String = "CELL_PROTECTED"        ' 鍙椾繚鎶�/鍙�璇�
+-Private Const WS_WRITE_FAILED As String = "WRITE_FAILED"       ' 鍐欏洖鍑洪敊
+-Private Const WS_NO_WRITE_NEEDED As String = "NO_WRITE_NEEDED" ' 鏃犻渶鍐欏洖
++' ---- 查询结果状态代码 ----
++Public Const QS_SUCCESS As String = "QUERY_SUCCESS"           ' 查询成功，有有效日期
++Public Const QS_NO_NUMBER As String = "DEVICE_NO_NUMBER"      ' 设备行无编号
++Public Const QS_NOT_FOUND As String = "DEVICE_NOT_FOUND"      ' 编号未找到
++Public Const QS_MULTIPLE As String = "DEVICE_MULTIPLE_MATCHES"' 多条匹配
++Public Const QS_QUERY_FAILED As String = "QUERY_FAILED"       ' 查询过程失败
++Public Const QS_NO_VALID_DATE As String = "NO_VALID_DATE"     ' 无有效日期
++Public Const QS_PARSE_FAILED As String = "RESPONSE_PARSE_FAILED"' 响应不可解析
++Public Const QS_ADAPTER_NOT_READY As String = "ADAPTER_NOT_READY"' 适配器未就绪
++
++' ---- 写回状态代码 ----
++Private Const WS_WRITTEN As String = "DATE_WRITTEN"            ' 已覆盖新日期
++Private Const WS_SAME_DATE As String = "SAME_DATE_SKIPPED"     ' 相同日期跳过
++Private Const WS_FORMULA As String = "FORMULA_NOT_REPLACED"    ' 公式不替换
++Private Const WS_PROTECTED As String = "CELL_PROTECTED"        ' 受保护/只读
++Private Const WS_WRITE_FAILED As String = "WRITE_FAILED"       ' 写回出错
++Private Const WS_NO_WRITE_NEEDED As String = "NO_WRITE_NEEDED" ' 无需写回
+ Private Const WS_CONTROLLED_REJECTED As String = "CONTROLLED_WRITEBACK_REJECTED"
+-' 妫�娴嬪綋鏃ュ疄闄呭凡杩囨湡锛堟牎鍑嗘櫄浜庢��娴嬬粨鏉熸棩锛屾垨鏈�鏂版湁鏁堟湡浠嶆棭浜庢��娴嬬粨鏉熸棩锛夛細涓嶆浛鎹�
++' 检测当日实际已过期（校准晚于检测结束日，或最新有效期仍早于检测结束日）：不替换
+ Private Const WS_EXPIRED_AT_TEST As String = "EXPIRED_AT_TEST_DATE"
+-' 璁￠噺绯荤粺鏈�杩斿洖鏈�杩戞牎鍑嗘棩鏈燂紝鏃犳硶纭�璁ゆ��娴嬪綋鏃ユ槸鍚︽湁鏁堬細涓嶆浛鎹�
++' 计量系统未返回最近校准日期，无法确认检测当日是否有效：不替换
+ Private Const WS_NO_CALIBRATION_DATE As String = "CALIBRATION_DATE_UNAVAILABLE"
+-' 鍏变韩璁板綍鍗曪細宸茬敱鍏朵粬鎶ュ憡鍐欏洖锛屽�规湰鎶ュ憡妫�娴嬬粨鏉熸棩浜︽湁鏁堬紝涓嶉噸澶嶅啓鍥炪�佷笉闃绘柇
++' 共享记录单：已由其他报告写回，对本报告检测结束日亦有效，不重复写回、不阻断
+ Private Const WS_SHARED_VALID As String = "SHARED_UPDATE_VALID_AT_TEST"
+
+-' ---- 鍐欏洖鍙拌处锛氬伐浣滅翱绾ч殣钘忓畾涔夊悕绉� ----
+-' 鍏变韩璁板綍鍗曠殑闃绘柇缁撹�哄繀椤昏法杞�銆佽法"鍏抽棴鍐嶆墦寮�"淇濈暀銆傝疆娆＄姸鎬佸湪
+-' InitializeDeviceRefreshRound 浼氳��娓呯┖锛岃�屽崟鍏冩牸閲屽凡缁忔槸鏂版湁鏁堟湡锛岃緝鏃╃殑鎶ュ憡
+-' 涓嶅啀琚�鍒や负杩囨湡锛屼篃灏变笉浼氬啀鏍稿�规渶杩戞牎鍑嗘棩鏈燂紝涓婁竴杞�鐨勯樆鏂�灏辨�や涪澶便��
+-' 鍥犳�ゆ妸鍘熸棩鏈熴�佸啓鍥炴棩鏈熷拰鏌ヨ��渚濇嵁涓�骞跺啓杩涘伐浣滅翱鐨勯殣钘忓畾涔夊悕绉帮紝
+-' 涔嬪悗姣忎竴杞�閮介噸鏂拌浇鍏ワ紝鎸夊悇鎶ュ憡鑷�宸辩殑璇曢獙缁撴潫鏃ュ�嶅垽銆�
+-' 鍗曞厓鏍间綅缃�鍙﹀瓨涓轰竴鏉″紩鐢ㄥ瀷闅愯棌瀹氫箟鍚嶇О锛堥敋鐐癸級锛氭彃琛屻�佸垹鍒楀拰宸ヤ綔琛ㄦ敼鍚嶆椂
+-' Excel 浼氳嚜琛岃皟鏁磋�ュ紩鐢�锛屽彴璐︿笉浼氳��缁撴瀯璋冩暣璇�鍒や负澶辨晥銆�
+-' 鍙拌处鍙�瀵圭櫥璁版椂閭ｅ彴璁惧�囨垚绔嬶細澶嶅垽鍓嶆寜褰撳墠琛岄噸鏂拌�昏�惧�囩紪鍙凤紝鎹�浜嗚�惧�囧氨涓嶅啀濂楃敤銆�
++' ---- 写回台账：工作簿级隐藏定义名称 ----
++' 共享记录单的阻断结论必须跨轮、跨"关闭再打开"保留。轮次状态在
++' InitializeDeviceRefreshRound 会被清空，而单元格里已经是新有效期，较早的报告
++' 不再被判为过期，也就不会再核对最近校准日期，上一轮的阻断就此丢失。
++' 因此把原日期、写回日期和查询依据一并写进工作簿的隐藏定义名称，
++' 之后每一轮都重新载入，按各报告自己的试验结束日复判。
++' 单元格位置另存为一条引用型隐藏定义名称（锚点）：插行、删列和工作表改名时
++' Excel 会自行调整该引用，台账不会被结构调整误判为失效。
++' 台账只对登记时那台设备成立：复判前按当前行重新读设备编号，换了设备就不再套用。
+ Private Const WRITEBACK_LEDGER_PREFIX As String = "__DevExpiryWB_"
+-' 鍒嗙墖鏍囪�扮敤 Z锛氬崄鍏�杩涘埗閿�閲屼笉浼氬嚭鐜拌�ュ瓧姣嶏紝InStrRev 瀹氫綅涓嶄細鍒囬敊浣嶇疆
++' 分片标记用 Z：十六进制键里不会出现该字母，InStrRev 定位不会切错位置
+ Private Const WRITEBACK_LEDGER_CHUNK_TAG As String = "_Z"
+-' 閿氱偣鏍囪�扮敤 Y/X锛氬悓鏍蜂笉浼氬嚭鐜板湪鍗佸叚杩涘埗閿�閲岋紝鍒嗙墖鏋氫妇涓嶄細鎶婇敋鐐瑰綋鎴愯浇鑽枫��
+-' Y 閿氭湁鏁堟湡鍗曞厓鏍硷紝X 閿氳�ヨ�惧�囨墍灞炵殑鏈夋晥鏈熻〃澶粹�斺�斿�嶅垽璇昏�惧�囩紪鍙疯�侀潬瀹冨畾浣嶅垪銆�
++' 锚点标记用 Y/X：同样不会出现在十六进制键里，分片枚举不会把锚点当成载荷。
++' Y 锚有效期单元格，X 锚该设备所属的有效期表头——复判读设备编号要靠它定位列。
+ Private Const WRITEBACK_LEDGER_ANCHOR_TAG As String = "_Y"
+ Private Const WRITEBACK_LEDGER_HEADER_TAG As String = "_X"
+ Private Const WRITEBACK_LEDGER_CHUNK_LEN As Long = 180
+ Private Const WRITEBACK_LEDGER_MAX_CHUNKS As Long = 64
+-' 鍚屼竴琛屽垪鍙�鑳藉厛鍚庣櫥璁拌繃澶氭潯璁板綍锛堟棭鍏堥偅鏉″凡闅忔彃琛岀Щ璧帮級锛岄敭浣嶆寜搴忔帰娴嬬┖浣�
++' 同一行列可能先后登记过多条记录（早先那条已随插行移走），键位按序探测空位
+ Private Const WRITEBACK_LEDGER_MAX_SLOTS As Long = 256
+ Private Const WRITEBACK_LEDGER_VERSION As String = "V2"
+ Private Const WRITEBACK_LEDGER_SEPARATOR As String = "|"
+ Private Const WRITEBACK_LEDGER_FIELD_COUNT As Long = 15
+-' 鏍″噯鍖洪棿琛ㄦ槸鍦ㄥ師鏈� 15 涓�瀛楁�典箣鍚庤拷鍔犵殑绗� 16 涓�瀛楁�碉細娌℃湁璇ュ瓧娈电殑鏃╂湡璁板綍浠嶅彲瑙ｆ瀽锛�
+-' 鎸夐《灞傚瓧娈佃ˉ鍑哄崟娈靛尯闂淬�傛�甸棿鐢ㄥ垎鍙枫�佹�靛唴鐢ㄩ�楀彿锛屾姤鍛婄紪鍙疯浆涔夊悗鍐欏叆銆�
++' 校准区间表是在原有 15 个字段之后追加的第 16 个字段：没有该字段的早期记录仍可解析，
++' 按顶层字段补出单段区间。段间用分号、段内用逗号，报告编号转义后写入。
+ Private Const WRITEBACK_LEDGER_INTERVAL_FIELD As Long = 15
+ Private Const WRITEBACK_LEDGER_INTERVAL_SEPARATOR As String = ";"
+ Private Const WRITEBACK_LEDGER_INTERVAL_FIELD_SEPARATOR As String = ","
+ Private Const WRITEBACK_LEDGER_INTERVAL_FIELD_COUNT As Long = 5
+-' 鍚屼竴鍗曞厓鏍间繚鐣欑殑鏍″噯鍖洪棿鏉℃暟涓婇檺锛氱浉鍚屽尯闂翠笉閲嶅�嶇櫥璁帮紝姝ｅ父涓�鍙拌�惧�囦竴骞存墠澶氫竴娈碉紱
+-' 瓒呭嚭涓婇檺鏃朵涪鏈�鏃╃殑涓�娈碉紝閬垮厤杞借嵎鎾戠牬鍒嗙墖涓婇檺瀵艰嚧鏁存潯鍙拌处淇濅笉浣�
++' 同一单元格保留的校准区间条数上限：相同区间不重复登记，正常一台设备一年才多一段；
++' 超出上限时丢最早的一段，避免载荷撑破分片上限导致整条台账保不住
+ Private Const WRITEBACK_LEDGER_MAX_INTERVALS As Long = 64
+-' 1904 鏃ユ湡绯荤粺鐨勫崟鍏冩牸搴忓垪姣� VBA 鏃ユ湡搴忓垪灏� 1462 澶�
++' 1904 日期系统的单元格序列比 VBA 日期序列小 1462 天
+ Private Const WORKBOOK_DATE1904_OFFSET_DAYS As Double = 1462
+
+-' 璁板綍鍗曟牎鍑嗘湁鏁堟湡鎵�鎻忕獥鍙ｇ殑鍞�涓�鏉ユ簮锛涙牳蹇冩牎瀵规ā鍧楃洿鎺ュ紩鐢ㄨ繖浜涘父閲忋��
++' 记录单校准有效期扫描窗口的唯一来源；核心校对模块直接引用这些常量。
+ Public Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
+ Public Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
+ Public Const RECORD_CALIBRATION_SCAN_BUDGET_MS As Long = 30000
+
+-' ---- 鏁磋疆榛樿�ゆ椂闂撮�勭畻 ----
++' ---- 整轮默认时间预算 ----
+ Public Const DEFAULT_ROUND_BUDGET_MS As Long = 30000
+
+-' ---- RDE 璁板綍鍗曞尯娈电殑绫诲埆鏍囪瘑锛氫笌 modEmissionReportCore.GetRecordFormCategory 鐨勮繑鍥炲�间竴鑷� ----
++' ---- RDE 记录单区段的类别标识：与 modEmissionReportCore.GetRecordFormCategory 的返回值一致 ----
+ Public Const RDE_RECORD_FORM_CATEGORY As String = "RDE"
+
+-' ---- 鏈�杞�鎵�鎻忚捣鐐癸細鏁磋疆鍏辩敤涓�涓�鎵�鎻忔埅姝㈡椂闂� ----
++' ---- 本轮扫描起点：整轮共用一个扫描截止时间 ----
+ Private mScanRoundStartTime As Double
+ Private mScanRoundStarted As Boolean
+
+-' ---- 宸叉��鏌ヨ�惧�囩紦瀛橈紙鍚岃疆鍘婚噸锛� ----
++' ---- 已检查设备缓存（同轮去重） ----
+ Private mRoundDeviceCache As Object
+-' 宸插啓鍥炵殑鍗曞厓鏍硷細鍘熸棩鏈熶笌鏌ヨ��渚濇嵁锛屼緵鍏变韩璁板綍鍗曠殑鍏朵粬鎶ュ憡鎸夎嚜韬�璇曢獙缁撴潫鏃ラ噸鏂板垽瀹氥��
+-' 鏈�杞�鐧昏�扮殑璁板綍涓庝粠宸ヤ綔绨垮彴璐﹁浇鍏ョ殑鍘嗗彶璁板綍閮芥斁鍦ㄨ繖閲岋紝涓よ�呯粨鏋勪竴鑷�
++' 已写回的单元格：原日期与查询依据，供共享记录单的其他报告按自身试验结束日重新判定。
++' 本轮登记的记录与从工作簿台账载入的历史记录都放在这里，两者结构一致
+ Private mRoundWrittenCells As Object
+-' 鏈�杞�宸茶浇鍏ヨ繃鍐欏洖鍙拌处鐨勫伐浣滅翱锛氭瘡涓�宸ヤ綔绨垮彧鏋氫妇涓�娆″畾涔夊悕绉�
++' 本轮已载入过写回台账的工作簿：每个工作簿只枚举一次定义名称
+ Private mLedgerLoadedWorkbooks As Object
+
+-' ---- 鍖烘�佃〃澶翠綅缃�缂撳瓨锛堟瘡杞�娓呯┖锛� ----
++' ---- 区段表头位置缓存（每轮清空） ----
+ Private mSectionHeaderCache As Object
+
+-' ---- 鍙楁帶鏌ヨ�㈣�℃暟锛堟瘡杞�娓呴浂锛屼緵鑷�娴嬮獙璇佸悓杞�鍘婚噸锛� ----
++' ---- 受控查询计数（每轮清零，供自测验证同轮去重） ----
+ Private mControlledQueryCount As Long
+-' DEV-RECAL 鍙楁帶澶瑰叿宸茶繘鍒扮��鍑犳�垫牎鍑嗗尯闂达細璺ㄨ疆淇濈暀锛岀敱 ResetControlledRecalFixture 褰掗浂
++' DEV-RECAL 受控夹具已进到第几段校准区间：跨轮保留，由 ResetControlledRecalFixture 归零
+ Private mControlledRecalStage As Long
+-' 鍙楁帶澶瑰叿锛氬己鍒跺垽瀹氭壂鎻忛�勭畻宸茶�楀敖锛堣法杞�淇濈暀锛岀敱鑷�娴嬫樉寮忓紑鍏筹級
++' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
+ Private mForcedScanBudgetExpired As Boolean
+
+-' 鎵�鎻忛�勭畻鎸�"杞�"璁★紝涓嶆寜"瓒�"璁★細涓�杞�鏍″�逛細瀵规瘡涓�鍖烘�靛悇璺戜竴閬嶈�惧�囧埛鏂版壂鎻忓拰
+-' 鏈夋晥鏈熸牎楠屾壂鎻忥紝鍚勮嚜閲嶆柊璁℃椂浼氳�╂�绘壂鎻忔椂闂撮殢鍖烘�垫暟绾挎�ф斁澶э紝棰勭畻灏卞舰鍚岃櫄璁俱��
+-' 涓庢暣杞�鏌ヨ�㈤�勭畻鐩镐簰鐙�绔嬶細鏌ヨ�㈤�勭畻鑰楀敖鏃舵壂鎻忎粛椤荤户缁�锛屽惁鍒欏悓杞�宸茬紦瀛樼殑缁撴灉鐢ㄤ笉涓婏紱
+-' 鍙嶈繃鏉ユ煡璇㈣姳鎺夌殑鏃堕棿涔熶笉绠楄繘鎵�鎻忛�勭畻锛堣�� GetCalibrationScanElapsedMs锛夈��
++' 扫描预算按"轮"计，不按"趟"计：一轮校对会对每个区段各跑一遍设备刷新扫描和
++' 有效期校验扫描，各自重新计时会让总扫描时间随区段数线性放大，预算就形同虚设。
++' 与整轮查询预算相互独立：查询预算耗尽时扫描仍须继续，否则同轮已缓存的结果用不上；
++' 反过来查询花掉的时间也不算进扫描预算（见 GetCalibrationScanElapsedMs）。
+... (2378 more diff lines)
+=== modDeviceExpiryRefreshSelfTest: NOT IN WORKBOOK ===
+=== modEmissionReportCore: 494 hunk(s), +1597 -1597 ===
+--- workbook:modEmissionReportCore
++++ repo:modEmissionReportCore.bas
+@@ -9,7 +9,7 @@
+ ' - synchronizes stale A->B mappings before a second source selection;
+ ' - replacement success requires both zero old-source residuals and confirmed new-source presence;
+ ' - after successful validation the mapping baseline is rebased automatically (A->B becomes current B).
+-' V97锛氳�惧�囨牎鍑嗘湁鏁堟湡浠呬娇鐢ㄥ叧鑱旀姤鍛婄殑杞﹁締璇曢獙缁撴潫鏃ユ湡锛屼笉浠庤�惧�囧瓧娈垫垨璁板綍鍗曟棩鏈熷洖閫�銆�
++' V97：设备校准有效期仅使用关联报告的车辆试验结束日期，不从设备字段或记录单日期回退。
+ ' V94 package: selected-record equipment calibration validity proofreading on top of V93.
+ ' V93 package: stability fixes on top of V92; one visible entry macro; no console worksheet is created
+ ' - removes the external Python PDF validator from the blocking export path;
+@@ -134,26 +134,26 @@
+ Private Const SINGLE_REPORT_BUTTON_NAME As String = "btnGenerateSingleReport"
+ Private Const PDF_OUTPUT_BUTTON_NAME As String = "btnSelectPdfOutputFolder"
+ Private Const PROOF_MIN_YEAR As Long = 2000
+-' 骞翠唤绐椾笂鐣岋紝涓� PROOF_MIN_YEAR 閰嶅�广�傝秺鐣屽勾浠斤紙濡� 9999-08-19锛夋槸鍚堟硶鏃ユ湡涓旇繙鍦�
+-' 鏈�鏉ワ紝瑙ｆ瀽鎴愬姛灏变細璁╄�惧�囪��鍒や负銆屽湪鏈夋晥鏈熷唴銆嶏紝璇ヨ�惧�囩殑鏍″噯鏈夋晥鏈熸��鏌ヨ��闈欓粯缁曡繃锛�
+-' 鏈�闂搁棬淇濇姢鐨勬瘮杈冩槸 EvaluateCalibrationExpiryCell 閲岀殑 expiryDate < referenceDate
+-' 锛坮eferenceDate = 鎶ュ憡璇曢獙缁撴潫鏃ユ湡锛夛紝鍗� CONTEXT.md L22銆屾牳楠岃�板綍鍗曟墍杞借�惧�囧湪杞﹁締
+-' 璇曢獙鏃ユ湡鏄�鍚﹀�勪簬鏍″噯鏈夋晥鏈熷唴銆嶏紱杩滄湡鍊艰�╁畠鎭掍负鍋囷紝闂ㄦ�涘舰鍚岃櫄璁撅紝鑰屼笖杩欑被鍊兼案杩滀笉绠�
+-' 銆屽凡杩囨湡銆嶏紝杩� L25 鐨勮�惧�囨湁鏁堟湡鑷�鍔ㄦ洿鏂伴兘涓嶄細瑙﹀彂锛岀瓑浜庡交搴曢潤榛樸�備笂鐣屽彧鎸°�屾湁鏃ユ湡
+-' 璇�涔変絾骞翠唤涓嶅彲淇°�嶈繖涓�绫伙紝涓� L22銆屼粎瑙ｆ瀽鍏锋湁鏄庣‘鏃ユ湡璇�涔夌殑鏈夋晥鏈熷�笺�嶄笉鍐茬獊銆�
+-' 锛�2026-09-19 绗�涓夎疆瀹℃煡鍚庡嫎璇�锛氭�ゅ�勫師寮� L31銆屾牎鍑嗘棩鏈� 鈮� 璇曢獙缁撴潫鏃ユ湡 鈮� 鏈夋晥鏈熴�嶏紝
+-' 閭ｆ槸銆屾洿鏂板悗鏈夋晥鎬у垽鏂�銆嶇殑鍐欏洖鍙ｅ緞锛屼笌鏈�闂搁棬鎵�鍦ㄩ摼璺�鏃犲叧銆傦級
+-' 2026-09-19 绗�鍥涜疆瀹℃煡淇�澶嶏細骞翠唤绐楀彧鏈� IsYearInProofWindow 涓�浠藉疄鐜帮紝鐢变笁澶勮皟鐢ㄦ柟
+-' 鍦ㄥ悇鑷�銆屽凡鎷垮埌鏃ユ湡銆嶇殑閭ｄ竴鍒绘柦鍔犫�斺�擟lassifyCalibrationExpiryText锛堟枃鏈�褰㈡�侊級銆�
+-' TryParseCalibrationExpiryValue锛堝叕鍏� Variant 濂戠害锛夈��
+-' TryGetCalibrationExpiryDateForValidation锛堝崟鍏冩牸閾捐矾锛屾斁鍦ㄨ�惧�囧悕鍒ゅ畾涔嬪悗锛夈��
+-' 鍘熸敞閲婄О涓ゆ潯鐪熷疄璺�寰勩�屽湪 TryGetCalibrationExpiryDateForValidation 鐨勫勾浠介椄闂ㄦ眹鍚堛��
+-' 鏄�澶辩湡鐨勶細鏂囨湰璺�寰勬棭鍦ㄨ��涔夊垽瀹氶噷灏辫��鍚屼竴閬撶獥鎸′笅锛岃秺绐椾簨瀹炲洜姝や涪鎴愩�屾棤鏃ユ湡璇�涔夈�嶃��
++' 年份窗上界，与 PROOF_MIN_YEAR 配对。越界年份（如 9999-08-19）是合法日期且远在
++' 未来，解析成功就会让设备被判为「在有效期内」，该设备的校准有效期检查被静默绕过：
++' 本闸门保护的比较是 EvaluateCalibrationExpiryCell 里的 expiryDate < referenceDate
++' （referenceDate = 报告试验结束日期），即 CONTEXT.md L22「核验记录单所载设备在车辆
++' 试验日期是否处于校准有效期内」；远期值让它恒为假，门槛形同虚设，而且这类值永远不算
++' 「已过期」，连 L25 的设备有效期自动更新都不会触发，等于彻底静默。上界只挡「有日期
++' 语义但年份不可信」这一类，与 L22「仅解析具有明确日期语义的有效期值」不冲突。
++' （2026-09-19 第三轮审查后勘误：此处原引 L31「校准日期 ≤ 试验结束日期 ≤ 有效期」，
++' 那是「更新后有效性判断」的写回口径，与本闸门所在链路无关。）
++' 2026-09-19 第四轮审查修复：年份窗只有 IsYearInProofWindow 一份实现，由三处调用方
++' 在各自「已拿到日期」的那一刻施加——ClassifyCalibrationExpiryText（文本形态）、
++' TryParseCalibrationExpiryValue（公共 Variant 契约）、
++' TryGetCalibrationExpiryDateForValidation（单元格链路，放在设备名判定之后）。
++' 原注释称两条真实路径「在 TryGetCalibrationExpiryDateForValidation 的年份闸门汇合」
++' 是失真的：文本路径早在语义判定里就被同一道窗挡下，越窗事实因此丢成「无日期语义」。
+ Private Const PROOF_MAX_YEAR As Long = 2099
+-' 銆岀枒浼兼棩鏈熸湭鑳借В鏋愩�嶆彁绀鸿�屾渶澶氬垪鍑虹殑鍗曞厓鏍煎湴鍧�鏁帮紝瓒呭嚭閮ㄥ垎鍙�璁版暟閲忋��
++' 「疑似日期未能解析」提示行最多列出的单元格地址数，超出部分只记数量。
+ Private Const PROOF_SUSPECTED_DATE_MAX_LOCATIONS As Long = 5
+-' 2026-09-18 绗�浜岃疆瀹℃煡淇�澶嶏紙P2 鍏峰悕甯搁噺锛夛細datePrecision 鐨勫彇鍊煎彛寰勭紪鐮佷竴娆♀�斺��
+-' 2=鍙�绮剧‘鍒板勾鏈堬紙璋冪敤鏂规寜鏈堟湯鍙栨棩锛夛紝3=绮剧‘鍒版棩銆傛浛鎹㈡暎钀界殑瀛楅潰閲忋��
++' 2026-09-18 第二轮审查修复（P2 具名常量）：datePrecision 的取值口径编码一次——
++' 2=只精确到年月（调用方按月末取日），3=精确到日。替换散落的字面量。
+ Private Const PROOF_DATE_PRECISION_MONTH As Long = 2
+ Private Const PROOF_DATE_PRECISION_DAY As Long = 3
+ Private Const DATE_CANDIDATE_START_INDEX As Long = 0
+@@ -162,26 +162,26 @@
+ Private Const EXPIRY_CACHE_REASON_INDEX As Long = 0
+ Private Const EXPIRY_CACHE_DATE_INDEX As Long = 1
+
+-' 2026-09-18 绗�浜岃疆瀹℃煡淇�澶嶏紙P0 鎸夋嫆缁濆師鍥犲垎娴侊級锛歍ryGetCalibrationExpiryDateForValidation
+-' 鐨勫悇鏉� False 鍑哄彛璇�涔変笉鍚屸�斺�斻�岀湡鐨勮В鏋愪笉浜嗐�嶃�岃�ヨ�屾湰灏变笉鍙備笌鍒ゆ柇锛圕ONTEXT.md L22
+-' 鐨勭嫭绔嬭�惧�囧悕鏉′欢锛夈�嶃�岃В鏋愭垚鍔熶絾骞翠唤瓒呯獥銆嶅繀椤诲尯鍒嗭紝鎵�鎻忎晶鐧昏�扮枒浼兼棩鏈熸椂鎸夊師鍥�
+-' 鍒嗘《锛屾彁绀烘枃妗堟墠鍙�鑳藉�规瘡绫诲�奸兘涓虹湡銆�
+-' 2026-09-19 绗�鍥涜疆瀹℃煡淇�澶嶏細鍘熷洜鐢辫В鏋愬櫒鑷�宸变骇鍑猴紙ClassifyCalibrationExpiryText锛夛紝
+-' 鎵�鎻忎晶涓嶅啀鐢� .Text 鍓嶇紑姝ｅ垯鍙嶆帹銆傚垎绫诲彛寰勮�佽�ュ嚱鏁版敞閲娿��
++' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：TryGetCalibrationExpiryDateForValidation
++' 的各条 False 出口语义不同——「真的解析不了」「该行本就不参与判断（CONTEXT.md L22
++' 的独立设备名条件）」「解析成功但年份超窗」必须区分，扫描侧登记疑似日期时按原因
++' 分桶，提示文案才可能对每类值都为真。
++' 2026-09-19 第四轮审查修复：原因由解析器自己产出（ClassifyCalibrationExpiryText），
++' 扫描侧不再用 .Text 前缀正则反推。分类口径见该函数注释。
+ Public Enum CalibrationExpiryRejectReason
+     ceRejectNone = 0
+-    ceRejectInvalidInput = 1        ' 瀵硅薄涓� Nothing / IsError
+-    ceRejectNoDateSemantic = 2      ' 娌℃湁鍛戒腑浠讳綍鍙楁敮鎸佺殑鏃ユ湡褰㈡��
+-    ceRejectNoEquipmentName = 3     ' 琛屽唴鏃犺�惧�囧悕鈥斺�擟ONTEXT.md L22 鐨勭嫭绔嬫潯浠�
+-    ceRejectParseFailed = 4         ' 鍛戒腑鏃ユ湡褰㈡�佷絾鏈�/鏃�/鏁翠綋鏃ユ湡闈炴硶
+-    ceRejectYearOutOfWindow = 5     ' 瑙ｆ瀽鎴愬姛浣嗗勾浠借秴鍑哄垽瀹氱獥
++    ceRejectInvalidInput = 1        ' 对象为 Nothing / IsError
++    ceRejectNoDateSemantic = 2      ' 没有命中任何受支持的日期形态
++    ceRejectNoEquipmentName = 3     ' 行内无设备名——CONTEXT.md L22 的独立条件
++    ceRejectParseFailed = 4         ' 命中日期形态但月/日/整体日期非法
++    ceRejectYearOutOfWindow = 5     ' 解析成功但年份超出判定窗
+ End Enum
+ Private Const PROOF_MILEAGE_WARN As Double = 500000#
+ Private Const PROOF_MILEAGE_MAX As Double = 1000000#
+ Private Const PROOF_VISUAL_LIMIT As Long = 25
+
+-' 鏍″�圭紦瀛樼�惧悕鐨勬壂鎻忎笂闄愶細鍖哄煙鍧楁暟涓庡崟娆＄�惧悕璇诲彇鐨勫崟鍏冩牸鎬绘暟銆�
+-' 瓒呴檺鏃跺彧璁板綍鎴�鏂�鏍囪�帮紝閬垮厤寮傚父搴炲ぇ鐨勫凡鐢ㄥ尯鍩熸嫋鎱㈡瘡娆＄紦瀛樺垽瀹氥��
++' 校对缓存签名的扫描上限：区域块数与单次签名读取的单元格总数。
++' 超限时只记录截断标记，避免异常庞大的已用区域拖慢每次缓存判定。
+ Private Const PROOF_SCOPE_MAX_AREAS As Long = 4096
+ Private Const PROOF_SCOPE_MAX_CELLS As Double = 200000#
+
+@@ -202,15 +202,15 @@
+ Private Const PHOTO_SOURCE_META_PREFIX As String = "AUTO_PHOTO_SOURCE="
+ Private Const FIRST_CONFIG_ROW As Long = 13
+
+-' 璁￠噺璐﹀彿杈撳叆鍖猴細鑷�鍔ㄥ寲璁剧疆绗� 9 琛屽彧濉�涓氬姟锛堢敤鎴凤級鏌ヨ�㈣处鍙枫��
+-' 绗� 8 琛岀敱 RemovePdfOutputFolderUi 娓呯悊锛屼笉鑳藉崰鐢�锛涚�� 10 琛屾暣琛屾槸鐘舵�佽�屻��
+-' 杩欎袱鏍肩殑鍙栧�肩敱 modQueryAdapter 鎸夊悓鏍风殑鍗曞厓鏍煎湴鍧�璇诲彇锛屾敼鍦板潃瑕佷竴璧锋敼銆�
++' 计量账号输入区：自动化设置第 9 行只填业务（用户）查询账号。
++' 第 8 行由 RemovePdfOutputFolderUi 清理，不能占用；第 10 行整行是状态行。
++' 这两格的取值由 modQueryAdapter 按同样的单元格地址读取，改地址要一起改。
+ Private Const QUERY_CRED_USER_CELL As String = "B9"
+ Private Const QUERY_CRED_PASSWORD_CELL As String = "D9"
+-' 涓婁竴鐗堢�� 10 琛屾槸鎺ュ叆璐﹀彿杈撳叆鍖猴紙B10 璐﹀彿 / D10 瀵嗙爜锛夛紝鐘舵�佽�屾尋鍦� E10:G10銆�
+-' 鎺ュ叆璐﹀彿宸叉湁鍐呯疆榛樿�ゅ�硷紝鐜板満涓嶉渶瑕佸啀閰嶇疆锛岃緭鍏ュ尯闅忎箣鍙栨秷锛�
+-' B10 鏀瑰洖鐘舵�佽�屽乏涓婅�掋�備絾鎸変笂涓�鐗堝～杩囩殑宸ヤ綔绨块噷 D10 鍙�鑳借繕鐣欑潃鏄庢枃鎺ュ叆瀵嗙爜銆�
+-' E10 杩樼暀鐫�涓婁竴鐗堢殑鐘舵�佹枃鏈�锛屽壇鏈�娓呯悊浠嶇劧瑕嗙洊杩欎袱鏍硷紝涓嶈兘闅忚緭鍏ュ尯涓�璧峰垹鎺夈��
++' 上一版第 10 行是接入账号输入区（B10 账号 / D10 密码），状态行挤在 E10:G10。
++' 接入账号已有内置默认值，现场不需要再配置，输入区随之取消，
++' B10 改回状态行左上角。但按上一版填过的工作簿里 D10 可能还留着明文接入密码、
++' E10 还留着上一版的状态文本，副本清理仍然覆盖这两格，不能随输入区一起删掉。
+ Private Const QUERY_CRED_LEGACY_BOOTSTRAP_PASSWORD_CELL As String = "D10"
+ Private Const QUERY_CRED_LEGACY_STATUS_CELL As String = "E10"
+ Private Const QUERY_CRED_STATUS_CELL As String = "B10"
+@@ -463,7 +463,7 @@
+     Set oldSheet = wb.Worksheets(oldName)
+
+     If Not WorksheetExists(wb, newName) Then
+-        oldSheet.name = newName
++        oldSheet.Name = newName
+         Exit Sub
+     End If
+
+@@ -524,8 +524,8 @@
+         Exit Sub
+     End If
+
+-    If LCase$(Right$(wbTemplate.name, 5)) <> ".xlsm" And _
+-       LCase$(Right$(wbTemplate.name, 5)) <> ".xlsb" Then
++    If LCase$(Right$(wbTemplate.Name, 5)) <> ".xlsm" And _
++       LCase$(Right$(wbTemplate.Name, 5)) <> ".xlsb" Then
+         MsgBox U("5F53,524D,6A21,677F,4E0D,662F,542F,7528,5B8F,7684,5DE5,4F5C,7C3F,3002") & vbCrLf & _
+                U("8BF7,5148,6267,884C,201C,6587,4EF6,0020,2192,0020,53E6,5B58,4E3A,0020,2192,0020,0045,0078,0063,0065,006C,542F,7528,5B8F,7684,5DE5,4F5C,7C3F,FF08,002A,002E,0078,006C,0073,006D,FF09,201D,3002"), vbExclamation
+         Exit Sub
+@@ -551,7 +551,7 @@
+         U("8BF7,9009,62E9,8BD5,9A8C,7ED3,679C,6587,4EF6,FF08,53EF,6309,0043,0074,0072,006C,6216,0053,0068,0069,0066,0074,4E00,6B21,9009,62E9,591A,4E2A,6587,4EF6,FF09"))
+
+     If resultFiles Is Nothing Then Exit Sub
+-    If resultFiles.count = 0 Then Exit Sub
++    If resultFiles.Count = 0 Then Exit Sub
+
+     photoFolder = PickFolder(U("8BF7,9009,62E9,8F66,8F86,7167,7247,6587,4EF6,5939,FF1B,4E0D,63D2,5165,7167,7247,53EF,53D6,6D88"))
+
+@@ -573,8 +573,8 @@
+     tempWorkingPath = BuildUniqueTemporaryPath( _
+         outputFolder, U("007E,6392,653E,62A5,544A,81EA,52A8,751F,6210,005F"), ".xlsm")
+
+-    ' 鍏堟竻鍚庡�嶅埗锛氫复鏃跺壇鏈�鍦ㄨ緭鍑虹洰褰曢噷瑕佸瓨鍦ㄦ暣涓�鍑哄叿杩囩▼锛屼笉鑳藉甫鐫�鏄庢枃鍑�鎹�
+-    templateWasSaved = wbTemplate.saved
++    ' 先清后复制：临时副本在输出目录里要存在整个出具过程，不能带着明文凭据
++    templateWasSaved = wbTemplate.Saved
+     capturedCredentials = CaptureQueryCredentialCells(wbTemplate)
+     credentialCleanupChanges = QueryCredentialCleanupChangesWorkbook( _
+         wbTemplate, capturedCredentials)
+@@ -588,7 +588,7 @@
+     Set wbReport = modOfficeSafety.OpenWorkbookSafely( _
+         tempWorkingPath, 0, False, True, False, False)
+
+-    ' 鍓�鏈�宸茬粡鏄�骞插噣鐨勶紝杩欓噷鍐嶆竻涓�娆′綔鍏滃簳锛氬皢鏉ユ敼浜嗗�嶅埗鏂瑰紡涔熶笉浼氭妸鍑�鎹�甯﹁繘浜х墿
++    ' 副本已经是干净的，这里再清一次作兜底：将来改了复制方式也不会把凭据带进产物
+     ScrubQueryCredentialCells wbReport
+     VerifyNoQueryCredentialCells wbReport
+
+@@ -612,7 +612,7 @@
+
+     ImportTestResultFiles wbReport, resultFiles, updatedTypes, importLog, issueLog
+
+-    If updatedTypes.count = 0 Then
++    If updatedTypes.Count = 0 Then
+         Err.Raise vbObjectError + 1102, , _
+             U("9009,62E9,7684,6587,4EF6,672A,5339,914D,672C,6A21,677F,652F,6301,7684,4EFB,4F55,8BD5,9A8C,7ED3,679C,683C,5F0F,3002")
+     End If
+@@ -709,7 +709,7 @@
+     Application.StatusBar = U("6B63,5728,6309,62A5,544A,7F16,53F7,5BFC,51FA,0050,0044,0046,2026,2026")
+     pdfCount = ExportReportsByReportNumber(wbReport, outputFolder, pdfExportLog)
+     AppendLog issueLog, pdfExportLog
+-    If pdfCount = 0 And GetConfiguredReportSheets(wbReport).count > 0 Then
++    If pdfCount = 0 And GetConfiguredReportSheets(wbReport).Count > 0 Then
+         Err.Raise vbObjectError + 1802, , _
+             U("672A,751F,6210,4EFB,4F55,0050,0044,0046,3002") & vbCrLf & _
+             BuildLogPreview(pdfExportLog)
+@@ -734,8 +734,8 @@
+ UserCancelled:
+     On Error Resume Next
+
+-    ' 鍙栨秷鎴栧嚭閿欓兘鍙�鑳借惤鍦�"娓呮帀鍑�鎹�"鍜�"鍐欏洖鍑�鎹�"涔嬮棿锛岃繖閲屽繀椤诲啀鍐欏洖涓�娆★紝
+-    ' 鍚﹀垯鏈�宸ヤ綔绨块噷閰嶅ソ鐨勮处鍙蜂細鍋滃湪琚�娓呯┖鐨勭姸鎬�
++    ' 取消或出错都可能落在"清掉凭据"和"写回凭据"之间，这里必须再写回一次，
++    ' 否则本工作簿里配好的账号会停在被清空的状态
+     If credentialScrubPending Then
+         RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
+             templateWasSaved, credentialCleanupChanges
+@@ -763,8 +763,8 @@
+
+     On Error Resume Next
+... (7590 more diff lines)
+=== modEmissionReportMenu: 11 hunk(s), +24 -24 ===
+--- workbook:modEmissionReportMenu
++++ repo:modEmissionReportMenu.bas
+@@ -67,7 +67,7 @@
+
+ ErrorHandler:
+     failureNumber = Err.Number
+-    failureSource = Err.source
++    failureSource = Err.Source
+     failureText = Err.Description
+     mBusy = False
+
+@@ -138,7 +138,7 @@
+     Dim failureText As String
+
+     failureNumber = Err.Number
+-    failureSource = Err.source
++    failureSource = Err.Source
+     failureText = Err.Description
+
+     On Error Resume Next
+@@ -179,15 +179,15 @@
+     End If
+
+     If ws Is Nothing Then
+-        Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.count))
++        Set ws = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+         createdSheet = True
+         On Error Resume Next
+-        ws.name = desiredName
++        ws.Name = desiredName
+         If Err.Number <> 0 Then
+             Err.Clear
+             For i = 2 To 99
+                 candidateName = desiredName & "_" & CStr(i)
+-                ws.name = candidateName
++                ws.Name = candidateName
+                 If Err.Number = 0 Then Exit For
+                 Err.Clear
+             Next i
+@@ -270,9 +270,9 @@
+     ' V92: the PDF stage follows the same visual grammar as the
+     ' link/photo/print setting sheets: title row, description row, compact
+     ' toolbar row, blue table header and bordered 24-point data rows.
+-    For i = ws.Shapes.count To 1 Step -1
+-        If Left$(ws.Shapes(i).name, Len(PDF_BUTTON_PREFIX)) = PDF_BUTTON_PREFIX Or _
+-           Left$(ws.Shapes(i).name, Len(ACTION_PREFIX)) = ACTION_PREFIX Then
++    For i = ws.Shapes.Count To 1 Step -1
++        If Left$(ws.Shapes(i).Name, Len(PDF_BUTTON_PREFIX)) = PDF_BUTTON_PREFIX Or _
++           Left$(ws.Shapes(i).Name, Len(ACTION_PREFIX)) = ACTION_PREFIX Then
+             ws.Shapes(i).Delete
+         End If
+     Next i
+@@ -295,7 +295,7 @@
+         .Merge
+         .Value2 = U("751F,6210,0050,0044,0046")
+         .Font.Bold = True
+-        .Font.size = 16
++        .Font.Size = 16
+         .HorizontalAlignment = xlCenter
+         .VerticalAlignment = xlCenter
+     End With
+@@ -438,7 +438,7 @@
+ End Sub
+
+ Private Function MenuMacroName(ByVal macroName As String) As String
+-    MenuMacroName = "'" & Replace(ThisWorkbook.name, "'", "''") & "'!" & macroName
++    MenuMacroName = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!" & macroName
+ End Function
+
+ Private Sub AddStageButton(ByVal ws As Worksheet, _
+@@ -462,14 +462,14 @@
+         target.Height - 4)
+
+     With btn
+-        .name = ACTION_PREFIX & UCase$(actionKey)
+-        .caption = captionText
++        .Name = ACTION_PREFIX & UCase$(actionKey)
++        .Caption = captionText
+         .OnAction = macroName
+         .Placement = xlMoveAndSize
+-        .Font.size = 9
+-    End With
+-
+-    SetDrawingObjectDoNotPrint ws, CStr(btn.name)
++        .Font.Size = 9
++    End With
++
++    SetDrawingObjectDoNotPrint ws, CStr(btn.Name)
+ End Sub
+
+ Private Sub EnsureProofreadingActionButton()
+@@ -499,12 +499,12 @@
+         buttonWidth, buttonHeight)
+
+     With btn
+-        .name = PROOF_BUTTON_NAME
+-        .caption = U("91CD,65B0,6821,5BF9")
++        .Name = PROOF_BUTTON_NAME
++        .Caption = U("91CD,65B0,6821,5BF9")
+         .OnAction = macroName
+         .Placement = xlMoveAndSize
+-        .Font.name = U("5FAE,8F6F,96C5,9ED1")
+-        .Font.size = 10
++        .Font.Name = U("5FAE,8F6F,96C5,9ED1")
++        .Font.Size = 10
+         .Font.Bold = False
+     End With
+
+@@ -571,9 +571,9 @@
+         Set ws = GetWorksheetIfExists(CStr(names(i)))
+         If Not ws Is Nothing Then
+             If previousWs Is Nothing Then
+-                If ws.index <> 1 Then ws.Move Before:=ThisWorkbook.Worksheets(1)
++                If ws.Index <> 1 Then ws.Move Before:=ThisWorkbook.Worksheets(1)
+             Else
+-                If ws.index <> previousWs.index + 1 Then ws.Move After:=previousWs
++                If ws.Index <> previousWs.Index + 1 Then ws.Move After:=previousWs
+             End If
+             Set previousWs = ws
+         End If
+@@ -620,7 +620,7 @@
+     stateCaptured = True
+     Application.DisplayAlerts = False
+
+-    For i = ThisWorkbook.Worksheets.count To 1 Step -1
++    For i = ThisWorkbook.Worksheets.Count To 1 Step -1
+         Set ws = ThisWorkbook.Worksheets(i)
+         TryRemoveLegacyConsoleSheet ws, warningText
+     Next i
+@@ -655,7 +655,7 @@
+
+ SheetError:
+     warningText = warningText & IIf(Len(warningText) > 0, vbCrLf, vbNullString) & _
+-                  ws.name & ": " & CStr(Err.Number) & " - " & Err.Description
++                  ws.Name & ": " & CStr(Err.Number) & " - " & Err.Description
+     Err.Clear
+ End Sub
+
+=== modEnergyParameterExport: 23 hunk(s), +136 -136 ===
+--- workbook:modEnergyParameterExport
++++ repo:modEnergyParameterExport.bas
+@@ -63,12 +63,12 @@
+
+     If WorksheetExists(ThisWorkbook, OLD_SETTINGS_SHEET) And _
+        Not WorksheetExists(ThisWorkbook, SETTINGS_SHEET) Then
+-        ThisWorkbook.Worksheets(OLD_SETTINGS_SHEET).name = SETTINGS_SHEET
++        ThisWorkbook.Worksheets(OLD_SETTINGS_SHEET).Name = SETTINGS_SHEET
+     End If
+
+     If WorksheetExists(ThisWorkbook, OLD_ENERGY_SETTINGS_SHEET) And _
+        Not WorksheetExists(ThisWorkbook, ENERGY_SETTINGS_SHEET) Then
+-        ThisWorkbook.Worksheets(OLD_ENERGY_SETTINGS_SHEET).name = ENERGY_SETTINGS_SHEET
++        ThisWorkbook.Worksheets(OLD_ENERGY_SETTINGS_SHEET).Name = ENERGY_SETTINGS_SHEET
+     End If
+     On Error GoTo 0
+ End Sub
+@@ -93,9 +93,9 @@
+     ' three buttons on the settings sheet match.
+     Set btn = ws.Buttons.Add(targetRange.Left + 2, targetRange.Top + 2, 168, 34)
+     With btn
+-        .name = BUTTON_NAME
+-        .caption = U("751F,6210,80FD,8017,53C2,6570,8868")
+-        .OnAction = "'" & Replace(ThisWorkbook.name, "'", "''") & "'!modEnergyParameterExport.GenerateEnergyParameterDocument"
++        .Name = BUTTON_NAME
++        .Caption = U("751F,6210,80FD,8017,53C2,6570,8868")
++        .OnAction = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!modEnergyParameterExport.GenerateEnergyParameterDocument"
+         .PrintObject = False
+         .Placement = xlFreeFloating
+     End With
+@@ -366,7 +366,7 @@
+
+ ErrorHandler:
+     failureNumber = Err.Number
+-    failureSource = Err.source
++    failureSource = Err.Source
+     failureText = Err.Description
+
+     On Error Resume Next
+@@ -477,15 +477,15 @@
+     Dim headerItem As Object
+     Dim footerItem As Object
+
+-    wordDoc.fields.Update
++    wordDoc.Fields.Update
+
+     For Each sectionItem In wordDoc.Sections
+-        For Each headerItem In sectionItem.headers
+-            headerItem.Range.fields.Update
++        For Each headerItem In sectionItem.Headers
++            headerItem.Range.Fields.Update
+         Next headerItem
+
+         For Each footerItem In sectionItem.Footers
+-            footerItem.Range.fields.Update
++            footerItem.Range.Fields.Update
+         Next footerItem
+     Next sectionItem
+
+@@ -495,7 +495,7 @@
+ Private Function ShouldWriteThirdValueCell(ByVal wordCell As Object) As Boolean
+
+     ShouldWriteThirdValueCell = IsBlankLike( _
+-        CleanWordCellText(CStr(wordCell.Range.text)))
++        CleanWordCellText(CStr(wordCell.Range.Text)))
+ End Function
+
+
+@@ -504,12 +504,12 @@
+     Dim wordCell As Object
+
+     On Error Resume Next
+-    SafeWordTableRowCount = CLng(wordTable.Rows.count)
++    SafeWordTableRowCount = CLng(wordTable.Rows.Count)
+     If Err.Number <> 0 Then
+         Err.Clear
+         For Each wordCell In wordTable.Range.Cells
+-            If CLng(wordCell.rowIndex) > SafeWordTableRowCount Then
+-                SafeWordTableRowCount = CLng(wordCell.rowIndex)
++            If CLng(wordCell.RowIndex) > SafeWordTableRowCount Then
++                SafeWordTableRowCount = CLng(wordCell.RowIndex)
+             End If
+         Next wordCell
+     End If
+@@ -527,7 +527,7 @@
+
+     On Error Resume Next
+     Err.Clear
+-    Set wordCell = wordTable.cell(rowIndex, columnIndex)
++    Set wordCell = wordTable.Cell(rowIndex, columnIndex)
+     TryGetWordTableCell = (Err.Number = 0 And Not wordCell Is Nothing)
+     Err.Clear
+     On Error GoTo 0
+@@ -638,260 +638,260 @@
+     mapped = False
+     Select Case key
+         Case U("8F66,8F86,7C7B,578B")
+-            ResolveEnergyParameter = cellValue(ws, "H14")
++            ResolveEnergyParameter = CellValue(ws, "H14")
+             mapped = True
+         Case U("6837,8F66,0056,0049,004E,53F7")
+-            ResolveEnergyParameter = cellValue(ws, "O18")
++            ResolveEnergyParameter = CellValue(ws, "O18")
+             mapped = True
+         Case U("6574,8F66,6574,5907,8D28,91CF,0028,006B,0067,0029")
+-            ResolveEnergyParameter = cellValue(ws, "H21")
++            ResolveEnergyParameter = CellValue(ws, "H21")
+             mapped = True
+         Case U("6700,5927,603B,8D28,91CF,0028,006B,0067,0029")
+-            ResolveEnergyParameter = cellValue(ws, "V21")
++            ResolveEnergyParameter = CellValue(ws, "V21")
+             mapped = True
+         Case U("6D4B,8BD5,8D28,91CF,0028,006B,0067,0029")
+-            ResolveEnergyParameter = cellValue(ws, "H22")
++            ResolveEnergyParameter = CellValue(ws, "H22")
+             mapped = True
+         Case U("5E95,76D8,578B,53F7")
+-            ResolveEnergyParameter = cellValue(ws, "H17")
++            ResolveEnergyParameter = CellValue(ws, "H17")
+             mapped = True
+         Case U("5E95,76D8,751F,4EA7,5382")
+-            ResolveEnergyParameter = cellValue(ws, "V17")
++            ResolveEnergyParameter = CellValue(ws, "V17")
+             mapped = True
+         Case U("91CC,7A0B,8868,8BFB,6570,0028,006B,006D,0029")
+-            ResolveEnergyParameter = cellValue(ws, "H20")
++            ResolveEnergyParameter = CellValue(ws, "H20")
+             mapped = True
+         Case U("5EA7,6905,6392,6570")
+-            ResolveEnergyParameter = cellValue(ws, "V25")
++            ResolveEnergyParameter = CellValue(ws, "V25")
+             mapped = True
+         Case U("8BBE,8BA1,4E58,5458,6570,0028,4EBA,0029")
+-            ResolveEnergyParameter = cellValue(ws, "V14")
++            ResolveEnergyParameter = CellValue(ws, "V14")
+             mapped = True
+         Case U("8FCE,98CE,9762,79EF,0028,006D,0032,0029")
+             ResolveEnergyParameter = DashValue()
+             mapped = True
+         Case U("8F6E,80CE,89C4,683C,578B,53F7")
+-            ResolveEnergyParameter = cellValue(ws, "H23")
++            ResolveEnergyParameter = CellValue(ws, "H23")
+             mapped = True
+         Case U("9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029")
+             ResolveEnergyParameter = NormalizeTirePressureForExport( _
+-                cellValue(ws, "H24"))
++                CellValue(ws, "H24"))
+             mapped = True
+         Case U("53D1,52A8,673A,578B,53F7")
+-            ResolveEnergyParameter = cellValue(ws, "H31")
++            ResolveEnergyParameter = CellValue(ws, "H31")
+             mapped = True
+         Case U("53D1,52A8,673A,751F,4EA7,5382")
+-            ResolveEnergyParameter = cellValue(ws, "V31")
++            ResolveEnergyParameter = CellValue(ws, "V31")
+             mapped = True
+         Case U("53D1,52A8,673A,7F16,53F7")
+-            ResolveEnergyParameter = cellValue(ws, "H35")
++            ResolveEnergyParameter = CellValue(ws, "H35")
+             mapped = True
+         Case U("53D1,52A8,673A,6392,91CF,0028,004C,0029")
+-            ResolveEnergyParameter = cellValue(ws, "V32")
++            ResolveEnergyParameter = CellValue(ws, "V32")
+             mapped = True
+         Case U("53D1,52A8,673A,70B9,706B,65B9,5F0F")
+-            ResolveEnergyParameter = cellValue(ws, "H38")
++            ResolveEnergyParameter = CellValue(ws, "H38")
+             mapped = True
+         Case U("53D1,52A8,673A,6700,5927,51C0,529F,7387,002F,8F6C,901F,0028,006B,0057,002F,0028,0072,002F,006D,0069,006E,0029,0029")
+-            ResolveEnergyParameter = cellValue(ws, "H36")
++            ResolveEnergyParameter = CellValue(ws, "H36")
+             mapped = True
+         Case U("8FDB,6C14,65B9,5F0F")
+-            ResolveEnergyParameter = cellValue(ws, "V33")
++            ResolveEnergyParameter = CellValue(ws, "V33")
+             mapped = True
+         Case U("71C3,6599,7C7B,578B,53CA,6807,53F7")
+-            ResolveEnergyParameter = cellValue(ws, "V41")
++            ResolveEnergyParameter = CellValue(ws, "V41")
+             mapped = True
+         Case U("71C3,6599,4F9B,7ED9,65B9,5F0F")
+-            ResolveEnergyParameter = cellValue(ws, "H41")
++            ResolveEnergyParameter = CellValue(ws, "H41")
+             mapped = True
+         Case U("51B7,5374,65B9,5F0F")
+-            ResolveEnergyParameter = cellValue(ws, "V40")
++            ResolveEnergyParameter = CellValue(ws, "V40")
+             mapped = True
+         Case U("6C14,7F38,6570")
+-            ResolveEnergyParameter = cellValue(ws, "H34")
++            ResolveEnergyParameter = CellValue(ws, "H34")
+             mapped = True
+         Case U("6C14,7F38,6392,5217,578B,5F0F")
+-            ResolveEnergyParameter = cellValue(ws, "V34")
++            ResolveEnergyParameter = CellValue(ws, "V34")
+             mapped = True
+         Case U("6020,901F,8F6C,901F,0028,0072,002F,006D,0069,006E,0029")
+-            ResolveEnergyParameter = cellValue(ws, "V37")
++            ResolveEnergyParameter = CellValue(ws, "V37")
+             mapped = True
+... (461 more diff lines)
+=== modOfficeSafety: 1 hunk(s), +6 -6 ===
+--- workbook:modOfficeSafety
++++ repo:modOfficeSafety.bas
+@@ -74,12 +74,12 @@
+     Application.EnableEvents = False
+
+     Set openedWorkbook = Workbooks.Open( _
+-        fileName:=filePath, _
+-        updateLinks:=updateLinks, _
+-        readOnly:=readOnly, _
+-        ignoreReadOnlyRecommended:=ignoreReadOnlyRecommended, _
+-        addToMru:=addToMru, _
+-        notify:=notify)
++        Filename:=filePath, _
++        UpdateLinks:=updateLinks, _
++        ReadOnly:=readOnly, _
++        IgnoreReadOnlyRecommended:=ignoreReadOnlyRecommended, _
++        AddToMru:=addToMru, _
++        Notify:=notify)
+
+     RestoreExcelState state
+     Set OpenWorkbookSafely = openedWorkbook
+=== modQueryAdapter: 79 hunk(s), +253 -253 ===
+--- workbook:modQueryAdapter
++++ repo:modQueryAdapter.bas
+@@ -1,7 +1,7 @@
+ Option Explicit
+ Option Private Module
+
+-' Windows 鍘熺敓鍑�鎹�瀵硅瘽妗嗭細瀵嗙爜鎺╃爜杈撳叆锛屼笉缁忚繃宸ヤ綔琛ㄦ垨鍏�寮忚В鏋愩��
++' Windows 原生凭据对话框：密码掩码输入，不经过工作表或公式解析。
+ Private Type QueryCredentialUiInfo
+     cbSize As Long
+ #If VBA7 Then
+@@ -34,40 +34,40 @@
+ #End If
+
+ '==========================================================================
+-' 鏈�鏈烘煡璇㈤�傞厤鍣ㄦā鍧楋紙绁ㄦ嵁 07锛�
++' 本机查询适配器模块（票据 07）
+ '
+-' 鎻愪緵鍙�鏇挎崲鐨勬煡璇㈤�傞厤鍣ㄦ�嗘灦锛屽寘鎷�锛�
+-'   - 绯荤粺鍑�鎹�绠＄悊鍣ㄨ�诲啓锛圵indows Credential Manager锛孋redRead/CredWrite锛�
+-'   - 璁よ瘉涓庝細璇濈�＄悊閫傞厤鍣�
+-'   - 鍙�璇讳笟鍔℃煡璇�涓庡搷搴旇В鐮侀�傞厤鍣�
+-'   - 鏅�閫氫笌鐗规畩璁惧�囨棩鏈熸潵婧愬彲鏇挎崲鏄犲皠
+-'   - 鏃堕棿棰勭畻锛堣繛鎺� 3s銆佸搷搴� 5s銆佹暣杞� 30s锛�
+-'   - 鍙楁帶/鐪熷疄鏌ヨ�㈤�傞厤鍣ㄦ敞鍐屼笌璋冨害
++' 提供可替换的查询适配器框架，包括：
++'   - 系统凭据管理器读写（Windows Credential Manager，CredRead/CredWrite）
++'   - 认证与会话管理适配器
++'   - 只读业务查询与响应解码适配器
++'   - 普通与特殊设备日期来源可替换映射
++'   - 时间预算（连接 3s、响应 5s、整轮 30s）
++'   - 受控/真实查询适配器注册与调度
+ '
+-' 榛樿�ゆā寮忥細鐪熷疄閫傞厤鍣ㄣ�傛湭瀹炵幇鐨勭幆鑺傛樉寮忚繑鍥� ADAPTER_NOT_READY锛�
+-' 缁濅笉鍥為��鍒板彈鎺фā鎷熸垚鍔燂紝閬垮厤鎶婅櫄鏋勬湁鏁堟湡鍐欒繘璁板綍鍗曞苟瑙ｉ櫎鍑哄叿闃绘柇銆�
+-' 鍙楁帶妯℃嫙鍙�鑳界敱 EnableControlledAdapters 鏄惧紡寮�鍚�锛屼緵绂荤嚎鑷�娴嬩娇鐢ㄣ��
++' 默认模式：真实适配器。未实现的环节显式返回 ADAPTER_NOT_READY，
++' 绝不回退到受控模拟成功，避免把虚构有效期写进记录单并解除出具阻断。
++' 受控模拟只能由 EnableControlledAdapters 显式开启，供离线自测使用。
+ '
+-' 鐢熶骇璺�寰勶細modCalibrationBridge 閫氳繃 cscript 璋冪敤鐙�绔嬬殑 VBScript 妗ユ帴杩涚▼
+-' 锛坈alibration_bridge\bridge.vbs锛夛紝涓嶄緷璧� Python銆�
+-' 鏈�妯″潡姣忚疆鍚勮�诲彇涓�娆℃帴鍏ワ紙Bootstrap锛夊嚟鎹�鍜屼笟鍔″嚟鎹�骞朵氦缁欐ˉ鎺ヨ繘绋嬶紱
+-' 涓ゅ眰璁よ瘉銆佸浐瀹氬弬鏁板寲鏌ヨ��銆佹棩鏈熸潵婧愰�夋嫨鍜� zlib/MessagePack/MIDAS 瑙ｇ爜
+-' 鍧囩敱妗ユ帴绋嬪簭瀹屾垚銆傛帴鍏ュ嚟鎹�鍙�鐢ㄤ簬鎻℃墜锛屼笟鍔″瘑鐮佸彧鍦ㄦˉ鎺ヨ繘绋嬪唴鏈�鍦版瘮瀵广��
+-' 鎺ュ叆鍑�鎹�鍐呯疆浜嗗畼鏂瑰�㈡埛绔�浣跨敤鐨勯粯璁ゅ�硷紝鐜板満閫氬父鍙�闇�閰嶇疆涓氬姟璐﹀彿銆�
+-' 鍙楁帶妯″紡浠呬繚鐣欑�荤嚎鑷�娴嬶紱鐪熷疄鍦ㄧ嚎楠岃瘉瑙佺エ鎹� 09銆�
++' 生产路径：modCalibrationBridge 通过 cscript 调用独立的 VBScript 桥接进程
++' （calibration_bridge\bridge.vbs），不依赖 Python。
++' 本模块每轮各读取一次接入（Bootstrap）凭据和业务凭据并交给桥接进程；
++' 两层认证、固定参数化查询、日期来源选择和 zlib/MessagePack/MIDAS 解码
++' 均由桥接程序完成。接入凭据只用于握手，业务密码只在桥接进程内本地比对。
++' 接入凭据内置了官方客户端使用的默认值，现场通常只需配置业务账号。
++' 受控模式仅保留离线自测；真实在线验证见票据 09。
+ '==========================================================================
+
+-' ---- 閫傞厤鍣ㄧ被鍨嬪父閲� ----
++' ---- 适配器类型常量 ----
+ Private Const ADAPTER_TYPE_CREDENTIAL As String = "CREDENTIAL"
+ Private Const ADAPTER_TYPE_AUTH As String = "AUTH"
+ Private Const ADAPTER_TYPE_QUERY As String = "QUERY"
+ Private Const ADAPTER_TYPE_DATE_MAPPER As String = "DATE_MAPPER"
+
+-' ---- 閫傞厤鍣ㄧ姸鎬佸父閲� ----
++' ---- 适配器状态常量 ----
+ Private Const ADAPTER_READY As String = "READY"
+ Private Const ADAPTER_NOT_READY As String = "NOT_READY"
+
+-' ---- 閫傞厤鍣ㄥ疄鐜伴敭 ----
++' ---- 适配器实现键 ----
+ Private Const IMPL_CONTROLLED_CREDENTIAL As String = "ControlledCredentialAdapter"
+ Private Const IMPL_CONTROLLED_AUTH As String = "ControlledAuthAdapter"
+ Private Const IMPL_CONTROLLED_QUERY As String = "ControlledQueryAdapter"
+@@ -77,103 +77,103 @@
+ Private Const IMPL_REAL_QUERY As String = "CalibrationBridge.DeviceQuery"
+ Private Const IMPL_REAL_MAPPER As String = "CalibrationBridge.EffectiveExpiryDate"
+
+-' ---- Windows 鍑�鎹�绠＄悊鍣ㄧ洰鏍囧悕绉� ----
+-' 涓氬姟璐﹀彿锛氭煡璇� rsb 鐢ㄦ埛璁板綍骞跺湪鏈�鍦版牎楠屽瘑鐮佹椂浣跨敤
++' ---- Windows 凭据管理器目标名称 ----
++' 业务账号：查询 rsb 用户记录并在本地校验密码时使用
+ Private Const CRED_TARGET_NAME As String = "EmissionReport_DeviceQuery"
+
+-' 鎺ュ叆锛圔ootstrap锛夎处鍙凤細鍙�鐢ㄤ簬 /api/dssAuthentication/shake 鎻℃墜锛�
+-' 涓庝笟鍔¤处鍙峰垎寮�淇濆瓨锛屼笟鍔″瘑鐮佺粷涓嶅弬涓庢彙鎵嬨��
++' 接入（Bootstrap）账号：只用于 /api/dssAuthentication/shake 握手，
++' 与业务账号分开保存，业务密码绝不参与握手。
+ Private Const BOOTSTRAP_CRED_TARGET_NAME As String = "QYMIS_BOOTSTRAP"
+
+-' ---- 鍐呯疆榛樿�ゆ帴鍏ヨ处鍙� ----
+-' 瀹樻柟瀹㈡埛绔�鍚� /api/dssAuthentication/shake 鎻℃墜鐢ㄧ殑鏄�绋嬪簭鍐呯疆鐨勬帴鍏ュ嚟鎹�锛�
+-' 鍚勫伐浣嶇浉鍚岋紙2026-09-15 鎶撳彇瀹㈡埛绔�娴侀噺骞跺湪 192.168.133.24 鍦ㄧ嚎鑱旇皟纭�璁わ級銆�
+-' 鍥犳�や綔涓烘渶浣庝紭鍏堢骇鐨勯粯璁ゅ�煎唴缃�锛氱幇鍦哄彧闇�濉�涓氬姟璐﹀彿锛屼笉蹇呭啀閰嶆帴鍏ヨ处鍙凤紝
+-' 宸ヤ綔琛ㄧ殑鎺ュ叆璐﹀彿杈撳叆鍖轰篃闅忎箣鍙栨秷锛堣�佷笅闈㈢殑宸ヤ綔琛ㄥ嚟鎹�杈撳叆鍖猴級銆�
+-' 鍏变韩鍑�鎹�鏂囦欢銆佹湰鍦板嚟鎹�妯″潡鎴栧嚟鎹�绠＄悊鍣ㄤ换涓�閰嶇疆浜嗘帴鍏ヨ处鍙峰嵆瑕嗙洊鏈�榛樿�ゅ�笺��
+-' 娉ㄦ剰鏈�妯″潡闅忎粨搴撳叆搴擄紝杩欑粍鍑�鎹�浼氶殢婧愮爜涓�璧峰垎鍙戯紱鎺ュ叆璐﹀彿鍙樻洿鏃舵敼杩欎袱涓�甯搁噺骞堕噸鏂板�煎叆銆�
++' ---- 内置默认接入账号 ----
++' 官方客户端向 /api/dssAuthentication/shake 握手用的是程序内置的接入凭据，
++' 各工位相同（2026-09-15 抓取客户端流量并在 192.168.133.24 在线联调确认）。
++' 因此作为最低优先级的默认值内置：现场只需填业务账号，不必再配接入账号，
++' 工作表的接入账号输入区也随之取消（见下面的工作表凭据输入区）。
++' 共享凭据文件、本地凭据模块或凭据管理器任一配置了接入账号即覆盖本默认值。
++' 注意本模块随仓库入库，这组凭据会随源码一起分发；接入账号变更时改这两个常量并重新导入。
+ Private Const BUILTIN_BOOTSTRAP_USER As String = "001"
+ Private Const BUILTIN_BOOTSTRAP_PASSWORD As String = "123"
+
+-' ---- 鍏变韩鍑�鎹�鏂囦欢鍚嶏紙涓� bridge.vbs 鍚岀洰褰曪紝閮ㄧ讲涓�娆″叏鍛樺彲鐢�锛� ----
+-' 璇ユ枃浠舵槑鏂囦繚瀛樻煡璇㈣处鍙凤紝蹇呴』鐣欏湪鍐呯綉閮ㄧ讲鐩�褰曢噷锛�
+-' 涓嶅叆 Git锛堣�� .gitignore锛夈�佷笉闅忓伐浣滅翱鍒嗗彂銆佷笉鍐欒繘浠讳綍鏃ュ織銆�
++' ---- 共享凭据文件名（与 bridge.vbs 同目录，部署一次全员可用） ----
++' 该文件明文保存查询账号，必须留在内网部署目录里：
++' 不入 Git（见 .gitignore）、不随工作簿分发、不写进任何日志。
+ Private Const CRED_FILE_NAME As String = "credential.ini"
+
+-' ---- 鏈�鍦板嚟鎹�妯″潡鍚嶏紙鍙�闇�瀵煎叆涓�涓� .bas锛屾棤闇�棰濆�栭厤缃�鏂囦欢锛� ----
+-' 璇ユā鍧楁槑鏂囦繚瀛樿处鍙凤紝宸插姞鍏� .gitignore锛涙湭瀵煎叆鏃惰嚜鍔ㄨ烦杩囷紝涓嶅奖鍝嶇紪璇戙��
++' ---- 本地凭据模块名（只需导入一个 .bas，无需额外配置文件） ----
++' 该模块明文保存账号，已加入 .gitignore；未导入时自动跳过，不影响编译。
+ Private Const CRED_LOCAL_MODULE As String = "modQueryCredentialLocal"
+
+-' ---- 宸ヤ綔琛ㄥ嚟鎹�杈撳叆鍖猴紙鑷�鍔ㄥ寲璁剧疆琛ㄧ�� 9 琛岋級 ----
+-' 澶氫釜宸ヤ綅鍏辩敤鍚屼竴濂楄处鍙锋椂锛屽～鍦ㄩ殢宸ヤ綔绨垮垎鍙戠殑琛ㄩ噷灏辫兘涓�澶勯厤缃�銆佸叏鍛樺彲鐢�锛�
+-' 鍥犳�や紭鍏堢骇鎺掑湪鍏朵綑鏉ユ簮涔嬪墠銆備唬浠锋槸瀵嗙爜浠ユ槑鏂囩暀鍦ㄥ伐浣滅翱鍐咃細鏈�宸ヤ綔绨夸笉寰楀�栧彂銆�
+-' 鍑哄叿浜х墿锛堝伐浣滅増涓庡綊妗ｇ増锛夌敱 modEmissionReportCore 娓呮帀杩欎袱鏍煎苟澶嶆煡锛屼笉甯﹀嚭鍑�鎹�銆�
+-' 涓嶆兂璁╁瘑鐮佽惤鍦ㄨ〃閲屽氨鎶婁袱鏍肩暀绌猴紝鑷�鍔ㄥ洖閫�鍏变韩鍑�鎹�鏂囦欢銆佹湰鍦板嚟鎹�妯″潡鍜�
+-' Windows 鍑�鎹�绠＄悊鍣ㄣ��
+-' 琛ㄩ噷鍙�濉�涓氬姟璐﹀彿锛氭帴鍏ヨ处鍙锋湁鍐呯疆榛樿�ゅ�硷紙瑙� BUILTIN_BOOTSTRAP_USER锛夛紝
+-' 涓婁竴鐗堢�� 10 琛岀殑鎺ュ叆璐﹀彿杈撳叆鍖哄凡鍙栨秷锛岀�� 10 琛屾暣琛屾槸鐘舵�佽�岋紝涓嶅啀浣滀负鍑�鎹�鏉ユ簮璇诲彇锛�
+-' 纭�闇�瑕嗙洊鎺ュ叆璐﹀彿鏃剁敤鍏变韩鍑�鎹�鏂囦欢銆佹湰鍦板嚟鎹�妯″潡鎴� QYMIS_BOOTSTRAP銆�
++' ---- 工作表凭据输入区（自动化设置表第 9 行） ----
++' 多个工位共用同一套账号时，填在随工作簿分发的表里就能一处配置、全员可用，
++' 因此优先级排在其余来源之前。代价是密码以明文留在工作簿内：本工作簿不得外发。
++' 出具产物（工作版与归档版）由 modEmissionReportCore 清掉这两格并复查，不带出凭据。
++' 不想让密码落在表里就把两格留空，自动回退共享凭据文件、本地凭据模块和
++' Windows 凭据管理器。
++' 表里只填业务账号：接入账号有内置默认值（见 BUILTIN_BOOTSTRAP_USER），
++' 上一版第 10 行的接入账号输入区已取消，第 10 行整行是状态行，不再作为凭据来源读取；
++' 确需覆盖接入账号时用共享凭据文件、本地凭据模块或 QYMIS_BOOTSTRAP。
+ Private Const CRED_SHEET_UNITS As String = "81EA,52A8,5316,8BBE,7F6E"
+ Private Const CRED_SHEET_LEGACY_NAME As String = "AutomationSettings"
+ Private Const CRED_SHEET_USER_CELL As String = "B9"
+ Private Const CRED_SHEET_PASSWORD_CELL As String = "D9"
+
+-' ---- 澶栭儴杩涚▼绛夊緟涓婇檺锛堢�掞級锛岄槻姝� PowerShell 鍗′綇鏁磋疆鏍″�� ----
++' ---- 外部进程等待上限（秒），防止 PowerShell 卡住整轮校对 ----
+ Private Const HELPER_WAIT_LIMIT_SECONDS As Double = 20#
+
+-' ---- 閫傞厤鍣ㄦ敞鍐岃〃 ----
++' ---- 适配器注册表 ----
+ Private mAdapterRegistry As Object ' Dictionary(adapterType -> adapterImplKey)
+
+-' ---- 鏃堕棿棰勭畻鐘舵�� ----
+-' 鏁磋疆鏌ヨ�㈤�勭畻鍙�璁�"鑺卞湪鏌ヨ��涓婄殑鏃堕棿"锛氳繖鏉￠�勭畻鎸＄殑鏄�璁￠噺绯荤粺鎱�锛屼笉鏄�璁板綍鍗曞ぇ銆�
+-' 璁板綍鍗曟壂鎻忔槸鏈�鏈� Excel 閬嶅巻鍗曞厓鏍硷紝鍐嶆參涔熶細鑷�宸辩粨鏉燂紝涓嶈�ユ妸鏌ヨ�㈤�濆害鍚冩帀锛�
+-' 鍙嶈繃鏉ユ煡璇㈣�楁椂涔熶笉璁″叆璁板綍鍗曟壂鎻忛�勭畻锛堣��
+-' modDeviceExpiryRefresh.GetCalibrationScanElapsedMs锛夈�備袱涓�棰勭畻鍚勮嚜鍙�璁¤嚜宸�
+-' 閭ｄ竴绫绘椂闂达紝浜掍笉渚靛崰鈥斺�斿叡鐢ㄤ竴娈靛�欓挓鏃讹紝涓�娆℃參鏌ヨ��浼氭妸鎵�鎻忛�勭畻涓�骞跺悆鍏夈��
++' ---- 时间预算状态 ----
++' 整轮查询预算只计"花在查询上的时间"：这条预算挡的是计量系统慢，不是记录单大。
++' 记录单扫描是本机 Excel 遍历单元格，再慢也会自己结束，不该把查询额度吃掉；
++' 反过来查询耗时也不计入记录单扫描预算（见
++' modDeviceExpiryRefresh.GetCalibrationScanElapsedMs）。两个预算各自只计自己
++' 那一类时间，互不侵占——共用一段墙钟时，一次慢查询会把扫描预算一并吃光。
+ Private mBudgetTotalMs As Long
+ Private mBudgetExpired As Boolean
+ Private mBudgetStarted As Boolean
+-' 鏌ヨ�㈣�℃椂娈碉細mQueryElapsedMs 鏄�宸茬粨鏉熻�℃椂娈电殑绱�璁℃��绉掞紝mQuerySegmentStart 鏄�
+-' 褰撳墠璁℃椂娈佃捣鐐癸紙浠� mQuerySegmentDepth > 0 鏃舵湁鏁堬級銆傚祵濂楄皟鐢ㄦ寜鏈�澶栧眰璁℃椂锛�
+-' 涓嶉噸澶嶇疮璁°��
++' 查询计时段：mQueryElapsedMs 是已结束计时段的累计毫秒，mQuerySegmentStart 是
++' 当前计时段起点（仅 mQuerySegmentDepth > 0 时有效）。嵌套调用按最外层计时，
++' 不重复累计。
+ Private mQueryElapsedMs As Double
+ Private mQuerySegmentStart As Double
+ Private mQuerySegmentDepth As Long
+
+-' ---- 鍏变韩鍑�鎹�鏂囦欢璺�寰勮�嗙洊锛堜粎渚涜嚜娴嬶紝閬垮厤鍐欑敓浜ч儴缃茬洰褰曪級 ----
++' ---- 共享凭据文件路径覆盖（仅供自测，避免写生产部署目录） ----
+ Private mCredentialPathOverride As String
+
+-' ---- 宸ヤ綔琛ㄥ嚟鎹�鏉ユ簮瑕嗙洊锛堜粎渚涜嚜娴嬶紝閬垮厤渚濊禆鐪熷疄鐨勮嚜鍔ㄥ寲璁剧疆琛�锛� ----
++' ---- 工作表凭据来源覆盖（仅供自测，避免依赖真实的自动化设置表） ----
+ Private mCredentialSheetOverride As Object
+ Private mCredentialWorkbookOverride As Workbook
+
+-' ---- 鍐呯疆榛樿�ゆ帴鍏ヨ处鍙峰紑鍏筹紙浠呬緵鑷�娴嬶紝楠岃瘉鍏朵綑鏉ユ簮閮界己澶辨椂鐨勫け璐ヨ矾寰勶級 ----
++' ---- 内置默认接入账号开关（仅供自测，验证其余来源都缺失时的失败路径） ----
+ Private mBuiltInBootstrapDisabled As Boolean
+
+-' ---- 鍑�鎹�缂撳瓨锛堜粎杩愯�屾椂鍐呭瓨锛� ----
++' ---- 凭据缓存（仅运行时内存） ----
+ Private mRuntimeCredential As Object ' Dictionary
+ Private mCredentialLoaded As Boolean
+ Private mRuntimeBootstrapCredential As Object ' Dictionary
+ Private mBootstrapCredentialLoaded As Boolean
+
+-' ---- 閫傞厤鍣ㄦā寮� ----
+-' False=鍙楁帶閫傞厤鍣�锛堜粎绂荤嚎鑷�娴嬶紝闇�鏄惧紡寮�鍚�锛�
+-' True=鐪熷疄閫傞厤鍣�锛堥粯璁わ紱鏈�灏辩华鐜�鑺傛樉寮忔姤閿欙級
++' ---- 适配器模式 ----
+... (1019 more diff lines)
+=== modQueryCredentialLocal: 1 hunk(s), +13 -13 ===
+--- workbook:modQueryCredentialLocal
++++ repo:modQueryCredentialLocal.bas
+@@ -1,26 +1,26 @@
+ Option Explicit
+
+ '==========================================================================
+-' 鏈�鍦板嚟鎹�妯″潡
++' 本地凭据模块
+ '
+-' 鍦� Excel 鐨� VBA 缂栬緫鍣ㄩ噷瀵煎叆鏈�鏂囦欢鍗冲彲锛屾棤闇�鍏朵粬閰嶇疆鏂囦欢銆�
++' 在 Excel 的 VBA 编辑器里导入本文件即可，无需其他配置文件。
+ '
+-' 娉ㄦ剰锛�
+-'   - 鏈�妯″潡鏄庢枃淇濆瓨鏌ヨ�㈣处鍙凤紝瀵煎叆鍚庡瘑鐮佸氨鍦ㄥ伐浣滅翱閲岋紝
+-'     璇ュ伐浣滅翱涓嶅緱澶栧彂銆佷笉寰楅殢鎶ュ憡褰掓。銆�
+-'   - modQueryCredentialLocal.bas 宸插姞鍏� .gitignore锛岀粷涓嶈兘鍏ュ簱锛�
+-'     鍚﹀垯瀵嗙爜浼氭帹鍒� GitHub 涓旂暀鍦ㄥ巻鍙查噷銆�
+-'   - 鏈�妯″潡涓嶅�煎叆鏃剁▼搴忕収甯歌繍琛岋紝浼氬洖閫�鍒� credential.ini 鎴�
+-'     Windows 鍑�鎹�绠＄悊鍣�锛涗笁鑰呴兘娌℃湁鎵嶆姤"鏈�璇诲埌鏌ヨ�㈣处鍙�"銆�
+-'   - 鏈�妯″潡涓嶈兘鍔� Option Private Module锛屽惁鍒� modQueryAdapter 璋冧笉鍒般��
+-'   - 鎹㈠瘑鐮佹椂鏀逛笅闈㈢殑甯搁噺骞堕噸鏂板�煎叆鏈�妯″潡銆�
++' 注意：
++'   - 本模块明文保存查询账号，导入后密码就在工作簿里，
++'     该工作簿不得外发、不得随报告归档。
++'   - modQueryCredentialLocal.bas 已加入 .gitignore，绝不能入库，
++'     否则密码会推到 GitHub 且留在历史里。
++'   - 本模块不导入时程序照常运行，会回退到 credential.ini 或
++'     Windows 凭据管理器；三者都没有才报"未读到查询账号"。
++'   - 本模块不能加 Option Private Module，否则 modQueryAdapter 调不到。
++'   - 换密码时改下面的常量并重新导入本模块。
+ '==========================================================================
+
+ Private Const LOCAL_QUERY_USER As String = "PFSCXZH"
+ Private Const LOCAL_QUERY_PASSWORD As String = "PF147258"
+
+-' 鐢� modQueryAdapter 閫氳繃 Application.Run 鏅氱粦瀹氳皟鐢�锛�
+-' 妯″潡涓嶅瓨鍦ㄦ椂璋冪敤澶辫触骞跺洖閫�锛屼笉浼氬�艰嚧缂栬瘧閿欒��銆�
++' 由 modQueryAdapter 通过 Application.Run 晚绑定调用：
++' 模块不存在时调用失败并回退，不会导致编译错误。
+ Public Function GetLocalQueryCredential() As Object
+
+     Dim credential As Object
+=== modReportPackage: 13 hunk(s), +49 -49 ===
+--- workbook:modReportPackage
++++ repo:modReportPackage.bas
+@@ -13,14 +13,14 @@
+ Private Const LOG_MARKER_VALUE As String = "REPORT_PACKAGE_LOG_V1"
+
+ Public Function ExecuteReportPackage( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     ByVal scope As String) As Object
+
+     Dim packageResult As Object
+     Dim failureNumber As Long
+     Dim failureText As String
+
+-    Set packageResult = StartReportPackage(Workbook, scope)
++    Set packageResult = StartReportPackage(workbook, scope)
+
+     On Error GoTo Failed
+
+@@ -52,12 +52,12 @@
+ End Function
+
+ Public Function StartReportPackage( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     ByVal scope As String) As Object
+
+     Dim packageResult As Object
+
+-    If Workbook Is Nothing Then
++    If workbook Is Nothing Then
+         Err.Raise vbObjectError + 3301, "StartReportPackage", _
+             modEmissionReportCore.DecodeUnicodeText( _
+                 "62A5,544A,5305,9700,8981,5DE5,4F5C,7C3F,3002")
+@@ -72,9 +72,9 @@
+     packageResult("FinishedAt") = Empty
+     packageResult("ArtifactSummary") = vbNullString
+     packageResult("Detail") = vbNullString
+-    packageResult.Add "Workbook", Workbook
+-
+-    AppendReportPackageLog Workbook, packageResult
++    packageResult.Add "Workbook", workbook
++
++    AppendReportPackageLog workbook, packageResult
+     Set StartReportPackage = packageResult
+ End Function
+
+@@ -118,7 +118,7 @@
+     ByVal artifactPath As String, _
+     Optional ByVal stateText As String = "COMMITTED")
+
+-    Dim Workbook As Workbook
++    Dim workbook As Workbook
+     Dim artifactSummary As String
+
+     If packageResult Is Nothing Then Exit Sub
+@@ -130,12 +130,12 @@
+         " [" & stateText & "]"
+     packageResult("ArtifactSummary") = artifactSummary
+
+-    Set Workbook = packageResult("Workbook")
+-    AppendReportPackageLog Workbook, packageResult
+-End Sub
+-
+-' 浜や粯宸ヤ綔绨匡細鑷�瀹氫箟澶栭摼娴佺▼寤虹珛宸ヤ綔鐗堝壇鏈�鍚庣櫥璁帮紱姝ゅ悗浜х墿鐧昏�颁笌缁堟�佸悓鏃跺啓鍏ユā鏉夸笌鍓�鏈�锛�
+-' 浜や粯鍑哄幓鐨勫伐浣滅増鎵嶅甫瀹屾暣鎵规�¤�板綍銆傚壇鏈�鍏抽棴鍓嶅繀椤昏В闄わ紝閬垮厤鍚戝凡鍏抽棴鐨勫伐浣滅翱鍐欐棩蹇椼��
++    Set workbook = packageResult("Workbook")
++    AppendReportPackageLog workbook, packageResult
++End Sub
++
++' 交付工作簿：自定义外链流程建立工作版副本后登记；此后产物登记与终态同时写入模板与副本，
++' 交付出去的工作版才带完整批次记录。副本关闭前必须解除，避免向已关闭的工作簿写日志。
+ Public Sub AttachReportPackageDeliveryWorkbook( _
+     ByVal packageResult As Object, _
+     ByVal deliveryWorkbook As Workbook)
+@@ -177,7 +177,7 @@
+ End Function
+
+ Public Function ReportPackageLogContains( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     ByVal batchId As String, _
+     ByVal statusText As String) As Boolean
+
+@@ -185,10 +185,10 @@
+     Dim lastRow As Long
+     Dim rowIndex As Long
+
+-    Set logSheet = GetReportPackageLogSheet(Workbook, False)
++    Set logSheet = GetReportPackageLogSheet(workbook, False)
+     If logSheet Is Nothing Then Exit Function
+
+-    lastRow = logSheet.Cells(logSheet.Rows.count, "A").End(xlUp).Row
++    lastRow = logSheet.Cells(logSheet.Rows.Count, "A").End(xlUp).Row
+     For rowIndex = 2 To lastRow
+         If StrComp(CStr(logSheet.Cells(rowIndex, "A").Value2), batchId, vbTextCompare) = 0 And _
+            StrComp(CStr(logSheet.Cells(rowIndex, "D").Value2), statusText, vbTextCompare) = 0 Then
+@@ -199,16 +199,16 @@
+     Next rowIndex
+ End Function
+
+-Public Sub RemoveReportPackageLogForArchive(ByVal Workbook As Workbook)
++Public Sub RemoveReportPackageLogForArchive(ByVal workbook As Workbook)
+
+     Dim logSheet As Worksheet
+     Dim oldDisplayAlerts As Boolean
+     Dim failureNumber As Long
+     Dim failureText As String
+
+-    If Workbook Is Nothing Then Exit Sub
+-
+-    Set logSheet = GetReportPackageLogSheet(Workbook, False)
++    If workbook Is Nothing Then Exit Sub
++
++    Set logSheet = GetReportPackageLogSheet(workbook, False)
+     If logSheet Is Nothing Then Exit Sub
+
+     oldDisplayAlerts = Application.DisplayAlerts
+@@ -235,7 +235,7 @@
+     ByVal artifactSummary As String, _
+     Optional ByVal allowCompletedFailure As Boolean = False)
+
+-    Dim Workbook As Workbook
++    Dim workbook As Workbook
+
+     If packageResult Is Nothing Then Exit Sub
+     If IsReportPackageTerminal(packageResult) Then
+@@ -246,32 +246,32 @@
+         End If
+     End If
+
+-    Set Workbook = packageResult("Workbook")
++    Set workbook = packageResult("Workbook")
+     packageResult("Status") = statusText
+     packageResult("FinishedAt") = Now
+     packageResult("Detail") = detailText
+     If artifactSummary <> vbNullString Then _
+         packageResult("ArtifactSummary") = artifactSummary
+
+-    AppendReportPackageLog Workbook, packageResult
++    AppendReportPackageLog workbook, packageResult
+ End Sub
+
+ Private Sub AppendReportPackageLog( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     ByVal packageResult As Object)
+
+     Dim deliveryWorkbook As Workbook
+
+-    WriteReportPackageLogRow Workbook, packageResult
+-
+-    ' 浜や粯鍓�鏈�宸茬櫥璁颁笖浠嶆墦寮�鏃跺悓姝ュ啓涓�琛岋紱鍓�鏈�涓庢ā鏉挎槸鍚屼竴涓�宸ヤ綔绨挎椂涓嶉噸澶嶅啓
++    WriteReportPackageLogRow workbook, packageResult
++
++    ' 交付副本已登记且仍打开时同步写一行；副本与模板是同一个工作簿时不重复写
+     Set deliveryWorkbook = OpenDeliveryWorkbook(packageResult)
+     If deliveryWorkbook Is Nothing Then Exit Sub
+-    If deliveryWorkbook Is Workbook Then Exit Sub
++    If deliveryWorkbook Is workbook Then Exit Sub
+     WriteReportPackageLogRow deliveryWorkbook, packageResult
+ End Sub
+
+-' 宸茬櫥璁颁笖浠嶆墦寮�鐨勪氦浠樺壇鏈�锛涙湭鐧昏�版垨宸插叧闂�杩斿洖 Nothing
++' 已登记且仍打开的交付副本；未登记或已关闭返回 Nothing
+ Private Function OpenDeliveryWorkbook(ByVal packageResult As Object) As Workbook
+     Dim candidate As Workbook
+     Dim probeName As String
+@@ -280,7 +280,7 @@
+     If packageResult("DeliveryWorkbook") Is Nothing Then Exit Function
+     Set candidate = packageResult("DeliveryWorkbook")
+     On Error Resume Next
+-    probeName = candidate.name
++    probeName = candidate.Name
+     If Err.Number <> 0 Then
+         Err.Clear
+         On Error GoTo 0
+@@ -291,32 +291,32 @@
+ End Function
+
+ Private Sub WriteReportPackageLogRow( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     ByVal packageResult As Object)
+
+     Dim logSheet As Worksheet
+     Dim outputRow As Long
+
+-    Set logSheet = GetReportPackageLogSheet(Workbook, True)
+-    outputRow = logSheet.Cells(logSheet.Rows.count, "A").End(xlUp).Row + 1
+-
+-    logSheet.Cells(outputRow, "A").value = packageResult("BatchId")
+-    logSheet.Cells(outputRow, "B").value = packageResult("Scope")
+-    logSheet.Cells(outputRow, "C").value = packageResult("StartedAt")
+-    logSheet.Cells(outputRow, "D").value = packageResult("Status")
+-    logSheet.Cells(outputRow, "E").value = packageResult("FinishedAt")
+-    logSheet.Cells(outputRow, "F").value = packageResult("ArtifactSummary")
+-    logSheet.Cells(outputRow, "G").value = packageResult("Detail")
++    Set logSheet = GetReportPackageLogSheet(workbook, True)
++    outputRow = logSheet.Cells(logSheet.Rows.Count, "A").End(xlUp).Row + 1
+... (43 more diff lines)
+=== modReportPackageSelfTest: NOT IN WORKBOOK ===
+=== modReportValidation: 17 hunk(s), +45 -45 ===
+--- workbook:modReportValidation
++++ repo:modReportValidation.bas
+@@ -6,7 +6,7 @@
+ Private Const VIN_VALUE_SEARCH_COLUMNS As Long = 16
+
+ Public Function ValidateReportPackage( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     Optional ByVal scope As String = "ALL", _
+     Optional ByVal selectedReportSheetName As String = vbNullString, _
+     Optional ByVal selectedReportNumber As String = vbNullString) As Object
+@@ -17,32 +17,32 @@
+     Dim configuredReportName As String
+     Dim resolvedReportNumber As String
+
+-    If Workbook Is Nothing Then
++    If workbook Is Nothing Then
+         Err.Raise vbObjectError + 3401, "ValidateReportPackage", _
+             modEmissionReportCore.DecodeUnicodeText( _
+                 "62A5,544A,6821,5BF9,9700,8981,5DE5,4F5C,7C3F,3002")
+     End If
+
+     Set result = CreateValidationResult(scope)
+-    Set recordSheet = FindRecordWorksheet(Workbook)
++    Set recordSheet = FindRecordWorksheet(workbook)
+
+     If StrComp(Trim$(scope), "SINGLE", vbTextCompare) = 0 Then
+         If modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+-            Workbook, selectedReportSheetName, configuredReportName, _
++            workbook, selectedReportSheetName, configuredReportName, _
+             resolvedReportNumber) Then
+
+             AppendIssues result, ValidateRecordReportConsistency( _
+-                Workbook, selectedReportSheetName, resolvedReportNumber, recordSheet, _
++                workbook, selectedReportSheetName, resolvedReportNumber, recordSheet, _
+                 configuredReportName)
+         End If
+     Else
+-        For Each reportSheet In Workbook.Worksheets
++        For Each reportSheet In workbook.Worksheets
+             configuredReportName = vbNullString
+             If modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
+-                Workbook, reportSheet.name, configuredReportName, _
++                workbook, reportSheet.Name, configuredReportName, _
+                 resolvedReportNumber) Then
+                 AppendIssues result, ValidateRecordReportConsistency( _
+-                    Workbook, reportSheet.name, resolvedReportNumber, recordSheet, _
++                    workbook, reportSheet.Name, resolvedReportNumber, recordSheet, _
+                     configuredReportName)
+             End If
+         Next reportSheet
+@@ -52,7 +52,7 @@
+ End Function
+
+ Public Function ValidateRecordReportConsistency( _
+-    ByVal Workbook As Workbook, _
++    ByVal workbook As Workbook, _
+     ByVal reportSheetName As String, _
+     ByVal reportNumber As String, _
+     Optional ByVal recordSheet As Worksheet, _
+@@ -71,7 +71,7 @@
+     Dim recordSectionStartRow As Long
+     Dim recordSectionEndRow As Long
+
+-    If Workbook Is Nothing Then
++    If workbook Is Nothing Then
+         Err.Raise vbObjectError + 3402, "ValidateRecordReportConsistency", _
+             modEmissionReportCore.DecodeUnicodeText( _
+                 "4E00,81F4,6027,6821,5BF9,9700,8981,5DE5,4F5C,7C3F,3002")
+@@ -82,7 +82,7 @@
+         Exit Function
+     End If
+
+-    If Not WorksheetExists(Workbook, reportSheetName) Then
++    If Not WorksheetExists(workbook, reportSheetName) Then
+         issues.Add CreateIssue("REPORT_SHEET_NOT_FOUND", SEVERITY_BLOCKING, _
+             reportNumber, reportSheetName, vbNullString, vbNullString, _
+             modEmissionReportCore.DecodeUnicodeText( _
+@@ -91,13 +91,13 @@
+         Exit Function
+     End If
+
+-    Set reportSheet = Workbook.Worksheets(reportSheetName)
++    Set reportSheet = workbook.Worksheets(reportSheetName)
+     If reportSheet.Visible <> xlSheetVisible Then
+         Set ValidateRecordReportConsistency = issues
+         Exit Function
+     End If
+
+-    If recordSheet Is Nothing Then Set effectiveRecordSheet = FindRecordWorksheet(Workbook) Else Set effectiveRecordSheet = recordSheet
++    If recordSheet Is Nothing Then Set effectiveRecordSheet = FindRecordWorksheet(workbook) Else Set effectiveRecordSheet = recordSheet
+
+     If effectiveRecordSheet Is Nothing Then
+         issues.Add CreateIssue("RECORD_SHEET_NOT_FOUND", SEVERITY_BLOCKING, _
+@@ -116,7 +116,7 @@
+         recordSectionStartRow, recordSectionEndRow) Then
+
+         issues.Add CreateIssue("RECORD_SECTION_NOT_FOUND", SEVERITY_BLOCKING, _
+-            reportNumber, effectiveRecordSheet.name, lookupName, _
++            reportNumber, effectiveRecordSheet.Name, lookupName, _
+             modEmissionReportCore.DecodeUnicodeText( _
+                 "9700,8981,5339,914D,7684,8BB0,5F55,5355,533A,6BB5,3002"), _
+             modEmissionReportCore.DecodeUnicodeText( _
+@@ -165,7 +165,7 @@
+
+ Public Function IssueCount(ByVal issues As Collection) As Long
+     If issues Is Nothing Then Exit Function
+-    IssueCount = issues.count
++    IssueCount = issues.Count
+ End Function
+
+ Public Function CreateIssue( _
+@@ -222,10 +222,10 @@
+     Set CreateValidationResult = result
+ End Function
+
+-Private Function FindRecordWorksheet(ByVal Workbook As Workbook) As Worksheet
++Private Function FindRecordWorksheet(ByVal workbook As Workbook) As Worksheet
+     Dim candidate As Worksheet
+
+-    For Each candidate In Workbook.Worksheets
++    For Each candidate In workbook.Worksheets
+         If modEmissionReportCore.IsRecognizedRecordFormWorksheet(candidate) Then
+             Set FindRecordWorksheet = candidate
+             Exit Function
+@@ -234,26 +234,26 @@
+ End Function
+
+ Private Function IsConfiguredReportWorksheet( _
+-    ByVal Workbook As Workbook, _
+-    ByVal Worksheet As Worksheet) As Boolean
++    ByVal workbook As Workbook, _
++    ByVal worksheet As Worksheet) As Boolean
+
+     Dim settingsSheet As Worksheet
+     Dim rowIndex As Long
+     Dim lastRow As Long
+
+-    If Worksheet.Visible <> xlSheetVisible Then Exit Function
+-    If InStr(1, Worksheet.name, ChrW$(&H8BB0) & ChrW$(&H5F55), vbTextCompare) > 0 Then Exit Function
+-    If InStr(1, Worksheet.name, ChrW$(&H8BBE) & ChrW$(&H7F6E), vbTextCompare) > 0 Then Exit Function
+-    If InStr(1, Worksheet.name, "PDF", vbTextCompare) > 0 Then Exit Function
+-
+-    For Each settingsSheet In Workbook.Worksheets
+-        If InStr(1, settingsSheet.name, ChrW$(&H8BBE) & ChrW$(&H7F6E), vbTextCompare) > 0 Or _
+-           StrComp(settingsSheet.name, "AutomationSettings", vbTextCompare) = 0 Then
+-
+-            lastRow = settingsSheet.Cells(settingsSheet.Rows.count, "A").End(xlUp).Row
++    If worksheet.Visible <> xlSheetVisible Then Exit Function
++    If InStr(1, worksheet.Name, ChrW$(&H8BB0) & ChrW$(&H5F55), vbTextCompare) > 0 Then Exit Function
++    If InStr(1, worksheet.Name, ChrW$(&H8BBE) & ChrW$(&H7F6E), vbTextCompare) > 0 Then Exit Function
++    If InStr(1, worksheet.Name, "PDF", vbTextCompare) > 0 Then Exit Function
++
++    For Each settingsSheet In workbook.Worksheets
++        If InStr(1, settingsSheet.Name, ChrW$(&H8BBE) & ChrW$(&H7F6E), vbTextCompare) > 0 Or _
++           StrComp(settingsSheet.Name, "AutomationSettings", vbTextCompare) = 0 Then
++
++            lastRow = settingsSheet.Cells(settingsSheet.Rows.Count, "A").End(xlUp).Row
+             For rowIndex = 1 To lastRow
+                 If StrComp(Trim$(CStr(settingsSheet.Cells(rowIndex, "A").Value2)), _
+-                    Worksheet.name, vbTextCompare) = 0 Then
++                    worksheet.Name, vbTextCompare) = 0 Then
+
+                     IsConfiguredReportWorksheet = True
+                     Exit Function
+@@ -264,7 +264,7 @@
+ End Function
+
+ Private Function FindFieldValue( _
+-    ByVal Worksheet As Worksheet, _
++    ByVal worksheet As Worksheet, _
+     ByVal fieldName As String, _
+     ByRef locationText As String, _
+     Optional ByVal sectionStartRow As Long = 0, _
+@@ -279,12 +279,12 @@
+     Dim firstAddress As String
+     Dim sectionRows As Range
+
+-    Set searchRange = Worksheet.usedRange
++    Set searchRange = worksheet.UsedRange
+     If sectionStartRow > 0 Then
+         If sectionEndRow < sectionStartRow Then Exit Function
+
+         On Error Resume Next
+-        Set sectionRows = Worksheet.Rows( _
++        Set sectionRows = worksheet.Rows( _
+             CStr(sectionStartRow) & ":" & CStr(sectionEndRow))
+         Set searchRange = Intersect(searchRange, sectionRows)
+         On Error GoTo 0
+@@ -295,7 +295,7 @@
+         Set foundCell = Nothing
+         On Error Resume Next
+         Set foundCell = searchRange.Find(What:=CStr(labelItem), _
+-            After:=searchRange.Cells(searchRange.Cells.count), _
++            After:=searchRange.Cells(searchRange.Cells.Count), _
+             LookIn:=xlValues, LookAt:=xlWhole, SearchOrder:=xlByRows, _
+             SearchDirection:=xlNext, MatchCase:=False)
+         On Error GoTo 0
+@@ -309,7 +309,7 @@
+                     If Not candidate Is Nothing Then
+... (56 more diff lines)

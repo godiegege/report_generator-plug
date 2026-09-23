@@ -3570,7 +3570,7 @@ Private Function FindUniqueReportWorksheetByNumber( _
     ' 可见报告一张都没命中时才认隐藏报告：认出来才能按"隐藏即不需生成"跳过，
     ' 而不是报"未找到已配置的报告工作表"阻断校对与出具。
     FindUniqueReportWorksheetByNumber = _
-        FindUniqueHiddenReportWorksheetByNumber(wb, reportNumber)
+        FindHiddenReportWorksheetByNumber(wb, reportNumber)
 End Function
 
 ' matchCount 回传可见报告的命中张数（多于一张时按 2 封顶），让调用方区分
@@ -3606,29 +3606,24 @@ End Function
 ' 各流程拿到名字后按既有的可见性判断跳过（隐藏即不需生成）。
 ' 识别口径比可见报告宽——报告模板常把"报告编号"标签与编号分格填写，
 ' 只按同格文本匹配会认不出——因此同格与分格两种写法都算命中。
-Private Function FindUniqueHiddenReportWorksheetByNumber( _
+' 可见报告已确认没有命中；即使多张隐藏报告同号，本轮也都不需生成。
+' 返回首张隐藏匹配仅供调用方按可见性跳过，不用于选出待校对或出具的报告。
+Private Function FindHiddenReportWorksheetByNumber( _
     ByVal wb As Workbook, _
     ByVal reportNumber As String) As String
 
     Dim ws As Worksheet
-    Dim matchedName As String
-    Dim matchCount As Long
 
     For Each ws In wb.Worksheets
         If ws.Visible <> xlSheetVisible Then
             If Not IsExcludedPdfSheet(ws.Name) Then
                 If HiddenWorksheetHasReportNumber(ws, reportNumber) Then
-                    matchCount = matchCount + 1
-                    matchedName = ws.Name
-                    If matchCount > 1 Then Exit For
+                    FindHiddenReportWorksheetByNumber = ws.Name
+                    Exit Function
                 End If
             End If
         End If
     Next ws
-
-    If matchCount = 1 Then
-        FindUniqueHiddenReportWorksheetByNumber = matchedName
-    End If
 End Function
 
 ' 隐藏报告认号：表头区域里"报告编号"标签所在格、其合并区首格或右侧相邻格
@@ -5496,6 +5491,8 @@ Private Function CountStoredProofreadingIssues(ByVal wb As Workbook) As Long
     Next rowIndex
 End Function
 
+' 工作簿级校对入口：与手动校对、正式出具共用规则，结果写入报告校对表。
+' 调用者负责重算与界面状态；本入口不弹消息框，也不保存工作簿。
 Private Sub RunReportProofreading( _
     ByVal wb As Workbook, _
     ByRef issueLog As String, _
@@ -6295,7 +6292,10 @@ Public Function TryGetRecordSectionBoundsForReport( _
     TryGetRecordSectionBoundsForReport = True
 End Function
 
-Private Sub ScanCalibrationValidityInRecordSection( _
+' 有效期校验的区段级入口，与自动更新的 RefreshRecordDevicesForProofreading 成对：
+' 两者按 CONTEXT.md L28-36 共用同一套设备表边界，结果都写进报告校对表。
+' 本入口只登记结果行，不弹消息框、不改记录单，可单独驱动一个区段。
+Public Sub ScanCalibrationValidityInRecordSection( _
     ByVal recordWs As Worksheet, _
     ByVal startRow As Long, _
     ByVal endRow As Long, _
@@ -6613,6 +6613,171 @@ Private Function CalibrationHeaderHasEquipmentContext( _
     Next r
 End Function
 
+Public Function RunCalibrationScanBoundarySelfTests() As String
+    Dim fixture As Workbook
+    Dim recordWs As Worksheet
+    Dim failureText As String
+
+    On Error GoTo Failed
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set recordWs = fixture.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.PageSetup.PrintArea = "$A$1:$P$90"
+    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
+    recordWs.Range("A4:B4").Value = Array("DEV-BOUNDARY", "电子天平")
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2027, 1, 1)
+    recordWs.Range("P3").Value2 = "备注"
+    recordWs.Range("B80:C80").Value = Array("称重次数", 3)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 0
+
+    ' 含表头关键词的有效期文本仍是设备数据，自身及后续过期设备都必须阻断。
+    ' 留空编号让自动更新保留阻断，避免自测依赖外部查询或改写有效期。
+    recordWs.Range("A4").ClearContents
+    recordWs.Range("C4").NumberFormat = "@"
+    recordWs.Range("C4").Value2 = "有效期至2024-01-01"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+    recordWs.Range("A5:B5").Value = Array(vbNullString, "电子天平")
+    recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C5").Value = DateSerial(2024, 6, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+    recordWs.Range("C4").Value2 = "已校准，有效期至2025-06-30"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+
+    ' 2026-09-22 回归：没有日期语义的附注（“有效期见附页”）同一行左侧没有名称列，
+    ' 其下方设备取不到设备名，因此不能当作下一张表的表头把本表提前截断。
+    ' 两台过期设备让断言与“未识别到日期”这条兜底阻断（只有一条）区分开。
+    recordWs.Range("C4").Value2 = "有效期见附页"
+    recordWs.Range("B6").Value2 = "电子天平"
+    recordWs.Range("C6").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C6").Value = DateSerial(2024, 6, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+
+    recordWs.Range("A5:C6").ClearContents
+    recordWs.Range("A4").Value2 = "DEV-BOUNDARY"
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2027, 1, 1)
+
+    ' 空白间隔不代表设备表结束，窗口外的真实设备仍须提示。
+    recordWs.Range("A50:B50").Value = Array("DEV-OUTSIDE", "电子天平")
+    recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C50").Value = DateSerial(2027, 1, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 0
+    recordWs.Range("C50").NumberFormat = "@"
+    recordWs.Range("C50").Value2 = "2026-13-45"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 0
+    recordWs.Range("C50").Value2 = "9999-08-19"
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 0
+
+    ' 无设备名称或已隐藏的填写不属于本轮校对范围。
+    recordWs.Range("B50").ClearContents
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 0
+    recordWs.Range("B50").Value2 = "电子天平"
+    recordWs.Rows(50).Hidden = True
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 0
+    recordWs.Rows(50).Hidden = False
+
+    ' 后面的独立设备表由它自己的表头扫描，不算前表遗漏；它自己的过期设备仍须阻断。
+    ' 编号留空，避免自动更新为它查询计量系统。
+    recordWs.Range("A50").ClearContents
+    recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C50").Value = DateSerial(2024, 6, 1)
+    recordWs.Range("A45:C45").Value = recordWs.Range("A3:C3").Value
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+
+    ' 2026-09-22 回归：多行表头把名称列纵向合并（B86:B87“仪器名称”），有效期表头
+    ' 落在合并区的下半格。这类真表必须能开新表，否则上一张表的窗口一路延到第 88 行，
+    ' 凭空多出一条截断警告，第 88 行的设备也被记到上一张表名下。编号留空不触发查询。
+    recordWs.Range("B86:B87").Merge
+    recordWs.Range("B86").Value2 = "仪器名称"
+    recordWs.Range("C86").Value2 = "校准"
+    recordWs.Range("C87").Value2 = "有效期"
+    recordWs.Range("B88").Value2 = "电子天平"
+    recordWs.Range("C88").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C88").Value = DateSerial(2024, 6, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+
+    fixture.Close SaveChanges:=False
+    RunCalibrationScanBoundarySelfTests = "PASS"
+    Exit Function
+Failed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    On Error GoTo 0
+    RunCalibrationScanBoundarySelfTests = "FAIL: " & failureText
+End Function
+
+' 两条扫描路径都只看公开行为：自动更新看 ExecuteDeviceExpiryRefresh 返回的问题集合，
+' 有效期校验走区段级入口 ScanCalibrationValidityInRecordSection、只看写进报告校对表
+' 的结果行，不调私有扫描过程，也不断言它的内部计数（技术设计 §14）。
+' 窗口内的设备日期不再单独断言：漏掉窗口内唯一的日期会让校验登记“已找到有效期字段，
+' 但未识别到日期”这条阻断结果，漏掉过期设备会让阻断数对不上，两者都会在下面失败。
+' 2026-09-22 第五轮审查修复（零阻断用例的假阴性）：仅数警告和阻断还不够——有效期
+' 表头被漏识时，校验路径只写一条“未识别到有效期字段”的普通警告，上面的断言仍然
+' 全部通过。因此零阻断用例必须额外在结果行里找到“已核查N个有效期”这条通过行：
+' 它只在表头被识别、日期确实逐格核查过之后才会写出，漏识表头时必然缺失。
+Private Sub AssertCalibrationScanBoundaryCase( _
+    ByVal fixture As Workbook, ByVal recordWs As Worksheet, _
+    ByVal expectedWarnings As Long, ByVal expectedBlocked As Long)
+
+    Dim issues As Collection, issue As Variant, refreshWarnings As Long
+    Dim resultWs As Worksheet, outputRow As Long, issueCount As Long
+    Dim validationWarnings As Long, validationTimeouts As Long, r As Long
+    Dim issueLog As String, refreshBlocked As Long, validationBlocked As Long
+    Dim checkType As String
+    Dim checkedPassRows As Long
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    Set issues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
+        recordWs, 1, 90, "Report", "TEST-BOUNDARY", DateSerial(2026, 1, 1))
+    For Each issue In issues
+        If CStr(issue("Code")) = "CALIBRATION_SCAN_WINDOW_TRUNCATED" Then
+            refreshWarnings = refreshWarnings + 1
+        End If
+        If CLng(issue("Severity")) = 2 Then refreshBlocked = refreshBlocked + 1
+    Next issue
+    AssertProofreadingCacheCondition refreshWarnings = expectedWarnings, _
+        "自动更新扫描截断警告数错误：" & CStr(refreshWarnings)
+    AssertProofreadingCacheCondition refreshBlocked = expectedBlocked, _
+        "自动更新阻断数错误：" & CStr(refreshBlocked)
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    Set resultWs = PrepareProofreadingSheet(fixture)
+    outputRow = 5
+    ScanCalibrationValidityInRecordSection recordWs, 1, 90, _
+        "Report", "TEST-BOUNDARY", True, DateSerial(2026, 1, 1), _
+        resultWs, outputRow, issueLog, issueCount
+    For r = 5 To outputRow - 1
+        checkType = CStr(resultWs.Cells(r, "D").Value2)
+        If checkType = "CALIBRATION_SCAN_WINDOW_TRUNCATED" Then
+            validationWarnings = validationWarnings + 1
+        End If
+        If checkType = "CALIBRATION_SCAN_TIMEOUT" Then
+            validationTimeouts = validationTimeouts + 1
+        End If
+        If resultWs.Cells(r, "G").Value2 = "错误" Then
+            validationBlocked = validationBlocked + 1
+        End If
+        If resultWs.Cells(r, "G").Value2 = "通过" And _
+           InStr(CStr(resultWs.Cells(r, "F").Value2), _
+                 U("5DF2,6838,67E5")) > 0 Then
+            checkedPassRows = checkedPassRows + 1
+        End If
+    Next r
+    AssertProofreadingCacheCondition validationTimeouts = 0, _
+        "边界夹具不应扫描超时。"
+    AssertProofreadingCacheCondition validationWarnings = expectedWarnings, _
+        "有效期校验扫描截断警告数错误：" & CStr(validationWarnings)
+    AssertProofreadingCacheCondition validationBlocked = expectedBlocked, _
+        "有效期校验阻断数错误：" & CStr(validationBlocked)
+    If expectedWarnings = 0 And expectedBlocked = 0 Then
+        AssertProofreadingCacheCondition checkedPassRows >= 1, _
+            "零阻断用例缺少“已核查有效期”通过行：有效期表头可能被漏识，" & _
+            "日期未实际参与核查。"
+    End If
+End Sub
+
 Private Sub ScanCalibrationDatesFromHeader( _
     ByVal ws As Worksheet, _
     ByVal headerCell As Range, _
@@ -6639,6 +6804,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
     Dim lastCol As Long
     Dim scanLastRow As Long
     Dim scanLastCol As Long
+    Dim headerWindowTruncated As Boolean
     Dim r As Long
     Dim c As Long
 
@@ -6658,8 +6824,10 @@ Private Sub ScanCalibrationDatesFromHeader( _
         suspectRegistry, parsedExpiryCache, _
         wsResult, outputRow, issueLog, issueCount
 
-    scanLastCol = lastCol + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS
-    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
+    modDeviceExpiryRefresh.ResolveCalibrationScanWindow ws, headerCell, _
+        sectionEndRow, sectionLastCol, scanLastRow, scanLastCol, _
+        headerWindowTruncated, scanTimedOut
+    If scanTimedOut Then Exit Sub
 
     For c = lastCol + 1 To scanLastCol
         If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
@@ -6673,16 +6841,12 @@ Private Sub ScanCalibrationDatesFromHeader( _
             wsResult, outputRow, issueLog, issueCount
     Next c
 
-    scanLastRow = headerCell.Row + modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS
-    If scanLastRow > sectionEndRow Then scanLastRow = sectionEndRow
-
-    If Not scanWindowWarningAdded And _
-       (sectionLastCol > scanLastCol Or sectionEndRow > scanLastRow) Then
+    If Not scanWindowWarningAdded And headerWindowTruncated Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
             ws.Name & "!" & headerCell.Address(False, False), _
             "DOWN_ROWS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-            "; RIGHT_COLS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS), 1, _
+            "; SCAN_LAST_ROW=" & CStr(scanLastRow), 1, _
             U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
             issueLog, issueCount
         scanWindowWarningAdded = True
@@ -7225,6 +7389,24 @@ Private Function TryGetRecordDateFromCell( _
     End If
 End Function
 
+' 边界查找必须保留写错或年份越窗的设备日期，不能只把成功解析的日期视作数据行。
+' 枚举留在本模块内部，避免 VBA 动态装载时的跨模块枚举类型问题。
+Public Function IsCalibrationExpiryScanCandidate( _
+    ByVal ws As Worksheet, ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range) As Boolean
+
+    Dim expiryDate As Date
+    Dim reason As CalibrationExpiryRejectReason
+
+    If TryGetCalibrationExpiryDateForValidation( _
+        ws, expiryHeaderCell, candidateCell, expiryDate, reason) Then
+        IsCalibrationExpiryScanCandidate = True
+    Else
+        IsCalibrationExpiryScanCandidate = _
+            (reason = ceRejectParseFailed Or reason = ceRejectYearOutOfWindow)
+    End If
+End Function
+
 Public Function TryGetCalibrationExpiryDateForValidation( _
     ByVal ws As Worksheet, _
     ByVal expiryHeaderCell As Range, _
@@ -7480,6 +7662,49 @@ Private Function IsYearInProofWindow(ByVal candidate As Date) As Boolean
                           Year(candidate) <= PROOF_MAX_YEAR
 End Function
 
+' 有效期表头所在行左侧最近的一个名称列，没有则返回 0。CONTEXT.md L28 规定设备
+' 名称取有效期列前方同一表头行的“名称/设备名称/仪器名称”列——边界判定与设备
+' 名称判定必须共用这一套列定位，否则会出现“能当表头、其下却永远取不到设备名”的表。
+' 多行表头常把名称列纵向合并，表头行落在合并区的非左上角格上，直接读只会得到空串：
+' 先归位到合并区左上角，这类真表在边界判定和设备名判定里才都认得出来。
+Private Function FindEquipmentNameHeaderColumn( _
+    ByVal ws As Worksheet, _
+    ByVal headerRow As Long, _
+    ByVal searchFromColumn As Long) As Long
+
+    Dim c As Long
+    Dim headerCell As Range
+
+    For c = searchFromColumn To 1 Step -1
+        Set headerCell = ws.Cells(headerRow, c)
+        If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
+        If IsEquipmentNameHeaderText(NormalizeRecordTitleText( _
+            SafeRecordCalibrationCellText(headerCell))) Then
+            FindEquipmentNameHeaderColumn = c
+            Exit Function
+        End If
+    Next c
+End Function
+
+' 设备表边界判定：真正的设备表头在同一行左侧必须有名称列。没有名称列的“有效期”
+' 文本（如附注“有效期见附页”）即便被当成新表，其下方任何填写也取不到设备名、
+' 不会参与校准判断，只会把上一张表提前截断，因此不作为下一张表的开始。
+Public Function CalibrationHeaderHasNameColumn( _
+    ByVal ws As Worksheet, ByVal expiryHeaderCell As Range) As Boolean
+
+    Dim headerCell As Range
+
+    If ws Is Nothing Then Exit Function
+    If expiryHeaderCell Is Nothing Then Exit Function
+
+    Set headerCell = expiryHeaderCell
+    If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
+
+    CalibrationHeaderHasNameColumn = _
+        (FindEquipmentNameHeaderColumn( _
+            ws, headerCell.Row, headerCell.Column - 1) > 0)
+End Function
+
 Private Function CalibrationExpiryRowHasEquipmentName( _
     ByVal ws As Worksheet, _
     ByVal expiryHeaderCell As Range, _
@@ -7487,9 +7712,7 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
 
     Dim headerCell As Range
     Dim nameCell As Range
-    Dim firstHeaderColumn As Long
-    Dim candidateColumn As Long
-    Dim headerText As String
+    Dim nameColumn As Long
     Dim equipmentName As String
 
     If ws Is Nothing Then Exit Function
@@ -7499,23 +7722,21 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
 
     Set headerCell = expiryHeaderCell
     If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-    firstHeaderColumn = headerCell.Column
 
-    For candidateColumn = firstHeaderColumn - 1 To 1 Step -1
-        headerText = NormalizeRecordTitleText( _
-            SafeRecordCalibrationCellText( _
-                ws.Cells(headerCell.Row, candidateColumn)))
-
-        If IsEquipmentNameHeaderText(headerText) Then
-            Set nameCell = ws.Cells(candidateCell.Row, candidateColumn)
-            If nameCell.MergeCells Then Set nameCell = nameCell.MergeArea.Cells(1, 1)
-            equipmentName = Trim$(SafeRecordCalibrationCellText(nameCell))
-            If equipmentName <> vbNullString Then
-                CalibrationExpiryRowHasEquipmentName = True
-                Exit Function
-            End If
+    ' 同一表头行可能有多个名称列（如“名称”与“仪器名称”并存）：最近的一列在本行
+    ' 为空时继续向左找，保持“任一名称列填了就算有设备名”的原有口径。
+    nameColumn = FindEquipmentNameHeaderColumn( _
+        ws, headerCell.Row, headerCell.Column - 1)
+    Do While nameColumn > 0
+        Set nameCell = ws.Cells(candidateCell.Row, nameColumn)
+        If nameCell.MergeCells Then Set nameCell = nameCell.MergeArea.Cells(1, 1)
+        equipmentName = Trim$(SafeRecordCalibrationCellText(nameCell))
+        If equipmentName <> vbNullString Then
+            CalibrationExpiryRowHasEquipmentName = True
+            Exit Function
         End If
-    Next candidateColumn
+        nameColumn = FindEquipmentNameHeaderColumn(ws, headerCell.Row, nameColumn - 1)
+    Loop
 End Function
 
 Private Function IsEquipmentNameHeaderText( _
@@ -11033,6 +11254,23 @@ Private Function ExtractReportNumberToken( _
     End If
 End Function
 
+' 图片识别确认写入（modArkImageMapping）用：目标工作表是设置页登记的报告页时，
+' 按出具口径返回该页的报告编号；不是报告页（如可承载多份报告的记录单）返回空串，
+' 由调用方要求人工填写。报告页表内编号与设置引用不一致时照原样抛错。
+Public Function GetConfiguredReportNumberForSheet( _
+    ByVal wb As Workbook, _
+    ByVal sheetName As String) As String
+
+    Dim reportItem As Variant
+
+    For Each reportItem In GetConfiguredReportSheets(wb)
+        If StrComp(CStr(reportItem(0)), sheetName, vbTextCompare) = 0 Then
+            GetConfiguredReportNumberForSheet = CStr(reportItem(1))
+            Exit Function
+        End If
+    Next reportItem
+End Function
+
 Private Function IsConfiguredReportSheetName( _
     ByVal wb As Workbook, _
     ByVal sheetName As String) As Boolean
@@ -13760,6 +13998,8 @@ Private Sub EnsureQueryCredentialUi(ByVal ws As Worksheet)
         U("8D26,53F7,5B58,5165,51ED,636E,7BA1,7406,5668"), "SaveQueryCredentialFromSettings"
     AddPanelButton ws, "G9", QUERY_CRED_CHECK_BUTTON, _
         U("68C0,67E5,8FDE,63A5"), "CheckCalibrationBridgeStatus"
+    ApplySettingsActionButtonTextStyle ws.Buttons(QUERY_CRED_SAVE_BUTTON)
+    ApplySettingsActionButtonTextStyle ws.Buttons(QUERY_CRED_CHECK_BUTTON)
 
     With ws.Range(QUERY_CRED_STATUS_CELL)
         .HorizontalAlignment = xlLeft
@@ -14502,7 +14742,8 @@ Public Sub RefreshAllExternalLinks()
 
         .Range("A4:M4").Value = Array( _
             U("5E8F,53F7"), U("94FE,63A5,7C7B,578B"), U("5F53,524D,6E90,5B8C,6574,8DEF,5F84"), U("5F53,524D,6E90,6587,4EF6,540D"), _
-            U("5904,7406,65B9,5F0F"), U("65B0,6E90,5B8C,6574,8DEF,5F84"), U("65B0,6E90,6587,4EF6,540D"), U("5F15,7528,6B21,6570"), _
+            U("5904,7406,65B9,5F0F"), U("65B0,6E90,5B8C,6574,8DEF,5F84"), _
+            U("65B0,6E90,6587,4EF6,8DEF,5F84"), U("5F15,7528,6B21,6570"), _
             U("4E3B,8981,5F15,7528,4F4D,7F6E,FF08,6700,591A,0032,0030,5904,FF09"), U("6821,9A8C,72B6,6001"), U("5907,6CE8"), U("9009,62E9,65B0,6E90"), _
             U("6E05,9664"))
     End With
@@ -14678,6 +14919,9 @@ Private Sub SaveExistingLinkMappings( _
             ' becomes Keep, so only explicitly selected links are replaced.
             If actionText = U("66FF,6362") And newSource = vbNullString Then
                 actionText = U("4FDD,7559")
+            ElseIf actionText = U("66FF,6362") And _
+                   IsCompletedLinkMappingSource(oldSource, newSource) Then
+                actionText = U("4FDD,7559")
             End If
 
             mapKey = LinkMappingKey(linkType, oldSource)
@@ -14722,7 +14966,7 @@ Private Sub FormatLinkMapSheet(ByVal ws As Worksheet, ByVal lastRow As Long)
     Dim borderLastRow As Long
 
     ' Keep the full link data in hidden columns, but show only the fields
-    ' needed for normal operation: sequence, old file, action, new file,
+    ' needed for normal operation: sequence, old file, action, new source path,
     ' validation status and the file-picker button.
     With ws.Range("A4:M4")
         .Font.Bold = True
@@ -14755,7 +14999,7 @@ Private Sub FormatLinkMapSheet(ByVal ws As Worksheet, ByVal lastRow As Long)
     ws.Columns("A").ColumnWidth = 6
     ws.Columns("D").ColumnWidth = 38
     ws.Columns("E").ColumnWidth = 11
-    ws.Columns("G").ColumnWidth = 38
+    ws.Columns("G").ColumnWidth = 65
     ws.Columns("J").ColumnWidth = 18
     ws.Columns("L").ColumnWidth = 14
     ws.Columns("M").ColumnWidth = 14
@@ -14845,6 +15089,15 @@ Private Sub DeletePanelActionButtons(ByVal ws As Worksheet)
         End If
     Next i
     On Error GoTo 0
+End Sub
+
+' 设置页的三个操作按钮统一文字样式，不改变其他面板按钮的默认字号。
+Public Sub ApplySettingsActionButtonTextStyle(ByVal buttonObject As Object)
+    With buttonObject.Font
+        .Name = U("5B8B,4F53")
+        .Size = 11
+        .Bold = True
+    End With
 End Sub
 
 Private Sub AddPanelButton( _
@@ -15030,16 +15283,26 @@ ErrorHandler:
     MsgBox U("6E05,9664,65B0,6E90,5931,8D25,FF1A") & Err.Description, vbCritical
 End Sub
 
-Private Sub SetLinkMappingRowSource( _
+' Return True only when the selected file is a replacement source.
+Private Function SetLinkMappingRowSource( _
     ByVal ws As Worksheet, _
     ByVal rowIndex As Long, _
-    ByVal newSource As String)
+    ByVal newSource As String) As Boolean
+
+    If IsCompletedLinkMappingSource(CStr(ws.Cells(rowIndex, "C").Value2), newSource) Then
+        ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+        ws.Cells(rowIndex, "F").Value2 = Trim$(CStr(ws.Cells(rowIndex, "C").Value2))
+        SetLinkMapHyperlinkCell ws, rowIndex, CStr(ws.Cells(rowIndex, "F").Value2)
+        ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(U("4FDD,7559"), vbNullString)
+        Exit Function
+    End If
 
     ws.Cells(rowIndex, "E").Value = U("66FF,6362")
     ws.Cells(rowIndex, "F").Value = newSource
     SetLinkMapHyperlinkCell ws, rowIndex, newSource
     ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(U("66FF,6362"), newSource)
-End Sub
+    SetLinkMappingRowSource = True
+End Function
 
 Private Sub SetLinkMapHyperlinkCell( _
     ByVal ws As Worksheet, _
@@ -15047,7 +15310,6 @@ Private Sub SetLinkMapHyperlinkCell( _
     ByVal sourcePath As String)
 
     Dim targetCell As Range
-    Dim displayName As String
 
     Set targetCell = ws.Cells(rowIndex, "G")
     sourcePath = Trim$(sourcePath)
@@ -15061,18 +15323,16 @@ Private Sub SetLinkMapHyperlinkCell( _
         Exit Sub
     End If
 
-    displayName = LinkSourceFileName(sourcePath)
-    If displayName = vbNullString Then displayName = sourcePath
-    targetCell.Value = displayName
+    targetCell.NumberFormat = "@"
+    targetCell.Value2 = sourcePath
 
     ' A long or unusual path can exceed Excel's hyperlink limits. The full
-    ' path remains safely stored in hidden column F even if hyperlink creation
-    ' is unavailable, so saving the mapping is never blocked by display logic.
+    ' path remains visible in G and stored in F if hyperlink creation fails.
     On Error Resume Next
     ws.Hyperlinks.Add _
         Anchor:=targetCell, _
         Address:=sourcePath, _
-        TextToDisplay:=displayName
+        TextToDisplay:=sourcePath
     On Error GoTo 0
 End Sub
 
@@ -15140,10 +15400,38 @@ Private Sub RebaseLinkMappingRowToCurrentSource( _
     ws.Cells(rowIndex, "C").Value = currentSource
     ws.Cells(rowIndex, "D").Value = LinkSourceFileName(currentSource)
     ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
-    ws.Cells(rowIndex, "F").ClearContents
-    ClearLinkMapHyperlinkCell ws, rowIndex
-    ws.Cells(rowIndex, "J").Value = U("5F53,524D,6E90,5DF2,540C,6B65,FF0C,53EF,7EE7,7EED,9009,62E9,65B0,6E90")
+    ws.Cells(rowIndex, "F").Value2 = currentSource
+    SetLinkMapHyperlinkCell ws, rowIndex, currentSource
+    ws.Cells(rowIndex, "J").Value = _
+        U("5F53,524D,6E90,5DF2,540C,6B65,FF0C,53EF,7EE7,7EED,9009,62E9,65B0,6E90")
 End Sub
+
+Private Function IsCompletedLinkMappingSource( _
+    ByVal currentSource As String, _
+    ByVal displayedSource As String) As Boolean
+
+    If Trim$(displayedSource) = vbNullString Then Exit Function
+    IsCompletedLinkMappingSource = StrComp( _
+        NormalizeLinkText(currentSource), NormalizeLinkText(displayedSource), _
+        vbTextCompare) = 0
+End Function
+
+Private Function RestoreCompletedLinkMappingAsKeep( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByRef actionText As String, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As Boolean
+
+    If actionText <> U("66FF,6362") Then Exit Function
+    If Not IsCompletedLinkMappingSource(oldSource, newSource) Then Exit Function
+
+    ' A completed row displays its current source in F. Selecting Replace
+    ' without choosing another file leaves the completed mapping as Keep.
+    actionText = U("4FDD,7559")
+    ws.Cells(rowIndex, "E").Value = actionText
+    RestoreCompletedLinkMappingAsKeep = True
+End Function
 
 Private Function SynchronizeCompletedLinkMappingRow( _
     ByVal wb As Workbook, _
@@ -15274,6 +15562,7 @@ Private Sub PrepareExternalLinkMappingsForAutomaticSave(ByVal wb As Workbook)
         If oldSource <> vbNullString Then
             actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
             newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            RestoreCompletedLinkMappingAsKeep ws, rowIndex, actionText, oldSource, newSource
 
             If actionText = U("66FF,6362") Then
                 If newSource <> vbNullString Then
@@ -15283,8 +15572,12 @@ Private Sub PrepareExternalLinkMappingsForAutomaticSave(ByVal wb As Workbook)
                 End If
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
             ElseIf actionText = U("4FDD,7559") Then
-                ws.Cells(rowIndex, "F").ClearContents
-                ClearLinkMapHyperlinkCell ws, rowIndex
+                If IsCompletedLinkMappingSource(oldSource, newSource) Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, vbNullString)
             Else
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
@@ -15529,6 +15822,7 @@ Public Sub SaveExternalLinkMappings()
     Dim oldSource As String
     Dim newSource As String
     Dim savedCount As Long
+    Dim restoredCount As Long
     Dim missingCount As Long
     Dim details As String
     Dim messageText As String
@@ -15559,6 +15853,10 @@ Public Sub SaveExternalLinkMappings()
         If oldSource <> vbNullString Then
             actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
             newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            If RestoreCompletedLinkMappingAsKeep( _
+                ws, rowIndex, actionText, oldSource, newSource) Then
+                restoredCount = restoredCount + 1
+            End If
 
             If actionText = U("66FF,6362") Then
                 If newSource <> vbNullString Then
@@ -15573,8 +15871,12 @@ Public Sub SaveExternalLinkMappings()
                         U("884C,FF1A,5DF2,9009,62E9,201C,66FF,6362,201D,FF0C,4F46,672A,6307,5B9A,65B0,6E90,6587,4EF6,3002")
                 End If
             ElseIf actionText = U("4FDD,7559") Then
-                ws.Cells(rowIndex, "F").ClearContents
-                ClearLinkMapHyperlinkCell ws, rowIndex
+                If IsCompletedLinkMappingSource(oldSource, newSource) Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, vbNullString)
             Else
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
@@ -15585,7 +15887,7 @@ Public Sub SaveExternalLinkMappings()
     Application.ScreenUpdating = oldScreenUpdating
     stateCaptured = False
 
-    If savedCount = 0 Then
+    If savedCount = 0 And restoredCount = 0 Then
         messageText = U("6CA1,6709,53EF,4FDD,5B58,7684,5916,90E8,94FE,63A5,8BBE,7F6E,3002,8BF7,5148,9009,62E9,66FF,6362,6587,4EF6,3002")
         If missingCount > 0 And Trim$(details) <> vbNullString Then
             messageText = messageText & vbCrLf & vbCrLf & details
@@ -15609,7 +15911,8 @@ Public Sub SaveExternalLinkMappings()
     Err.Clear
     On Error GoTo ErrorHandler
 
-    messageText = U("5DF2,4FDD,5B58,5916,90E8,94FE,63A5,8BBE,7F6E,6570,FF1A") & CStr(savedCount)
+    messageText = U("5DF2,4FDD,5B58,5916,90E8,94FE,63A5,8BBE,7F6E,6570,FF1A") & _
+                  CStr(savedCount + restoredCount)
 
     If missingCount > 0 Then
         messageText = messageText & vbCrLf & _
@@ -15756,6 +16059,7 @@ Public Sub ChooseNewSourceForSelectedLinks()
     Dim newSource As String
     Dim rowIndex As Long
     Dim changedRows As Object
+    Dim replacementCount As Long
 
     If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
         MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
@@ -15788,14 +16092,17 @@ Public Sub ChooseNewSourceForSelectedLinks()
                Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
 
                 If Not changedRows.Exists(CStr(rowIndex)) Then
-                    SetLinkMappingRowSource ws, rowIndex, newSource
-                    changedRows(CStr(rowIndex)) = True
+                    changedRows(CStr(rowIndex)) = _
+                        SetLinkMappingRowSource(ws, rowIndex, newSource)
+                    If changedRows(CStr(rowIndex)) Then _
+                        replacementCount = replacementCount + 1
                 End If
             End If
         Next rowRange
     Next area
 
-    MsgBox U("5DF2,4E3A,0020") & changedRows.Count & U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,3002"), vbInformation
+    MsgBox U("5DF2,4E3A,0020") & replacementCount & _
+           U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,3002"), vbInformation
 End Sub
 
 '--------------------------------------------------------------------
@@ -15846,8 +16153,11 @@ Public Sub ChooseSourcesForAllReplacementRows()
                     U("8BF7,9009,62E9,201C") & currentFile & U("201D,5BF9,5E94,7684,65B0,6E90,6587,4EF6"))
 
                 If newSource <> vbNullString Then
-                    SetLinkMappingRowSource ws, rowIndex, newSource
-                    selectedCount = selectedCount + 1
+                    If SetLinkMappingRowSource(ws, rowIndex, newSource) Then
+                        selectedCount = selectedCount + 1
+                    Else
+                        keptCount = keptCount + 1
+                    End If
                 Else
                     ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
                     ws.Cells(rowIndex, "F").ClearContents
@@ -19281,6 +19591,7 @@ Private Function ValidateAllLinkMappings( _
         If oldSource <> vbNullString Then
             actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
             newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            RestoreCompletedLinkMappingAsKeep ws, rowIndex, actionText, oldSource, newSource
 
             If actionText <> U("66FF,6362") And actionText <> U("4FDD,7559") Then
                 AppendLog validationLog, _
@@ -19296,10 +19607,17 @@ Private Function ValidateAllLinkMappings( _
                 End If
             End If
 
-            If newSource <> vbNullString Then
+            If actionText = U("66FF,6362") And newSource <> vbNullString Then
                 SetLinkMapHyperlinkCell ws, rowIndex, newSource
-            Else
+            ElseIf actionText = U("66FF,6362") Then
                 ClearLinkMapHyperlinkCell ws, rowIndex
+            ElseIf actionText = U("4FDD,7559") Then
+                If IsCompletedLinkMappingSource(oldSource, newSource) Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
             End If
             ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
         End If
@@ -20617,9 +20935,15 @@ Private Sub WriteCustomLinkCheckSheet( _
             ws.Cells(outputRow, "A").Value = mapWs.Cells(rowIndex, "A").Value
             ws.Cells(outputRow, "B").Value = mapWs.Cells(rowIndex, "E").Value
             ws.Cells(outputRow, "C").Value = mapWs.Cells(rowIndex, "D").Value
-            ws.Cells(outputRow, "D").Value = mapWs.Cells(rowIndex, "G").Value
+            If CStr(mapWs.Cells(rowIndex, "E").Value2) = U("66FF,6362") And _
+               Not IsCompletedLinkMappingSource( _
+                   CStr(mapWs.Cells(rowIndex, "C").Value2), _
+                   CStr(mapWs.Cells(rowIndex, "F").Value2)) Then
+                ws.Cells(outputRow, "D").Value = _
+                    LinkSourceFileName(CStr(mapWs.Cells(rowIndex, "F").Value2))
+                ws.Cells(outputRow, "F").Value = mapWs.Cells(rowIndex, "F").Value
+            End If
             ws.Cells(outputRow, "E").Value = mapWs.Cells(rowIndex, "J").Value
-            ws.Cells(outputRow, "F").Value = mapWs.Cells(rowIndex, "F").Value
             outputRow = outputRow + 1
         End If
     Next rowIndex

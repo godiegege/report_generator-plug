@@ -1,0 +1,15 @@
+{
+  "output": "C:\\Users\\lyb\\Desktop\\19753-2024混动报告-19753-2024-WLTC-20260901-新模块-有效期修复.xlsm",
+  "original_sha256": "e9f37b0052bb1deb847f828cff110e4d7b91535486b39263e66179c98fa13886",
+  "output_sha256": "f5e099031b319ed7b4b9ec66989e788c483e8e2566fc1cd42d5d9c1c31d8ea3a",
+  "changed_parts": [
+    "xl/vbaProject.bin"
+  ],
+  "changed_modules": [
+    "modDeviceExpiryRefresh",
+    "modEmissionReportCore"
+  ],
+  "matches_repository": true,
+  "other_parts_identical": true,
+  "module_count": 41
+}

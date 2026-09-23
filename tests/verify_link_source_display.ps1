@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $tempDir = Join-Path $env:TEMP ("link-source-probe-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tempDir | Out-Null
@@ -210,32 +210,6 @@ End Sub
     Write-Output $result
     if ($result -ne 'PASS') { throw $result }
 
-    $menuProbe = @'
-Public Function RunImagePanelOrderProbe() As String
-    Dim unrelated As Worksheet
-    Dim panel As Worksheet
-    Dim linkMap As Worksheet
-
-    On Error GoTo Failed
-    Set unrelated = ThisWorkbook.Worksheets.Add
-    unrelated.Name = "结果识别"
-    Set panel = modArkImageResults.ImageResultPanel(ThisWorkbook)
-    If panel.Name <> "结果识别_1" Then Err.Raise 2891, , "panel collision"
-    ArrangeWorkflowSheetOrder
-    Set linkMap = ThisWorkbook.Worksheets("链接替换设置")
-    If panel.Index <> linkMap.Index + 1 Then Err.Raise 2892, , "panel order"
-    RunImagePanelOrderProbe = "PASS"
-    Exit Function
-Failed:
-    RunImagePanelOrderProbe = "FAIL: " & Err.Description
-End Function
-'@
-    $menu = $book.VBProject.VBComponents.Item('modEmissionReportMenu').CodeModule
-    $menu.AddFromString($menuProbe)
-    $panelResult = [string]$excel.Run(
-        "'$($book.Name)'!modEmissionReportMenu.RunImagePanelOrderProbe")
-    Write-Output $panelResult
-    if ($panelResult -ne 'PASS') { throw $panelResult }
     if (-not (Test-Path $dialogLog) -or
         (Get-Content $dialogLog -Raw) -notmatch '已保存外部链接设置数') {
         throw 'Manual save dialog was not observed'

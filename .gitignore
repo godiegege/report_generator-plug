@@ -45,3 +45,10 @@ __pycache__/
 .scratch/**/fixed-modules/
 .scratch/**/old-modules/
 .scratch/**/*.workbook.bas
+
+# Local RDE report references are kept on disk but excluded from commits.
+# Keep the source PDF; archiving it is a separate decision.
+NONAME.pdf
+pdf_text.txt
+tables_p2_p9.txt
+RDE结果提取_Test883.md

@@ -14,6 +14,13 @@ Private Const PDF_MARKER As String = "ER92_PDF_STAGE_V4"
 Private Const PDF_BUTTON_PREFIX As String = "ER88_PDFBTN_"
 Private Const PROOF_BUTTON_NAME As String = "ER88_ACTION_PROOFREAD"
 Private Const MARKER_CELL As String = "XFD1"
+Private Const RETIRED_PANEL_MARKER As String = "ER_ARK_IMAGE_PANEL_V1"
+Private Const RETIRED_REVIEW_MARKER As String = "ER_ARK_IMAGE_REVIEW_V1"
+' Buttons only. ER_ARK_SOURCE_IMAGE is the review sheet's source evidence and must stay.
+Private Const RETIRED_BUTTON_LIST As String = _
+    "ER_ARK_SELECT,ER_ARK_EXTRACT,ER_ARK_API_KEY,ER_ARK_APPLY"
+Private Const RETIRED_PROCEDURE_LIST As String = _
+    "SelectResultFile,ExtractResultFile,SetResultApiKey,ApplyReviewedImageResults"
 Private mBusy As Boolean
 
 Private Function U(ByVal hexUnits As String) As String
@@ -104,8 +111,8 @@ Private Sub PrepareWorkflowSheets()
     ThisWorkbook.Activate
 
     RemoveLegacyConsoleSheets
+    CleanRetiredResultRecognitionForWorkflow
     modEmissionReportCore.PrepareWorkflowInteractionSheets
-    modArkImageResults.EnsureImageResultPanel
     modEnergyParameterExport.EnsureEnergyParameterButton
     EnsurePdfGenerationSheet
     EnsureProofreadingActionButton
@@ -562,7 +569,6 @@ Private Sub ArrangeWorkflowSheetOrder()
     names = Array( _
         U("81EA,52A8,5316,8BBE,7F6E"), _
         U("94FE,63A5,66FF,6362,8BBE,7F6E"), _
-        U("7ED3,679C,8BC6,522B"), _
         U("7167,7247,63D2,5165,8BBE,7F6E"), _
         U("62A5,544A,6821,5BF9"), _
         U("751F,6210,0050,0044,0046"), _
@@ -571,11 +577,7 @@ Private Sub ArrangeWorkflowSheetOrder()
     On Error GoTo SafeExit
 
     For i = LBound(names) To UBound(names)
-        If CStr(names(i)) = U("7ED3,679C,8BC6,522B") Then
-            Set ws = modArkImageResults.ImageResultPanel(ThisWorkbook)
-        Else
-            Set ws = GetWorksheetIfExists(CStr(names(i)))
-        End If
+        Set ws = GetWorksheetIfExists(CStr(names(i)))
         If Not ws Is Nothing Then
             If previousWs Is Nothing Then
                 If ws.Index <> 1 Then ws.Move Before:=ThisWorkbook.Worksheets(1)
@@ -591,12 +593,8 @@ SafeExit:
 End Sub
 
 Private Sub ApplyWorkflowTabHints()
-    Dim resultPanel As Worksheet
-
     SetTabColorIfExists U("81EA,52A8,5316,8BBE,7F6E"), RGB(91, 155, 213)
     SetTabColorIfExists U("94FE,63A5,66FF,6362,8BBE,7F6E"), RGB(91, 155, 213)
-    Set resultPanel = modArkImageResults.ImageResultPanel(ThisWorkbook)
-    resultPanel.Tab.Color = RGB(91, 155, 213)
     SetTabColorIfExists U("7167,7247,63D2,5165,8BBE,7F6E"), RGB(112, 173, 71)
     SetTabColorIfExists U("62A5,544A,6821,5BF9"), RGB(255, 192, 0)
     SetTabColorIfExists U("751F,6210,0050,0044,0046"), RGB(31, 78, 121)
@@ -652,6 +650,190 @@ FatalError:
                   CStr(Err.Number) & " - " & Err.Description
     Resume SafeExit
 End Sub
+
+' Retired objects are identified by their original markers and macro owner.
+' The importer calls this before saving and treats any warning as a failed migration.
+Public Function MigrateRetiredResultRecognition() As String
+    Dim warningText As String
+
+    On Error GoTo Failed
+    RemoveRetiredResultRecognitionSheets warningText
+    If Len(warningText) > 0 Then
+        MigrateRetiredResultRecognition = "ERROR: " & warningText
+    Else
+        MigrateRetiredResultRecognition = "OK"
+    End If
+    Exit Function
+Failed:
+    MigrateRetiredResultRecognition = "ERROR: " & CStr(Err.Number) & " - " & Err.Description
+End Function
+
+' Workflow entry: a sheet that cannot be cleaned is reported but does not block preparation.
+Private Sub CleanRetiredResultRecognitionForWorkflow()
+    Dim warningText As String
+
+    RemoveRetiredResultRecognitionSheets warningText
+    If Len(warningText) > 0 Then
+        MsgBox U("65E7,7ED3,679C,8BC6,522B,9875,9762,6E05,7406,672A,5168,90E8,5B8C,6210,FF1A") & _
+               vbCrLf & warningText, vbExclamation
+    End If
+End Sub
+
+' Per-sheet failures are appended to warningText and the remaining sheets are still processed.
+Private Sub RemoveRetiredResultRecognitionSheets(ByRef warningText As String)
+    Dim i As Long
+    Dim buttonNames As Object
+    Dim procedureNames As Object
+    Dim oldDisplayAlerts As Boolean
+    Dim stateCaptured As Boolean
+
+    On Error GoTo FatalError
+    Set buttonNames = SplitToSet(RETIRED_BUTTON_LIST)
+    Set procedureNames = SplitToSet(RETIRED_PROCEDURE_LIST)
+    oldDisplayAlerts = Application.DisplayAlerts
+    stateCaptured = True
+    Application.DisplayAlerts = False
+
+    For i = ThisWorkbook.Worksheets.Count To 1 Step -1
+        TryRemoveRetiredFromSheet ThisWorkbook.Worksheets(i), buttonNames, procedureNames, _
+                                  warningText
+    Next i
+
+SafeExit:
+    On Error Resume Next
+    If stateCaptured Then Application.DisplayAlerts = oldDisplayAlerts
+    On Error GoTo 0
+    Exit Sub
+
+FatalError:
+    warningText = warningText & IIf(Len(warningText) > 0, vbCrLf, vbNullString) & _
+                  CStr(Err.Number) & " - " & Err.Description
+    Resume SafeExit
+End Sub
+
+' The marked panel is generated content. Review sheets keep their audit trail and marker.
+Private Sub TryRemoveRetiredFromSheet(ByVal ws As Worksheet, _
+                                      ByVal buttonNames As Object, _
+                                      ByVal procedureNames As Object, _
+                                      ByRef warningText As String)
+    Dim markerValue As String
+    Dim sheetName As String
+
+    On Error Resume Next
+    sheetName = ws.Name
+    markerValue = CStr(ws.Range(MARKER_CELL).Value2)
+    Err.Clear
+    On Error GoTo SheetError
+
+    If StrComp(markerValue, RETIRED_PANEL_MARKER, vbTextCompare) = 0 Then
+        If ThisWorkbook.Worksheets.Count <= 1 Then
+            Err.Raise vbObjectError + 2911, "TryRemoveRetiredFromSheet", _
+                      "Cannot delete the only worksheet."
+        End If
+        ws.Delete
+    Else
+        TryRemoveRetiredButtons ws, _
+            StrComp(markerValue, RETIRED_REVIEW_MARKER, vbTextCompare) = 0, _
+            buttonNames, procedureNames
+    End If
+    Exit Sub
+
+SheetError:
+    warningText = warningText & IIf(Len(warningText) > 0, vbCrLf, vbNullString) & _
+                  sheetName & ": " & CStr(Err.Number) & " - " & Err.Description
+    Err.Clear
+End Sub
+
+' Build a case-insensitive set from a comma-separated list.
+Private Function SplitToSet(ByVal items As String) As Object
+    Dim parts As Variant
+    Dim i As Long
+    Dim result As Object
+
+    Set result = CreateObject("Scripting.Dictionary")
+    result.CompareMode = 1
+    parts = Split(items, ",")
+    For i = LBound(parts) To UBound(parts)
+        If Len(Trim$(CStr(parts(i)))) > 0 Then
+            result(Trim$(CStr(parts(i)))) = True
+        End If
+    Next i
+    Set SplitToSet = result
+End Function
+
+Private Sub TryRemoveRetiredButtons(ByVal ws As Worksheet, _
+                                    ByVal isReview As Boolean, _
+                                    ByVal buttonNames As Object, _
+                                    ByVal procedureNames As Object)
+    Dim shape As Object
+    Dim shapeName As Variant
+    Dim shapeNames As Collection
+    Dim actionText As String
+
+    Set shapeNames = New Collection
+    For Each shape In ws.Shapes
+        actionText = vbNullString
+        On Error Resume Next
+        actionText = CStr(shape.OnAction)
+        Err.Clear
+        On Error GoTo 0
+        If IsRetiredQualifiedAction(actionText) Or _
+           (buttonNames.Exists(shape.Name) And IsRetiredModuleMacro(actionText)) Then
+            shapeNames.Add shape.Name
+        ElseIf isReview And buttonNames.Exists(shape.Name) Then
+            ' Shapes without an action (such as the source image) are never matched here.
+            If IsOwnWorkbookAction(actionText) And _
+               procedureNames.Exists(BareProcedureName(actionText)) Then
+                shapeNames.Add shape.Name
+            End If
+        End If
+    Next shape
+
+    For Each shapeName In shapeNames
+        ws.Shapes(CStr(shapeName)).Delete
+    Next shapeName
+End Sub
+
+Private Function IsRetiredQualifiedAction(ByVal actionText As String) As Boolean
+    IsRetiredQualifiedAction = IsOwnWorkbookAction(actionText) And _
+                               IsRetiredModuleMacro(actionText)
+End Function
+
+' True when the action has no workbook qualifier or names this workbook.
+Private Function IsOwnWorkbookAction(ByVal actionText As String) As Boolean
+    Dim position As Long
+    Dim ownerName As String
+
+    position = InStrRev(actionText, "!")
+    If position > 0 Then
+        ownerName = Left$(actionText, position - 1)
+        If Left$(ownerName, 1) = "'" And Right$(ownerName, 1) = "'" Then
+            ownerName = Replace(Mid$(ownerName, 2, Len(ownerName) - 2), "''", "'")
+        End If
+        If InStrRev(ownerName, "\") > 0 Then
+            ownerName = Mid$(ownerName, InStrRev(ownerName, "\") + 1)
+        End If
+        If StrComp(ownerName, ThisWorkbook.Name, vbTextCompare) <> 0 Then Exit Function
+    End If
+    IsOwnWorkbookAction = True
+End Function
+
+Private Function IsRetiredModuleMacro(ByVal actionText As String) As Boolean
+    Dim macroName As String
+
+    macroName = Mid$(actionText, InStrRev(actionText, "!") + 1)
+    IsRetiredModuleMacro = _
+        LCase$(Left$(macroName, Len("modArkImageResults."))) = "modarkimageresults." Or _
+        LCase$(Left$(macroName, Len("modArkImageMapping."))) = "modarkimagemapping."
+End Function
+
+' "'Book.xlsm'!Procedure" -> "Procedure"; module-qualified actions return an empty string.
+Private Function BareProcedureName(ByVal actionText As String) As String
+    Dim macroName As String
+
+    macroName = Mid$(actionText, InStrRev(actionText, "!") + 1)
+    If InStr(1, macroName, ".") = 0 Then BareProcedureName = macroName
+End Function
 
 Private Sub TryRemoveLegacyConsoleSheet(ByVal ws As Worksheet, ByRef warningText As String)
     Dim markerValue As String

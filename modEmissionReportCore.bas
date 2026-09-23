@@ -11254,23 +11254,6 @@ Private Function ExtractReportNumberToken( _
     End If
 End Function
 
-' 图片识别确认写入（modArkImageMapping）用：目标工作表是设置页登记的报告页时，
-' 按出具口径返回该页的报告编号；不是报告页（如可承载多份报告的记录单）返回空串，
-' 由调用方要求人工填写。报告页表内编号与设置引用不一致时照原样抛错。
-Public Function GetConfiguredReportNumberForSheet( _
-    ByVal wb As Workbook, _
-    ByVal sheetName As String) As String
-
-    Dim reportItem As Variant
-
-    For Each reportItem In GetConfiguredReportSheets(wb)
-        If StrComp(CStr(reportItem(0)), sheetName, vbTextCompare) = 0 Then
-            GetConfiguredReportNumberForSheet = CStr(reportItem(1))
-            Exit Function
-        End If
-    Next reportItem
-End Function
-
 Private Function IsConfiguredReportSheetName( _
     ByVal wb As Workbook, _
     ByVal sheetName As String) As Boolean

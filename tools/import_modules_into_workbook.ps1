@@ -13,6 +13,14 @@
     -IncludeSelfTests     同时导入 *SelfTest 模块
     -SkipLocalCredential  不导入 modQueryCredentialLocal.bas
     -NoVerify             导入后不调用凭据/脚本来源诊断函数
+    -KeepRetiredApiKey    保留已退役结果识别功能存下的 API Key 凭据（默认保存成功后删除）
+
+Legacy workbook upgrades remove only the five explicitly retired modules:
+modArkImageResults, modArkImageMapping, modArkFileText, modArkJson, and
+modArkResultTextScript. The migration macro then removes marked panels and
+retired buttons while preserving review sheets, their source images and audit trails.
+After a successful save, the retired API Key credential (EmissionReport_LlmApiKey)
+is deleted from Windows Credential Manager unless -KeepRetiredApiKey is given.
 
 前提：Excel 信任中心已勾选"信任对 VBA 工程对象模型的访问"。
 #>
@@ -21,7 +29,8 @@ param(
     [string]$Output = '',
     [switch]$IncludeSelfTests,
     [switch]$SkipLocalCredential,
-    [switch]$NoVerify
+    [switch]$NoVerify,
+    [switch]$KeepRetiredApiKey
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +43,17 @@ if ($acp -ne 936) {
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Source = (Resolve-Path -LiteralPath $Source).Path
+
+# Remove only these retired modules, never modules absent from the repository.
+$retiredModuleNames = @(
+    'modArkImageResults',
+    'modArkImageMapping',
+    'modArkFileText',
+    'modArkJson',
+    'modArkResultTextScript'
+)
+# 已退役的结果识别功能把大模型 API Key 存在这个 Windows 通用凭据里。
+$retiredApiKeyTarget = 'EmissionReport_LlmApiKey'
 if ($Output -eq '') {
     $Output = Join-Path (Split-Path -Parent $Source) `
         ([IO.Path]::GetFileNameWithoutExtension($Source) + '-新模块.xlsm')
@@ -107,15 +127,22 @@ try {
         $wanted[$item.Name] = $true
     }
 
-    # 先收集再移除，避免在枚举中修改集合
+    # Replace modules with matching source names and remove the explicit retired set.
+    # Collect first to avoid modifying the collection during enumeration.
     $toRemove = @()
     foreach ($component in $components) {
-        if ($wanted.ContainsKey($component.Name) -and ($component.Type -eq 1 -or $component.Type -eq 2)) {
+        if (($wanted.ContainsKey($component.Name) -or
+             $retiredModuleNames -contains $component.Name) -and
+            ($component.Type -eq 1 -or $component.Type -eq 2)) {
             $toRemove += $component
         }
     }
     foreach ($component in $toRemove) {
-        Write-Host ("remove  {0}" -f $component.Name)
+        if (-not $wanted.ContainsKey($component.Name)) {
+            Write-Host ("retire   {0}" -f $component.Name)
+        } else {
+            Write-Host ("remove  {0}" -f $component.Name)
+        }
         $components.Remove($component)
     }
 
@@ -129,6 +156,12 @@ try {
         Write-Host ("import  {0}  ({1} lines)" -f $item.Name, $module.CountOfLines)
     }
 
+    $macroBookName = $book.Name.Replace("'", "''")
+    $migration = [string]$excel.Run("'" + $macroBookName +
+        "'!modEmissionReportMenu.MigrateRetiredResultRecognition")
+    if ($migration -ne 'OK') { throw "退役页面清理失败：$migration" }
+    Write-Host 'retired sheets and buttons: CLEANED'
+
     if (-not $NoVerify) {
         # 只读诊断：确认新模块能编译运行，并回显两套凭据与桥接脚本的来源（不含账号密码）
         $probes = @(
@@ -137,17 +170,40 @@ try {
             'modCalibrationBridge.GetCalibrationBridgeSourceDescription'
         )
         foreach ($probe in $probes) {
-            try   { $value = $excel.Run("'" + $book.Name + "'!" + $probe) }
+            try   { $value = $excel.Run("'" + $macroBookName + "'!" + $probe) }
             catch { $value = 'ERROR: ' + ($_.Exception.Message -replace '\s+', ' ') }
             Write-Host ("verify  {0} => {1}" -f $probe, $value)
         }
     }
+
+    # Fail before saving if a retired module survived removal.
+    $leftover = @()
+    foreach ($component in $components) {
+        if (($component.Type -eq 1 -or $component.Type -eq 2) -and
+            $retiredModuleNames -contains $component.Name) {
+            $leftover += $component.Name
+        }
+    }
+    if ($leftover.Count -gt 0) {
+        throw ("退役模块移除失败，仍残留：{0}" -f ($leftover -join ', '))
+    }
+    Write-Host 'retired modules: NONE'
 
     $book.SaveAs($Output, 52)   # xlOpenXMLWorkbookMacroEnabled
     Write-Host ("saved   {0}" -f $Output)
     Write-Host 'modules now in workbook:'
     foreach ($component in $components) {
         if ($component.Type -eq 1 -or $component.Type -eq 2) { Write-Host ("  " + $component.Name) }
+    }
+
+    if (-not $KeepRetiredApiKey) {
+        # 只在另存成功后清理；cmdkey 找不到凭据时同样返回非 0，因此不据此报错。
+        $null = & cmdkey.exe "/delete:$retiredApiKeyTarget"
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host ("retire   credential {0}" -f $retiredApiKeyTarget)
+        } else {
+            Write-Host ("retired credential: absent or not removed ({0})" -f $retiredApiKeyTarget)
+        }
     }
 } finally {
     if ($null -ne $book) { try { $book.Close($false) } catch {} }

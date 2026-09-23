@@ -85,8 +85,6 @@ Private Const CRED_TARGET_NAME As String = "EmissionReport_DeviceQuery"
 ' 接入（Bootstrap）账号：只用于 /api/dssAuthentication/shake 握手，
 ' 与业务账号分开保存，业务密码绝不参与握手。
 Private Const BOOTSTRAP_CRED_TARGET_NAME As String = "QYMIS_BOOTSTRAP"
-' 单值密钥（PromptSecret/SaveSecret）在凭据中的用户名，仅作标签
-Private Const SECRET_USER_NAME As String = "API Key"
 
 ' ---- 内置默认接入账号 ----
 ' 官方客户端向 /api/dssAuthentication/shake 握手用的是程序内置的接入凭据，
@@ -308,36 +306,6 @@ Public Function PromptQueryCredential( _
         PromptQueryCredential = (Len(Trim$(userName)) > 0 And Len(password) > 0)
     End If
     If Not PromptQueryCredential Then password = vbNullString
-End Function
-
-' 通用单值密钥（如结果识别的大模型 API Key）：借系统凭据对话框掩码输入，
-' 用户名栏只作标签、不参与保存。取消或未输入返回 False；对话框不自行持久化。
-Public Function PromptSecret( _
-    ByVal caption As String, ByVal message As String, _
-    ByVal targetName As String, ByRef secret As String) As Boolean
-
-    Dim userName As String
-
-    userName = SECRET_USER_NAME
-    If ShowCredentialDialog(caption, message, targetName, userName, secret) Then
-        PromptSecret = (Len(secret) > 0)
-    End If
-    If Not PromptSecret Then secret = vbNullString
-End Function
-
-' 把单值密钥写入 Windows 凭据管理器（通用凭据，用户名固定为 SECRET_USER_NAME）。
-Public Function SaveSecret(ByVal targetName As String, ByVal secret As String) As Boolean
-    If Len(targetName) = 0 Or Len(secret) = 0 Then Exit Function
-    SaveSecret = WriteCredentialToWindowsManager(targetName, SECRET_USER_NAME, secret)
-    secret = vbNullString
-End Function
-
-' 从 Windows 凭据管理器读出单值密钥；不存在或不可读时返回空串。
-Public Function LoadSecret(ByVal targetName As String) As String
-    Dim credential As Object
-    Set credential = ReadCredentialFromWindowsManager(targetName)
-    If credential Is Nothing Then Exit Function
-    LoadSecret = CStr(credential("Password"))
 End Function
 
 ' 系统凭据对话框本体：按确定返回 True 并带回输入，取消返回 False。

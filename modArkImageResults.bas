@@ -3,20 +3,25 @@ Option Explicit
 Option Private Module
 
 ' 结果识别：用户选择 Excel、Word、PDF 或 PNG/JPEG 图片后按文件类型自动处理——表格与文档
-' 在本机读出文字（modArkFileText），图片直接上传——交火山方舟按 GB 18352.6-2016（国六）
-' 口径提取 RDE、蒸发、加油的试验结果与试验日期，生成核对页待人工确认写入。
+' 在本机读出文字（modArkFileText），图片直接上传——交 OpenAI 兼容的大模型接口（默认火山方舟）
+' 按 GB 18352.6-2016（国六）口径提取 RDE、蒸发、加油的试验结果与试验日期，生成核对页待人工确认写入。
 ' 模块名沿用 modArkImageResults，已部署工作簿的按钮宏地址不变。
 
 Private Const PANEL_MARKER As String = "ER_ARK_IMAGE_PANEL_V1"
 Private Const REVIEW_MARKER As String = "ER_ARK_IMAGE_REVIEW_V1"
 Private Const MARKER_CELL As String = "XFD1"
-Private Const API_URL As String = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+Private Const DEFAULT_BASE_URL As String = "https://ark.cn-beijing.volces.com/api/v3"
+' API Key 存本机 Windows 凭据管理器的目标名称；未设置时回退读取环境变量。
+Private Const API_KEY_TARGET As String = "EmissionReport_LlmApiKey"
+Private Const API_KEY_ENV As String = "ARK_API_KEY"
+Private Const BASE_URL_CELL As String = "B7"
+Private Const API_KEY_STATUS_CELL As String = "B10"
 
 Private Const PANEL_NAME As String = "结果识别"
 Private Const LEGACY_PANEL_NAME As String = "图片结果识别"
 ' 面板布局版本：低于当前版本的旧面板（含"图片结果识别"）在初始化时就地升级一次。
 Private Const PANEL_LAYOUT_CELL As String = "XFD2"
-Private Const PANEL_LAYOUT_VERSION As String = "2"
+Private Const PANEL_LAYOUT_VERSION As String = "3"
 Private Const MAPPING_FIRST_ROW As Long = 15
 Private Const MAPPING_LAST_ROW As Long = 214
 
@@ -81,7 +86,8 @@ Public Function ImageResultPanel(ByVal wb As Workbook) As Worksheet
         UpgradePanel ws
     End If
     AddButton ws, "ER_ARK_SELECT", "选择文件", "SelectResultFile", "A11"
-    AddButton ws, "ER_ARK_EXTRACT", "上传到方舟并识别", "ExtractResultFile", "C11"
+    AddButton ws, "ER_ARK_EXTRACT", "上传到模型并识别", "ExtractResultFile", "C11"
+    AddButton ws, "ER_ARK_API_KEY", "设置 API Key", "SetResultApiKey", "E11"
     Set ImageResultPanel = ws
 End Function
 
@@ -99,7 +105,6 @@ Private Sub BuildPanelLayout(ByVal ws As Worksheet)
     ws.Range("B5").NumberFormat = "@"
     ws.Range("B5").WrapText = True
     ws.Rows(5).RowHeight = 44
-    ws.Range("A7:F7").Merge
     ws.Range("A8:F8").Merge
     ws.Range("A9:F9").Merge
     ws.Range("A13:F13").Merge
@@ -120,12 +125,12 @@ Private Sub UpgradePanel(ByVal ws As Worksheet)
        LEGACY_PANEL_NAME & "_" Then
         If Not SheetNameTaken(ws.Parent, PANEL_NAME) Then ws.Name = PANEL_NAME
     End If
-    ws.Range("A1").Value2 = "试验结果识别 · 火山方舟（国六）"
+    ws.Range("A1").Value2 = "试验结果识别 · 大模型（国六）"
     ws.Range("A3").Value2 = "模型 / 接入点 ID"
     ws.Range("A4").Value2 = "试验类别"
     ws.Range("A5").Value2 = "文件路径"
     ws.Range("A6").Value2 = "文件类型"
-    ws.Range("A7").Value2 = "密钥：本机 ARK_API_KEY 环境变量；不要把密钥填进工作簿。"
+    UpgradeConnectionRows ws
     ws.Range("A8").Value2 = "支持 Excel、Word、PDF 与 PNG/JPEG 图片，按文件类型自动处理：" & _
         "表格和文档在本机读出文字后上传，图片直接上传（按量计费）。"
     ws.Range("A9").Value2 = "按 GB 18352.6-2016（国六）口径提取 RDE、蒸发、加油的试验结果" & _
@@ -137,6 +142,29 @@ Private Sub UpgradePanel(ByVal ws As Worksheet)
         "试验日期的阶段为""" & ARK_DATE_PHASE & """）"
     AddMissingDefaultMappings ws
     ws.Range(PANEL_LAYOUT_CELL).Value2 = PANEL_LAYOUT_VERSION
+End Sub
+
+' 第 7 行由 v2 的密钥说明（A7:F7 合并）改为 Base URL 输入，第 10 行为 API Key 状态。
+' 合并前先清空成员格，免得 Excel 弹"只保留左上角值"的确认框；已填的 Base URL 保留。
+Private Sub UpgradeConnectionRows(ByVal ws As Worksheet)
+    ws.Range("A7:F7").UnMerge
+    ws.Range("C7:F7").ClearContents
+    ws.Range("A7").Value2 = "Base URL"
+    ws.Range("B7:F7").Merge
+    With ws.Range(BASE_URL_CELL)
+        .NumberFormat = "@"
+        .HorizontalAlignment = xlLeft
+        If Len(CellText(ws.Range(BASE_URL_CELL))) = 0 Then .Value2 = DEFAULT_BASE_URL
+    End With
+    ws.Range("B7:F7").Interior.Color = RGB(255, 248, 220)
+    ws.Range("A10:F10").UnMerge
+    ws.Range("B10:F10").ClearContents
+    ws.Range("A10").Value2 = "API Key"
+    ws.Range("B10:F10").Merge
+    ws.Range(API_KEY_STATUS_CELL).Value2 = "点""设置 API Key""存入本机 Windows 凭据管理器，" & _
+        "不写进工作簿；未设置时读取 " & API_KEY_ENV & " 环境变量。"
+    ws.Range(API_KEY_STATUS_CELL).WrapText = True
+    ws.Rows(10).RowHeight = 30
 End Sub
 
 Private Sub AddMissingDefaultMappings(ByVal ws As Worksheet)
@@ -233,7 +261,7 @@ Public Sub ExtractResultFile()
     Dim dataUrl As String
     Dim body As String
     Dim apiKey As String
-    Dim shell As Object
+    Dim endpoint As String
     Dim response As String
     Dim oldStatus As Variant
     Dim failureText As String
@@ -246,17 +274,15 @@ Public Sub ExtractResultFile()
     category = Trim$(CStr(ws.Range("B4").Value2))
     sourcePath = Trim$(CStr(ws.Range("B5").Value2))
     ValidateCategory category
-    If Not Matches(model, "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$") Then
-        Fail "请填写方舟已开通的模型 ID 或推理接入点 ID。"
+    If Not Matches(model, "^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$") Then
+        Fail "请填写模型服务已开通的模型 ID（火山方舟也可填推理接入点 ID）。"
     End If
+    endpoint = ChatCompletionsUrl(CellText(ws.Range(BASE_URL_CELL)))
     If Len(sourcePath) = 0 Then Fail "请先选择试验结果文件。"
     sourceKind = modArkFileText.ResultFileKind(sourcePath)
     ws.Range("B6").Value2 = FileKindDescription(sourceKind)
-    Set shell = CreateObject("WScript.Shell")
-    apiKey = Trim$(shell.Environment("PROCESS")("ARK_API_KEY"))
-    If Len(apiKey) = 0 Then apiKey = Trim$(shell.Environment("USER")("ARK_API_KEY"))
-    If Len(apiKey) = 0 Then Fail "请先在本机配置 ARK_API_KEY 环境变量。"
-    If InStr(apiKey, vbCr) > 0 Or InStr(apiKey, vbLf) > 0 Then Fail "API Key 格式无效。"
+    Application.StatusBar = "正在读取 API Key……"
+    apiKey = ResolveApiKey()
     If sourceKind = modArkFileText.ARK_FILE_IMAGE Then
         dataUrl = ImageDataUrl(sourcePath)
         body = BuildImageRequest(model, category, dataUrl)
@@ -267,7 +293,7 @@ Public Sub ExtractResultFile()
         body = BuildTextRequest(model, category, FileNameOf(sourcePath), sourceKind, sourceText)
     End If
     Application.StatusBar = "正在上传" & sourceKind & "内容并识别结果，请稍候……"
-    response = RequestArk(body, apiKey)
+    response = RequestChat(endpoint, body, apiKey)
     apiKey = vbNullString
     Set rows = ParseResultResponse(response, category)
     Set review = CreateReviewSheet(ThisWorkbook, rows, sourcePath, model, ws, _
@@ -377,13 +403,97 @@ Public Function BuildTextRequest(ByVal model As String, ByVal category As String
         modArkJson.Quote(content) & "}]}"
 End Function
 
-Private Function RequestArk(ByVal body As String, ByVal apiKey As String) As String
+' Base URL 为 OpenAI 兼容接口的根地址（如方舟 .../api/v3、其他服务 .../v1），也可直接填到
+' /chat/completions；留空用方舟默认地址。密钥随请求发出，只接受 https，本机调试可用
+' http://localhost 或 http://127.0.0.1。
+Public Function ChatCompletionsUrl(ByVal baseUrl As String) As String
+    Dim url As String
+    url = Trim$(baseUrl)
+    If Len(url) = 0 Then url = DEFAULT_BASE_URL
+    Do While Right$(url, 1) = "/"
+        url = Left$(url, Len(url) - 1)
+    Loop
+    If Not Matches(url, "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?$") And _
+       Not Matches(url, _
+           "^http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?$") Then
+        Fail "Base URL 无效：须为 https:// 开头的接口地址（本机调试可用 http://localhost），" & _
+             "不含空格、查询参数和账号信息。"
+    End If
+    If LCase$(Right$(url, 17)) <> "/chat/completions" Then url = url & "/chat/completions"
+    ChatCompletionsUrl = url
+End Function
+
+' "设置 API Key"按钮：系统掩码对话框输入，存入本机 Windows 凭据管理器，不写进工作簿。
+Public Sub SetResultApiKey()
+    Dim ws As Worksheet
+    Dim secret As String
+    Dim saved As Boolean
+    On Error GoTo Failed
+    If mBusy Then Exit Sub
+    Set ws = ImageResultPanel(ThisWorkbook)
+    If Not modQueryAdapter.PromptSecret("结果识别 API Key", _
+        "请在密码栏输入大模型服务的 API Key，确认后保存到本机 Windows 凭据管理器（不写进工作簿）。", _
+        API_KEY_TARGET, secret) Then Exit Sub
+    secret = Trim$(secret)
+    ValidateApiKey secret
+    saved = modQueryAdapter.SaveSecret(API_KEY_TARGET, secret)
+    secret = vbNullString
+    If Not saved Then Fail "保存到 Windows 凭据管理器失败；可改用 " & API_KEY_ENV & " 环境变量。"
+    ws.Range(API_KEY_STATUS_CELL).Value2 = "已保存到本机 Windows 凭据管理器（" & _
+        Format$(Now, "yyyy-mm-dd hh:nn") & "，目标名称 " & API_KEY_TARGET & "）；不写进工作簿。"
+    MsgBox "API Key 已保存到本机 Windows 凭据管理器。", vbInformation, "结果识别"
+    Exit Sub
+Failed:
+    secret = vbNullString
+    MsgBox Err.Description, vbExclamation, "结果识别"
+End Sub
+
+' API Key 来源：本机凭据管理器（"设置 API Key"按钮）优先，其次环境变量；均不经工作簿。
+Private Function ResolveApiKey() As String
+    Dim shell As Object
+    Dim key As String
+    key = Trim$(StoredApiKey())
+    If Len(key) = 0 Then
+        Set shell = CreateObject("WScript.Shell")
+        key = Trim$(shell.Environment("PROCESS")(API_KEY_ENV))
+        If Len(key) = 0 Then key = Trim$(shell.Environment("USER")(API_KEY_ENV))
+    End If
+    If Len(key) = 0 Then
+        Fail "请先点""设置 API Key""保存密钥，或在本机配置 " & API_KEY_ENV & " 环境变量。"
+    End If
+    ValidateApiKey key
+    ResolveApiKey = key
+End Function
+
+' 凭据管理器读不出（未保存或 PowerShell 不可用）时返回空串，交由环境变量兜底。
+Private Function StoredApiKey() As String
+    On Error GoTo Unavailable
+    StoredApiKey = modQueryAdapter.LoadSecret(API_KEY_TARGET)
+    Exit Function
+Unavailable:
+    StoredApiKey = vbNullString
+End Function
+
+' 密钥放进 Authorization 请求头，只接受可见 ASCII 字符。
+Public Sub ValidateApiKey(ByVal key As String)
+    If Len(key) = 0 Then Fail "API Key 不能为空。"
+    If Not Matches(key, "^[\x21-\x7E]+$") Then
+        Fail "API Key 格式无效：只能包含可见 ASCII 字符。"
+    End If
+End Sub
+
+Private Function CellText(ByVal cell As Range) As String
+    If Not IsError(cell.Value2) Then CellText = Trim$(CStr(cell.Value2))
+End Function
+
+Private Function RequestChat(ByVal endpoint As String, ByVal body As String, _
+                             ByVal apiKey As String) As String
     Dim http As Object
     Dim status As Long
     On Error GoTo TransportFailed
     Set http = CreateObject("WinHttp.WinHttpRequest.5.1")
     http.SetTimeouts 10000, 15000, 60000, 180000
-    http.Open "POST", API_URL, False
+    http.Open "POST", endpoint, False
     http.Option(6) = False ' 不将带密钥的请求重定向到其他地址。
     http.SetRequestHeader "Content-Type", "application/json; charset=utf-8"
     http.SetRequestHeader "Authorization", "Bearer " & apiKey
@@ -392,19 +502,19 @@ Private Function RequestArk(ByVal body As String, ByVal apiKey As String) As Str
     On Error GoTo 0
     If status <> 200 Then
         Select Case status
-            Case 401, 403: Fail "方舟鉴权失败，请检查 API Key、项目授权和模型开通状态。"
-            Case 429: Fail "方舟额度或频率受限，请检查余额或稍后重试。"
+            Case 401, 403: Fail "模型服务鉴权失败，请检查 API Key、项目授权和模型开通状态。"
+            Case 429: Fail "模型服务额度或频率受限，请检查余额或稍后重试。"
             Case 400, 404
-                Fail "方舟拒绝请求：请检查普通推理 API 的模型/接入点 ID，" & _
+                Fail "模型服务拒绝请求：请检查 Base URL、模型/接入点 ID，" & _
                      "以及该模型对图片或长文本的支持情况。"
-            Case Else: Fail "方舟请求失败，HTTP " & status & "；未写入报告。"
+            Case Else: Fail "模型服务请求失败，HTTP " & status & "；未写入报告。"
         End Select
     End If
-    RequestArk = http.ResponseText
+    RequestChat = http.ResponseText
     Exit Function
 TransportFailed:
     ' 不回显服务返回正文或请求，以免错误消息带出密钥/文件数据。
-    Fail "方舟连接失败或超时，请检查网络后重试；本次未写入报告。"
+    Fail "模型服务连接失败或超时，请检查网络和 Base URL 后重试；本次未写入报告。"
 End Function
 
 Public Function Utf8Bytes(ByVal value As String) As Variant
@@ -466,7 +576,7 @@ Public Function ParseResultResponse(ByVal response As String, _
     ValidateCategory category
     Set root = modArkJson.ParseObject(response)
     RequireObject root, "choices", "Collection"
-    If root("choices").Count <> 1 Then Fail "方舟未返回唯一识别结果。"
+    If root("choices").Count <> 1 Then Fail "模型服务未返回唯一识别结果。"
     Set choice = root("choices")(1)
     If TextField(choice, "finish_reason", 30) <> "stop" Then
         Fail "模型输出被截断或未正常结束，请缩小文件范围（裁剪图片或只保留结果页）后重试。"

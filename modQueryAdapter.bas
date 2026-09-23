@@ -85,6 +85,8 @@ Private Const CRED_TARGET_NAME As String = "EmissionReport_DeviceQuery"
 ' 接入（Bootstrap）账号：只用于 /api/dssAuthentication/shake 握手，
 ' 与业务账号分开保存，业务密码绝不参与握手。
 Private Const BOOTSTRAP_CRED_TARGET_NAME As String = "QYMIS_BOOTSTRAP"
+' 单值密钥（PromptSecret/SaveSecret）在凭据中的用户名，仅作标签
+Private Const SECRET_USER_NAME As String = "API Key"
 
 ' ---- 内置默认接入账号 ----
 ' 官方客户端向 /api/dssAuthentication/shake 握手用的是程序内置的接入凭据，
@@ -290,17 +292,10 @@ Public Function PromptQueryCredential( _
     ByRef userName As String, ByRef password As String, _
     Optional ByVal forBootstrap As Boolean = False) As Boolean
 
-    Dim info As QueryCredentialUiInfo
     Dim caption As String
     Dim message As String
     Dim target As String
-    Dim userBuffer As String
-    Dim passwordBuffer As String
-    Dim saveChecked As Long
-    Dim result As Long
 
-    On Error GoTo Failed
-    password = vbNullString
     caption = DecodeU("8BA1,91CF,7CFB,7EDF,51ED,636E,914D,7F6E")
     message = DecodeU("8BF7,8F93,5165,67E5,8BE2,8D26,53F7,548C,5BC6,7801,FF0C,786E,8BA4,540E,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002")
     target = CRED_TARGET_NAME
@@ -309,6 +304,55 @@ Public Function PromptQueryCredential( _
         message = DecodeU("8BF7,8F93,5165,8BA1,91CF,7CFB,7EDF,63A5,5165,8D26,53F7,548C,5BC6,7801,FF0C,786E,8BA4,540E,4FDD,5B58,5230,51ED,636E,7BA1,7406,5668,3002")
         target = BOOTSTRAP_CRED_TARGET_NAME
     End If
+    If ShowCredentialDialog(caption, message, target, userName, password) Then
+        PromptQueryCredential = (Len(Trim$(userName)) > 0 And Len(password) > 0)
+    End If
+    If Not PromptQueryCredential Then password = vbNullString
+End Function
+
+' 通用单值密钥（如结果识别的大模型 API Key）：借系统凭据对话框掩码输入，
+' 用户名栏只作标签、不参与保存。取消或未输入返回 False；对话框不自行持久化。
+Public Function PromptSecret( _
+    ByVal caption As String, ByVal message As String, _
+    ByVal targetName As String, ByRef secret As String) As Boolean
+
+    Dim userName As String
+
+    userName = SECRET_USER_NAME
+    If ShowCredentialDialog(caption, message, targetName, userName, secret) Then
+        PromptSecret = (Len(secret) > 0)
+    End If
+    If Not PromptSecret Then secret = vbNullString
+End Function
+
+' 把单值密钥写入 Windows 凭据管理器（通用凭据，用户名固定为 SECRET_USER_NAME）。
+Public Function SaveSecret(ByVal targetName As String, ByVal secret As String) As Boolean
+    If Len(targetName) = 0 Or Len(secret) = 0 Then Exit Function
+    SaveSecret = WriteCredentialToWindowsManager(targetName, SECRET_USER_NAME, secret)
+    secret = vbNullString
+End Function
+
+' 从 Windows 凭据管理器读出单值密钥；不存在或不可读时返回空串。
+Public Function LoadSecret(ByVal targetName As String) As String
+    Dim credential As Object
+    Set credential = ReadCredentialFromWindowsManager(targetName)
+    If credential Is Nothing Then Exit Function
+    LoadSecret = CStr(credential("Password"))
+End Function
+
+' 系统凭据对话框本体：按确定返回 True 并带回输入，取消返回 False。
+Private Function ShowCredentialDialog( _
+    ByVal caption As String, ByVal message As String, ByVal target As String, _
+    ByRef userName As String, ByRef password As String) As Boolean
+
+    Dim info As QueryCredentialUiInfo
+    Dim userBuffer As String
+    Dim passwordBuffer As String
+    Dim saveChecked As Long
+    Dim result As Long
+
+    On Error GoTo Failed
+    password = vbNullString
     userBuffer = Left$(userName, 512) & String$(513 - Len(Left$(userName, 512)), vbNullChar)
     passwordBuffer = String$(256, vbNullChar)
     info.cbSize = LenB(info)
@@ -325,10 +369,10 @@ Public Function PromptQueryCredential( _
     End If
     userName = Left$(userBuffer, InStr(userBuffer, vbNullChar) - 1)
     password = Left$(passwordBuffer, InStr(passwordBuffer, vbNullChar) - 1)
-    PromptQueryCredential = (Len(Trim$(userName)) > 0 And Len(password) > 0)
+    ShowCredentialDialog = True
 Cleanup:
     passwordBuffer = String$(256, vbNullChar)
-    If Not PromptQueryCredential Then password = vbNullString
+    If Not ShowCredentialDialog Then password = vbNullString
     Exit Function
 Failed:
     passwordBuffer = String$(256, vbNullChar)

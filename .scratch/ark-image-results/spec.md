@@ -55,3 +55,18 @@
 
 `tests/verify_result_recognition.ps1`（隔离 Excel，不调用方舟）：单元测试、日期写入探针；
 `-SampleDir` 逐个提取样例目录文件并打印摘要。未配置 ARK_API_KEY，在线识别未验证。
+
+## 2026-09-23 扩展：Base URL 与 API Key 输入
+
+- 面板布局升级到 v3（XFD2=3）：第 7 行由密钥说明改为 `Base URL` 输入（B7:F7，默认
+  `https://ark.cn-beijing.volces.com/api/v3`，已填值保留）；第 10 行显示 API Key 保存状态；
+  第 11 行新增"设置 API Key"按钮。
+- Base URL 按 OpenAI 兼容接口处理：填根地址自动补 `/chat/completions`，已填完整地址则原样使用；
+  只接受 https（本机调试可用 http://localhost / 127.0.0.1），拒绝空格、查询参数和账号信息。
+- API Key 经系统凭据对话框掩码输入，存入本机 Windows 凭据管理器（目标名称
+  `EmissionReport_LlmApiKey`），不写进工作簿；识别时凭据管理器优先，未设置时回退
+  `ARK_API_KEY` 环境变量。密钥只接受可见 ASCII 字符，最长 255 个字符（对话框上限）。
+- 模型 ID 放宽为可含 `/`、`:`，以兼容其他服务的模型名；报错文案由"方舟"改为"模型服务"。
+- 验证：`tests/verify_result_recognition.ps1` 覆盖 Base URL 拼接与拒绝、API Key 校验、面板 v2→v3
+  升级；另以临时目标名对 `modQueryAdapter.SaveSecret/LoadSecret` 做了凭据管理器往返探针并删除。
+  掩码对话框本身未自动化验证。

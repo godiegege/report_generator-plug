@@ -80,6 +80,12 @@ Public Function RunArkImageUnitTests(ByVal pngPath As String, _
     Set fixture = Application.Workbooks.Add
     Set panel = modArkImageResults.ImageResultPanel(fixture)
     AssertEqual panel.Name, "结果识别", "panel name"
+    AssertEqual panel.Range("A7").Value2, "Base URL", "base URL label"
+    AssertEqual panel.Range("B7").Value2, "https://ark.cn-beijing.volces.com/api/v3", _
+                "default base URL"
+    AssertEqual panel.Range("A10").Value2, "API Key", "API key label"
+    If InStr(panel.Range("B10").Value2, "凭据管理器") = 0 Then Fail "API key status"
+    If panel.Buttons("ER_ARK_API_KEY").OnAction = "" Then Fail "API key button"
     Set review = modArkImageResults.CreateReviewSheet( _
         fixture, rows, pngPath, "test-model", panel)
     AssertEqual review.Range("D8").Value2, "1.20", "review value"
@@ -114,6 +120,24 @@ Public Function RunArkImageUnitTests(ByVal pngPath As String, _
     AssertEqual DateRowStatus("2026-02-30"), "uncertain", "invalid date"
     If Not modArkImageResults.IsTestDateMetric("试验结束日期") Then Fail "date metric"
     If modArkImageResults.IsTestDateMetric("NOx") Then Fail "non-date metric"
+
+    AssertEqual modArkImageResults.ChatCompletionsUrl(""), _
+                "https://ark.cn-beijing.volces.com/api/v3/chat/completions", "default endpoint"
+    AssertEqual modArkImageResults.ChatCompletionsUrl(" https://api.example.com/v1// "), _
+                "https://api.example.com/v1/chat/completions", "base URL join"
+    AssertEqual modArkImageResults.ChatCompletionsUrl( _
+                "https://api.example.com/v1/chat/completions"), _
+                "https://api.example.com/v1/chat/completions", "full endpoint kept"
+    AssertEqual modArkImageResults.ChatCompletionsUrl("http://localhost:11434/v1"), _
+                "http://localhost:11434/v1/chat/completions", "local http endpoint"
+    If Not EndpointRejected("http://api.example.com/v1") Then Fail "remote http accepted"
+    If Not EndpointRejected("https://u:p@api.example.com/v1") Then Fail "userinfo accepted"
+    If Not EndpointRejected("https://api.example.com/v1?x=1") Then Fail "query accepted"
+    If Not EndpointRejected("https://api.example.com/v 1") Then Fail "space accepted"
+    modArkImageResults.ValidateApiKey "sk-abc_123.XYZ"
+    If Not ApiKeyRejected("sk-abc 123") Then Fail "API key with space accepted"
+    If Not ApiKeyRejected("sk-abc" & vbLf & "x") Then Fail "API key with newline accepted"
+    If Not ApiKeyRejected("密钥") Then Fail "non-ASCII API key accepted"
 
     TestWorkbookExtraction
     If Len(docxPath) > 0 Then TestWordExtraction docxPath, "Word"
@@ -255,13 +279,19 @@ Private Sub TestLegacyPanelUpgrade()
     legacy.Name = "图片结果识别"
     legacy.Range("XFD1").Value2 = "ER_ARK_IMAGE_PANEL_V1"
     legacy.Range("B3").Value2 = "ep-user-model"
+    legacy.Range("A7:F7").Merge
+    legacy.Range("A7").Value2 = "密钥：本机 ARK_API_KEY 环境变量；不要把密钥填进工作簿。"
     legacy.Range("A15:F15").Value2 = Array("蒸发", "热浸损失", "热浸", "蒸发", "D20", "g")
     Set panel = modArkImageResults.ImageResultPanel(fixture)
     If Not panel Is legacy Then Fail "legacy panel not reused"
     AssertEqual panel.Name, "结果识别", "legacy rename"
     AssertEqual panel.Range("B3").Value2, "ep-user-model", "model preserved"
     AssertEqual panel.Range("E15").Value2, "D20", "user mapping preserved"
-    AssertEqual panel.Range("XFD2").Value2, "2", "layout version"
+    AssertEqual panel.Range("XFD2").Value2, "3", "layout version"
+    AssertEqual panel.Range("A7").Value2, "Base URL", "legacy key note replaced"
+    AssertEqual panel.Range("B7").MergeArea.Address, "$B$7:$F$7", "base URL merge"
+    AssertEqual panel.Range("B7").Value2, "https://ark.cn-beijing.volces.com/api/v3", _
+                "legacy default base URL"
     For r = 15 To 214
         If panel.Cells(r, 1).Value2 = "蒸发" And panel.Cells(r, 2).Value2 = "热浸损失" And _
            r <> 15 Then Fail "duplicate default mapping"
@@ -296,6 +326,23 @@ Private Function ParseRejected(ByVal response As String, ByVal category As Strin
     Exit Function
 Rejected:
     ParseRejected = True
+End Function
+
+Private Function EndpointRejected(ByVal baseUrl As String) As Boolean
+    Dim url As String
+    On Error GoTo Rejected
+    url = modArkImageResults.ChatCompletionsUrl(baseUrl)
+    Exit Function
+Rejected:
+    EndpointRejected = True
+End Function
+
+Private Function ApiKeyRejected(ByVal key As String) As Boolean
+    On Error GoTo Rejected
+    modArkImageResults.ValidateApiKey key
+    Exit Function
+Rejected:
+    ApiKeyRejected = True
 End Function
 
 Private Function KindRejected(ByVal path As String) As Boolean

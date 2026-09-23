@@ -5491,6 +5491,8 @@ Private Function CountStoredProofreadingIssues(ByVal wb As Workbook) As Long
     Next rowIndex
 End Function
 
+' 工作簿级校对入口：与手动校对、正式出具共用规则，结果写入报告校对表。
+' 调用者负责重算与界面状态；本入口不弹消息框，也不保存工作簿。
 Private Sub RunReportProofreading( _
     ByVal wb As Workbook, _
     ByRef issueLog As String, _
@@ -6290,7 +6292,10 @@ Public Function TryGetRecordSectionBoundsForReport( _
     TryGetRecordSectionBoundsForReport = True
 End Function
 
-Private Sub ScanCalibrationValidityInRecordSection( _
+' 有效期校验的区段级入口，与自动更新的 RefreshRecordDevicesForProofreading 成对：
+' 两者按 CONTEXT.md L28-36 共用同一套设备表边界，结果都写进报告校对表。
+' 本入口只登记结果行，不弹消息框、不改记录单，可单独驱动一个区段。
+Public Sub ScanCalibrationValidityInRecordSection( _
     ByVal recordWs As Worksheet, _
     ByVal startRow As Long, _
     ByVal endRow As Long, _
@@ -6624,21 +6629,31 @@ Public Function RunCalibrationScanBoundarySelfTests() As String
     recordWs.Range("C4").Value = DateSerial(2027, 1, 1)
     recordWs.Range("P3").Value2 = "备注"
     recordWs.Range("B80:C80").Value = Array("称重次数", 3)
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 0
 
     ' 含表头关键词的有效期文本仍是设备数据，自身及后续过期设备都必须阻断。
     ' 留空编号让自动更新保留阻断，避免自测依赖外部查询或改写有效期。
     recordWs.Range("A4").ClearContents
     recordWs.Range("C4").NumberFormat = "@"
     recordWs.Range("C4").Value2 = "有效期至2024-01-01"
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
     recordWs.Range("A5:B5").Value = Array(vbNullString, "电子天平")
     recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
     recordWs.Range("C5").Value = DateSerial(2024, 6, 1)
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2, 2
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
     recordWs.Range("C4").Value2 = "已校准，有效期至2025-06-30"
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2, 2
-    recordWs.Range("A5:C5").ClearContents
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+
+    ' 2026-09-22 回归：没有日期语义的附注（“有效期见附页”）同一行左侧没有名称列，
+    ' 其下方设备取不到设备名，因此不能当作下一张表的表头把本表提前截断。
+    ' 两台过期设备让断言与“未识别到日期”这条兜底阻断（只有一条）区分开。
+    recordWs.Range("C4").Value2 = "有效期见附页"
+    recordWs.Range("B6").Value2 = "电子天平"
+    recordWs.Range("C6").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C6").Value = DateSerial(2024, 6, 1)
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+
+    recordWs.Range("A5:C6").ClearContents
     recordWs.Range("A4").Value2 = "DEV-BOUNDARY"
     recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
     recordWs.Range("C4").Value = DateSerial(2027, 1, 1)
@@ -6647,26 +6662,41 @@ Public Function RunCalibrationScanBoundarySelfTests() As String
     recordWs.Range("A50:B50").Value = Array("DEV-OUTSIDE", "电子天平")
     recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
     recordWs.Range("C50").Value = DateSerial(2027, 1, 1)
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 0
     recordWs.Range("C50").NumberFormat = "@"
     recordWs.Range("C50").Value2 = "2026-13-45"
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 0
     recordWs.Range("C50").Value2 = "9999-08-19"
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 1, 0
 
     ' 无设备名称或已隐藏的填写不属于本轮校对范围。
     recordWs.Range("B50").ClearContents
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 0
     recordWs.Range("B50").Value2 = "电子天平"
     recordWs.Rows(50).Hidden = True
-    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 0
     recordWs.Rows(50).Hidden = False
-    recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C50").Value = DateSerial(2027, 1, 1)
 
-    ' 后面的独立设备表由它自己的表头扫描，不算前表遗漏。
+    ' 后面的独立设备表由它自己的表头扫描，不算前表遗漏；它自己的过期设备仍须阻断。
+    ' 编号留空，避免自动更新为它查询计量系统。
+    recordWs.Range("A50").ClearContents
+    recordWs.Range("C50").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C50").Value = DateSerial(2024, 6, 1)
     recordWs.Range("A45:C45").Value = recordWs.Range("A3:C3").Value
+    AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 1
+
+    ' 2026-09-22 回归：多行表头把名称列纵向合并（B86:B87“仪器名称”），有效期表头
+    ' 落在合并区的下半格。这类真表必须能开新表，否则上一张表的窗口一路延到第 88 行，
+    ' 凭空多出一条截断警告，第 88 行的设备也被记到上一张表名下。编号留空不触发查询。
+    recordWs.Range("B86:B87").Merge
+    recordWs.Range("B86").Value2 = "仪器名称"
+    recordWs.Range("C86").Value2 = "校准"
+    recordWs.Range("C87").Value2 = "有效期"
+    recordWs.Range("B88").Value2 = "电子天平"
+    recordWs.Range("C88").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C88").Value = DateSerial(2024, 6, 1)
     AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
+
     fixture.Close SaveChanges:=False
     RunCalibrationScanBoundarySelfTests = "PASS"
     Exit Function
@@ -6678,17 +6708,25 @@ Failed:
     RunCalibrationScanBoundarySelfTests = "FAIL: " & failureText
 End Function
 
+' 两条扫描路径都只看公开行为：自动更新看 ExecuteDeviceExpiryRefresh 返回的问题集合，
+' 有效期校验走区段级入口 ScanCalibrationValidityInRecordSection、只看写进报告校对表
+' 的结果行，不调私有扫描过程，也不断言它的内部计数（技术设计 §14）。
+' 窗口内的设备日期不再单独断言：漏掉窗口内唯一的日期会让校验登记“已找到有效期字段，
+' 但未识别到日期”这条阻断结果，漏掉过期设备会让阻断数对不上，两者都会在下面失败。
+' 2026-09-22 第五轮审查修复（零阻断用例的假阴性）：仅数警告和阻断还不够——有效期
+' 表头被漏识时，校验路径只写一条“未识别到有效期字段”的普通警告，上面的断言仍然
+' 全部通过。因此零阻断用例必须额外在结果行里找到“已核查N个有效期”这条通过行：
+' 它只在表头被识别、日期确实逐格核查过之后才会写出，漏识表头时必然缺失。
 Private Sub AssertCalibrationScanBoundaryCase( _
     ByVal fixture As Workbook, ByVal recordWs As Worksheet, _
-    ByVal expectedWarnings As Long, ByVal expectedDates As Long, _
-    Optional ByVal expectedExpired As Long = 0)
+    ByVal expectedWarnings As Long, ByVal expectedBlocked As Long)
 
     Dim issues As Collection, issue As Variant, refreshWarnings As Long
-    Dim resultWs As Worksheet, seen As Object, suspects As Object, parsed As Object
-    Dim header As Variant, outputRow As Long, issueCount As Long, dateCount As Long
-    Dim expiredCount As Long, validationWarnings As Long, r As Long
-    Dim warningAdded As Boolean, timedOut As Boolean, issueLog As String
-    Dim refreshBlocked As Long, validationBlocked As Long
+    Dim resultWs As Worksheet, outputRow As Long, issueCount As Long
+    Dim validationWarnings As Long, validationTimeouts As Long, r As Long
+    Dim issueLog As String, refreshBlocked As Long, validationBlocked As Long
+    Dim checkType As String
+    Dim checkedPassRows As Long
 
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     Set issues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
@@ -6701,38 +6739,43 @@ Private Sub AssertCalibrationScanBoundaryCase( _
     Next issue
     AssertProofreadingCacheCondition refreshWarnings = expectedWarnings, _
         "自动更新扫描截断警告数错误：" & CStr(refreshWarnings)
-    AssertProofreadingCacheCondition refreshBlocked = expectedExpired, _
-        "自动更新遗漏了过期设备阻断：" & CStr(refreshBlocked)
+    AssertProofreadingCacheCondition refreshBlocked = expectedBlocked, _
+        "自动更新阻断数错误：" & CStr(refreshBlocked)
 
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     Set resultWs = PrepareProofreadingSheet(fixture)
-    Set seen = CreateObject("Scripting.Dictionary")
-    Set suspects = CreateObject("Scripting.Dictionary")
-    Set parsed = CreateObject("Scripting.Dictionary")
     outputRow = 5
-    For Each header In Array("C3", "C45")
-        If recordWs.Range(CStr(header)).Value2 = "有效期" Then
-            ScanCalibrationDatesFromHeader recordWs, recordWs.Range(CStr(header)), _
-                1, 90, True, DateSerial(2026, 1, 1), "Report", "TEST-BOUNDARY", _
-                seen, dateCount, expiredCount, suspects, parsed, 16, warningAdded, _
-                timedOut, resultWs, outputRow, issueLog, issueCount
-        End If
-    Next header
+    ScanCalibrationValidityInRecordSection recordWs, 1, 90, _
+        "Report", "TEST-BOUNDARY", True, DateSerial(2026, 1, 1), _
+        resultWs, outputRow, issueLog, issueCount
     For r = 5 To outputRow - 1
-        If resultWs.Cells(r, "D").Value2 = "CALIBRATION_SCAN_WINDOW_TRUNCATED" Then
+        checkType = CStr(resultWs.Cells(r, "D").Value2)
+        If checkType = "CALIBRATION_SCAN_WINDOW_TRUNCATED" Then
             validationWarnings = validationWarnings + 1
         End If
-        If resultWs.Cells(r, "G").Value2 = "错误" Then validationBlocked = validationBlocked + 1
+        If checkType = "CALIBRATION_SCAN_TIMEOUT" Then
+            validationTimeouts = validationTimeouts + 1
+        End If
+        If resultWs.Cells(r, "G").Value2 = "错误" Then
+            validationBlocked = validationBlocked + 1
+        End If
+        If resultWs.Cells(r, "G").Value2 = "通过" And _
+           InStr(CStr(resultWs.Cells(r, "F").Value2), _
+                 U("5DF2,6838,67E5")) > 0 Then
+            checkedPassRows = checkedPassRows + 1
+        End If
     Next r
-    AssertProofreadingCacheCondition Not timedOut, "边界夹具不应扫描超时。"
+    AssertProofreadingCacheCondition validationTimeouts = 0, _
+        "边界夹具不应扫描超时。"
     AssertProofreadingCacheCondition validationWarnings = expectedWarnings, _
         "有效期校验扫描截断警告数错误：" & CStr(validationWarnings)
-    AssertProofreadingCacheCondition dateCount = expectedDates, _
-        "有效期校验遗漏了扫描窗口内的设备日期：" & CStr(dateCount)
-    AssertProofreadingCacheCondition expiredCount = expectedExpired, _
-        "有效期校验遗漏了过期设备：" & CStr(expiredCount)
-    AssertProofreadingCacheCondition validationBlocked = expectedExpired, _
-        "有效期校验遗漏了过期设备阻断：" & CStr(validationBlocked)
+    AssertProofreadingCacheCondition validationBlocked = expectedBlocked, _
+        "有效期校验阻断数错误：" & CStr(validationBlocked)
+    If expectedWarnings = 0 And expectedBlocked = 0 Then
+        AssertProofreadingCacheCondition checkedPassRows >= 1, _
+            "零阻断用例缺少“已核查有效期”通过行：有效期表头可能被漏识，" & _
+            "日期未实际参与核查。"
+    End If
 End Sub
 
 Private Sub ScanCalibrationDatesFromHeader( _
@@ -6803,7 +6846,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
             "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
             ws.Name & "!" & headerCell.Address(False, False), _
             "DOWN_ROWS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-            "; RIGHT_COLS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_RIGHT_COLS), 1, _
+            "; SCAN_LAST_ROW=" & CStr(scanLastRow), 1, _
             U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
             issueLog, issueCount
         scanWindowWarningAdded = True
@@ -7619,6 +7662,49 @@ Private Function IsYearInProofWindow(ByVal candidate As Date) As Boolean
                           Year(candidate) <= PROOF_MAX_YEAR
 End Function
 
+' 有效期表头所在行左侧最近的一个名称列，没有则返回 0。CONTEXT.md L28 规定设备
+' 名称取有效期列前方同一表头行的“名称/设备名称/仪器名称”列——边界判定与设备
+' 名称判定必须共用这一套列定位，否则会出现“能当表头、其下却永远取不到设备名”的表。
+' 多行表头常把名称列纵向合并，表头行落在合并区的非左上角格上，直接读只会得到空串：
+' 先归位到合并区左上角，这类真表在边界判定和设备名判定里才都认得出来。
+Private Function FindEquipmentNameHeaderColumn( _
+    ByVal ws As Worksheet, _
+    ByVal headerRow As Long, _
+    ByVal searchFromColumn As Long) As Long
+
+    Dim c As Long
+    Dim headerCell As Range
+
+    For c = searchFromColumn To 1 Step -1
+        Set headerCell = ws.Cells(headerRow, c)
+        If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
+        If IsEquipmentNameHeaderText(NormalizeRecordTitleText( _
+            SafeRecordCalibrationCellText(headerCell))) Then
+            FindEquipmentNameHeaderColumn = c
+            Exit Function
+        End If
+    Next c
+End Function
+
+' 设备表边界判定：真正的设备表头在同一行左侧必须有名称列。没有名称列的“有效期”
+' 文本（如附注“有效期见附页”）即便被当成新表，其下方任何填写也取不到设备名、
+' 不会参与校准判断，只会把上一张表提前截断，因此不作为下一张表的开始。
+Public Function CalibrationHeaderHasNameColumn( _
+    ByVal ws As Worksheet, ByVal expiryHeaderCell As Range) As Boolean
+
+    Dim headerCell As Range
+
+    If ws Is Nothing Then Exit Function
+    If expiryHeaderCell Is Nothing Then Exit Function
+
+    Set headerCell = expiryHeaderCell
+    If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
+
+    CalibrationHeaderHasNameColumn = _
+        (FindEquipmentNameHeaderColumn( _
+            ws, headerCell.Row, headerCell.Column - 1) > 0)
+End Function
+
 Private Function CalibrationExpiryRowHasEquipmentName( _
     ByVal ws As Worksheet, _
     ByVal expiryHeaderCell As Range, _
@@ -7626,9 +7712,7 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
 
     Dim headerCell As Range
     Dim nameCell As Range
-    Dim firstHeaderColumn As Long
-    Dim candidateColumn As Long
-    Dim headerText As String
+    Dim nameColumn As Long
     Dim equipmentName As String
 
     If ws Is Nothing Then Exit Function
@@ -7638,23 +7722,21 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
 
     Set headerCell = expiryHeaderCell
     If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-    firstHeaderColumn = headerCell.Column
 
-    For candidateColumn = firstHeaderColumn - 1 To 1 Step -1
-        headerText = NormalizeRecordTitleText( _
-            SafeRecordCalibrationCellText( _
-                ws.Cells(headerCell.Row, candidateColumn)))
-
-        If IsEquipmentNameHeaderText(headerText) Then
-            Set nameCell = ws.Cells(candidateCell.Row, candidateColumn)
-            If nameCell.MergeCells Then Set nameCell = nameCell.MergeArea.Cells(1, 1)
-            equipmentName = Trim$(SafeRecordCalibrationCellText(nameCell))
-            If equipmentName <> vbNullString Then
-                CalibrationExpiryRowHasEquipmentName = True
-                Exit Function
-            End If
+    ' 同一表头行可能有多个名称列（如“名称”与“仪器名称”并存）：最近的一列在本行
+    ' 为空时继续向左找，保持“任一名称列填了就算有设备名”的原有口径。
+    nameColumn = FindEquipmentNameHeaderColumn( _
+        ws, headerCell.Row, headerCell.Column - 1)
+    Do While nameColumn > 0
+        Set nameCell = ws.Cells(candidateCell.Row, nameColumn)
+        If nameCell.MergeCells Then Set nameCell = nameCell.MergeArea.Cells(1, 1)
+        equipmentName = Trim$(SafeRecordCalibrationCellText(nameCell))
+        If equipmentName <> vbNullString Then
+            CalibrationExpiryRowHasEquipmentName = True
+            Exit Function
         End If
-    Next candidateColumn
+        nameColumn = FindEquipmentNameHeaderColumn(ws, headerCell.Row, nameColumn - 1)
+    Loop
 End Function
 
 Private Function IsEquipmentNameHeaderText( _

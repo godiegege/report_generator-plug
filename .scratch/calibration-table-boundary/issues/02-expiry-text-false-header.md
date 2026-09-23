@@ -51,3 +51,18 @@ Review: 待 Codex Review
 设备上下文关键词不被外层认领，其下方设备静默漏检（夹具 9 错误 → 6，0 警告；
 HEAD 代码 9 全检出）。设备名称完整也触发，建议边界改用强谓词或要求该行无设备名，
 并补自测夹具。另：截断警告诊断串未输出实际边界值，排查价值有限（P3）。
+
+2026-09-22 修复：候选优先改动确实引入了上述回归——弱谓词 `IsCalibrationHeaderText`
+让无日期语义的附注成为表边界。已在 `ResolveCalibrationScanWindow` 的边界分支加上
+“同行左侧须有名称列”守卫（依据 CONTEXT.md L22：没有名称列的表头下方取不到设备名，
+本就不参与校准判断），并把附注夹具接进 `RunCalibrationScanBoundarySelfTests`。
+补测的区段级校验入口证实回归同时命中两条路径（各 6 → 9 阻断）。
+详见 `../../review-findings-fixes/report.md`。
+
+2026-09-22 第三轮审查复核（`../../review-findings-round3/report.md`）：边界守卫弱谓词
+一条半成立。「附注左侧含设备名称字样时误通过」不成立——该文本同时让外层
+`CalibrationHeaderHasEquipmentContext` 命中，外层会独立认领并扫描这处，不产生静默漏检。
+「多行表头真表被拒判」成立，根因是 `FindEquipmentNameHeaderColumn` 不做合并归位：
+名称列纵向合并时表头行读到空串，整张表连设备名都取不到、静默跳出校准判断（改动前已存在）。
+已在定位函数上补合并归位并加「名称列纵向合并」自测夹具；自动更新路径的截断诊断串
+补出表头地址与实际窗口末行。

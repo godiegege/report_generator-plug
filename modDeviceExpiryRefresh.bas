@@ -309,6 +309,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Dim budgetExhausted As Boolean
     Dim scanWindowTruncated As Boolean
     Dim scanTimedOut As Boolean
+    Dim scanWindowDiagnostic As String
 
     Set issues = New Collection
     Set ExecuteDeviceExpiryRefresh = issues
@@ -321,14 +322,14 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Set expiredDevices = CollectExpiredDevicesInSection( _
         recordWs, sectionStartRow, sectionEndRow, _
         reportSheetName, reportNumber, reportTestEnd, _
-        scanWindowTruncated, scanTimedOut, recordFormCategory)
+        scanWindowTruncated, scanTimedOut, scanWindowDiagnostic, recordFormCategory)
 
     ' 校对入口会对同一区段另跑一遍有效期校验扫描并自行登记这两条诊断，
     ' 由调用方关掉这里的登记，避免同一区段出现两条相同的截断/超时结果。
     If includeScanDiagnostics Then
         If scanWindowTruncated Then
             issues.Add BuildScanWindowWarningIssue( _
-                recordWs, sectionStartRow, sectionEndRow)
+                recordWs, sectionStartRow, sectionEndRow, scanWindowDiagnostic)
         End If
         If scanTimedOut Then
             issues.Add BuildScanTimeoutIssue( _
@@ -2448,6 +2449,7 @@ Private Function CollectExpiredDevicesInSection( _
     ByVal reportTestEnd As Date, _
     ByRef scanWindowTruncated As Boolean, _
     ByRef scanTimedOut As Boolean, _
+    ByRef scanWindowDiagnostic As String, _
     Optional ByVal recordFormCategory As String = vbNullString) As Collection
 
     Dim results As New Collection
@@ -2500,7 +2502,7 @@ Private Function CollectExpiredDevicesInSection( _
                         reportName, reportNumber, reportTestEnd, _
                         sectionRange.Column + sectionRange.Columns.Count - 1, _
                         seenDateCells, results, scanWindowTruncated, scanTimedOut, _
-                        recordFormCategory
+                        scanWindowDiagnostic, recordFormCategory
                 End If
             End If
         End If
@@ -2551,6 +2553,9 @@ End Function
 ' 两条扫描路径共用设备表边界：下一个同列有效期表头开始新表；其前只有带设备名的
 ' 有效期/疑似日期填写才延长本表。空白、普通测量值和隐藏行不表示设备遗漏。
 ' 表头行右侧不属于设备数据行，所以打印区更宽本身不构成扫描截断。
+' 能开新表的只有同行左侧带名称列的表头：没有名称列的“有效期”文本（如附注
+' “有效期见附页”）下方取不到设备名、本就不参与校准判断，把它当成新表只会把
+' 上一张表提前截断、静默漏掉其后的设备。
 ' 越界检查同样计入扫描预算；未检查完只能报扫描超时，不能推断没有遗漏。
 Public Sub ResolveCalibrationScanWindow( _
     ByVal ws As Worksheet, ByVal headerCell As Range, _
@@ -2591,7 +2596,8 @@ Public Sub ResolveCalibrationScanWindow( _
                         lastEquipmentRow = valueCell.Row
                     ElseIf IsCalibrationHeaderText( _
                         NormalizeRecordTitleText(SafeReadCellText(valueCell))) Then
-                        GoTo BoundaryFound
+                        If modEmissionReportCore.CalibrationHeaderHasNameColumn( _
+                            ws, valueCell) Then GoTo BoundaryFound
                     End If
                 End If
             End If
@@ -2617,6 +2623,7 @@ Private Sub CollectExpiredFromHeader( _
     ByRef results As Collection, _
     ByRef scanWindowTruncated As Boolean, _
     ByRef scanTimedOut As Boolean, _
+    ByRef scanWindowDiagnostic As String, _
     Optional ByVal recordFormCategory As String = vbNullString)
 
     Dim firstCol As Long
@@ -2641,7 +2648,16 @@ Private Sub CollectExpiredFromHeader( _
     ResolveCalibrationScanWindow ws, headerCell, sectionEndRow, sectionLastCol, _
         scanLastRow, scanLastCol, headerWindowTruncated, scanTimedOut
     If scanTimedOut Then Exit Sub
-    If headerWindowTruncated Then scanWindowTruncated = True
+    If headerWindowTruncated Then
+        scanWindowTruncated = True
+        ' 一个区段只出一条截断警告：记下第一处截断的表头和它的实际窗口末行，
+        ' 光有 DOWN_ROWS 这个常量定位不到是哪张表被截断。
+        If scanWindowDiagnostic = vbNullString Then
+            scanWindowDiagnostic = "HEADER=" & headerCell.Address(False, False) & _
+                "; DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+                "; SCAN_LAST_ROW=" & CStr(scanLastRow)
+        End If
+    End If
 
     ' 向右扫描
     For c = lastCol + 1 To scanLastCol
@@ -3682,10 +3698,14 @@ Private Function BuildAdapterSourceDescription(ByVal result As Object) As String
     End If
 End Function
 
+' 截断只由设备末行超出表头下方 DOWN_ROWS 行触发，与右侧列预算无关，诊断串因此
+' 不输出 RIGHT_COLS。本条是区段级警告、Location 只到区段，实际边界由扫描侧经
+' scanWindowDiagnostic 带上来（表头地址 + 实际窗口末行），与校验路径口径一致。
 Private Function BuildScanWindowWarningIssue( _
     ByVal ws As Worksheet, _
     ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long) As Object
+    ByVal sectionEndRow As Long, _
+    ByVal scanWindowDiagnostic As String) As Object
 
     Dim issue As Object
 
@@ -3693,8 +3713,7 @@ Private Function BuildScanWindowWarningIssue( _
     issue.CompareMode = vbTextCompare
     issue("Code") = "CALIBRATION_SCAN_WINDOW_TRUNCATED"
     issue("Location") = ws.Name & "!" & CStr(sectionStartRow) & ":" & CStr(sectionEndRow)
-    issue("Actual") = "DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-        "; RIGHT_COLS=" & CStr(RECORD_CALIBRATION_SCAN_RIGHT_COLS)
+    issue("Actual") = scanWindowDiagnostic
     issue("Severity") = 1
     issue("Summary") = DecodeU( _
         "6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002")

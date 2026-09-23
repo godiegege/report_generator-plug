@@ -14742,7 +14742,8 @@ Public Sub RefreshAllExternalLinks()
 
         .Range("A4:M4").Value = Array( _
             U("5E8F,53F7"), U("94FE,63A5,7C7B,578B"), U("5F53,524D,6E90,5B8C,6574,8DEF,5F84"), U("5F53,524D,6E90,6587,4EF6,540D"), _
-            U("5904,7406,65B9,5F0F"), U("65B0,6E90,5B8C,6574,8DEF,5F84"), U("65B0,6E90,6587,4EF6,540D"), U("5F15,7528,6B21,6570"), _
+            U("5904,7406,65B9,5F0F"), U("65B0,6E90,5B8C,6574,8DEF,5F84"), _
+            U("65B0,6E90,6587,4EF6,8DEF,5F84"), U("5F15,7528,6B21,6570"), _
             U("4E3B,8981,5F15,7528,4F4D,7F6E,FF08,6700,591A,0032,0030,5904,FF09"), U("6821,9A8C,72B6,6001"), U("5907,6CE8"), U("9009,62E9,65B0,6E90"), _
             U("6E05,9664"))
     End With
@@ -14918,6 +14919,9 @@ Private Sub SaveExistingLinkMappings( _
             ' becomes Keep, so only explicitly selected links are replaced.
             If actionText = U("66FF,6362") And newSource = vbNullString Then
                 actionText = U("4FDD,7559")
+            ElseIf actionText = U("66FF,6362") And _
+                   IsCompletedLinkMappingSource(oldSource, newSource) Then
+                actionText = U("4FDD,7559")
             End If
 
             mapKey = LinkMappingKey(linkType, oldSource)
@@ -14962,7 +14966,7 @@ Private Sub FormatLinkMapSheet(ByVal ws As Worksheet, ByVal lastRow As Long)
     Dim borderLastRow As Long
 
     ' Keep the full link data in hidden columns, but show only the fields
-    ' needed for normal operation: sequence, old file, action, new file,
+    ' needed for normal operation: sequence, old file, action, new source path,
     ' validation status and the file-picker button.
     With ws.Range("A4:M4")
         .Font.Bold = True
@@ -14995,7 +14999,7 @@ Private Sub FormatLinkMapSheet(ByVal ws As Worksheet, ByVal lastRow As Long)
     ws.Columns("A").ColumnWidth = 6
     ws.Columns("D").ColumnWidth = 38
     ws.Columns("E").ColumnWidth = 11
-    ws.Columns("G").ColumnWidth = 38
+    ws.Columns("G").ColumnWidth = 65
     ws.Columns("J").ColumnWidth = 18
     ws.Columns("L").ColumnWidth = 14
     ws.Columns("M").ColumnWidth = 14
@@ -15279,16 +15283,26 @@ ErrorHandler:
     MsgBox U("6E05,9664,65B0,6E90,5931,8D25,FF1A") & Err.Description, vbCritical
 End Sub
 
-Private Sub SetLinkMappingRowSource( _
+' Return True only when the selected file is a replacement source.
+Private Function SetLinkMappingRowSource( _
     ByVal ws As Worksheet, _
     ByVal rowIndex As Long, _
-    ByVal newSource As String)
+    ByVal newSource As String) As Boolean
+
+    If IsCompletedLinkMappingSource(CStr(ws.Cells(rowIndex, "C").Value2), newSource) Then
+        ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
+        ws.Cells(rowIndex, "F").Value2 = Trim$(CStr(ws.Cells(rowIndex, "C").Value2))
+        SetLinkMapHyperlinkCell ws, rowIndex, CStr(ws.Cells(rowIndex, "F").Value2)
+        ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(U("4FDD,7559"), vbNullString)
+        Exit Function
+    End If
 
     ws.Cells(rowIndex, "E").Value = U("66FF,6362")
     ws.Cells(rowIndex, "F").Value = newSource
     SetLinkMapHyperlinkCell ws, rowIndex, newSource
     ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(U("66FF,6362"), newSource)
-End Sub
+    SetLinkMappingRowSource = True
+End Function
 
 Private Sub SetLinkMapHyperlinkCell( _
     ByVal ws As Worksheet, _
@@ -15296,7 +15310,6 @@ Private Sub SetLinkMapHyperlinkCell( _
     ByVal sourcePath As String)
 
     Dim targetCell As Range
-    Dim displayName As String
 
     Set targetCell = ws.Cells(rowIndex, "G")
     sourcePath = Trim$(sourcePath)
@@ -15310,18 +15323,16 @@ Private Sub SetLinkMapHyperlinkCell( _
         Exit Sub
     End If
 
-    displayName = LinkSourceFileName(sourcePath)
-    If displayName = vbNullString Then displayName = sourcePath
-    targetCell.Value = displayName
+    targetCell.NumberFormat = "@"
+    targetCell.Value2 = sourcePath
 
     ' A long or unusual path can exceed Excel's hyperlink limits. The full
-    ' path remains safely stored in hidden column F even if hyperlink creation
-    ' is unavailable, so saving the mapping is never blocked by display logic.
+    ' path remains visible in G and stored in F if hyperlink creation fails.
     On Error Resume Next
     ws.Hyperlinks.Add _
         Anchor:=targetCell, _
         Address:=sourcePath, _
-        TextToDisplay:=displayName
+        TextToDisplay:=sourcePath
     On Error GoTo 0
 End Sub
 
@@ -15389,10 +15400,38 @@ Private Sub RebaseLinkMappingRowToCurrentSource( _
     ws.Cells(rowIndex, "C").Value = currentSource
     ws.Cells(rowIndex, "D").Value = LinkSourceFileName(currentSource)
     ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
-    ws.Cells(rowIndex, "F").ClearContents
-    ClearLinkMapHyperlinkCell ws, rowIndex
-    ws.Cells(rowIndex, "J").Value = U("5F53,524D,6E90,5DF2,540C,6B65,FF0C,53EF,7EE7,7EED,9009,62E9,65B0,6E90")
+    ws.Cells(rowIndex, "F").Value2 = currentSource
+    SetLinkMapHyperlinkCell ws, rowIndex, currentSource
+    ws.Cells(rowIndex, "J").Value = _
+        U("5F53,524D,6E90,5DF2,540C,6B65,FF0C,53EF,7EE7,7EED,9009,62E9,65B0,6E90")
 End Sub
+
+Private Function IsCompletedLinkMappingSource( _
+    ByVal currentSource As String, _
+    ByVal displayedSource As String) As Boolean
+
+    If Trim$(displayedSource) = vbNullString Then Exit Function
+    IsCompletedLinkMappingSource = StrComp( _
+        NormalizeLinkText(currentSource), NormalizeLinkText(displayedSource), _
+        vbTextCompare) = 0
+End Function
+
+Private Function RestoreCompletedLinkMappingAsKeep( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByRef actionText As String, _
+    ByVal oldSource As String, _
+    ByVal newSource As String) As Boolean
+
+    If actionText <> U("66FF,6362") Then Exit Function
+    If Not IsCompletedLinkMappingSource(oldSource, newSource) Then Exit Function
+
+    ' A completed row displays its current source in F. Selecting Replace
+    ' without choosing another file leaves the completed mapping as Keep.
+    actionText = U("4FDD,7559")
+    ws.Cells(rowIndex, "E").Value = actionText
+    RestoreCompletedLinkMappingAsKeep = True
+End Function
 
 Private Function SynchronizeCompletedLinkMappingRow( _
     ByVal wb As Workbook, _
@@ -15523,6 +15562,7 @@ Private Sub PrepareExternalLinkMappingsForAutomaticSave(ByVal wb As Workbook)
         If oldSource <> vbNullString Then
             actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
             newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            RestoreCompletedLinkMappingAsKeep ws, rowIndex, actionText, oldSource, newSource
 
             If actionText = U("66FF,6362") Then
                 If newSource <> vbNullString Then
@@ -15532,8 +15572,12 @@ Private Sub PrepareExternalLinkMappingsForAutomaticSave(ByVal wb As Workbook)
                 End If
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
             ElseIf actionText = U("4FDD,7559") Then
-                ws.Cells(rowIndex, "F").ClearContents
-                ClearLinkMapHyperlinkCell ws, rowIndex
+                If IsCompletedLinkMappingSource(oldSource, newSource) Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, vbNullString)
             Else
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
@@ -15778,6 +15822,7 @@ Public Sub SaveExternalLinkMappings()
     Dim oldSource As String
     Dim newSource As String
     Dim savedCount As Long
+    Dim restoredCount As Long
     Dim missingCount As Long
     Dim details As String
     Dim messageText As String
@@ -15808,6 +15853,10 @@ Public Sub SaveExternalLinkMappings()
         If oldSource <> vbNullString Then
             actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
             newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            If RestoreCompletedLinkMappingAsKeep( _
+                ws, rowIndex, actionText, oldSource, newSource) Then
+                restoredCount = restoredCount + 1
+            End If
 
             If actionText = U("66FF,6362") Then
                 If newSource <> vbNullString Then
@@ -15822,8 +15871,12 @@ Public Sub SaveExternalLinkMappings()
                         U("884C,FF1A,5DF2,9009,62E9,201C,66FF,6362,201D,FF0C,4F46,672A,6307,5B9A,65B0,6E90,6587,4EF6,3002")
                 End If
             ElseIf actionText = U("4FDD,7559") Then
-                ws.Cells(rowIndex, "F").ClearContents
-                ClearLinkMapHyperlinkCell ws, rowIndex
+                If IsCompletedLinkMappingSource(oldSource, newSource) Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, vbNullString)
             Else
                 ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
@@ -15834,7 +15887,7 @@ Public Sub SaveExternalLinkMappings()
     Application.ScreenUpdating = oldScreenUpdating
     stateCaptured = False
 
-    If savedCount = 0 Then
+    If savedCount = 0 And restoredCount = 0 Then
         messageText = U("6CA1,6709,53EF,4FDD,5B58,7684,5916,90E8,94FE,63A5,8BBE,7F6E,3002,8BF7,5148,9009,62E9,66FF,6362,6587,4EF6,3002")
         If missingCount > 0 And Trim$(details) <> vbNullString Then
             messageText = messageText & vbCrLf & vbCrLf & details
@@ -15858,7 +15911,8 @@ Public Sub SaveExternalLinkMappings()
     Err.Clear
     On Error GoTo ErrorHandler
 
-    messageText = U("5DF2,4FDD,5B58,5916,90E8,94FE,63A5,8BBE,7F6E,6570,FF1A") & CStr(savedCount)
+    messageText = U("5DF2,4FDD,5B58,5916,90E8,94FE,63A5,8BBE,7F6E,6570,FF1A") & _
+                  CStr(savedCount + restoredCount)
 
     If missingCount > 0 Then
         messageText = messageText & vbCrLf & _
@@ -16005,6 +16059,7 @@ Public Sub ChooseNewSourceForSelectedLinks()
     Dim newSource As String
     Dim rowIndex As Long
     Dim changedRows As Object
+    Dim replacementCount As Long
 
     If Not WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
         MsgBox U("8BF7,5148,8FD0,884C,201C,626B,63CF,5168,90E8,5916,90E8,94FE,63A5,201D,3002"), vbExclamation
@@ -16037,14 +16092,17 @@ Public Sub ChooseNewSourceForSelectedLinks()
                Trim$(CStr(ws.Cells(rowIndex, "C").Value)) <> vbNullString Then
 
                 If Not changedRows.Exists(CStr(rowIndex)) Then
-                    SetLinkMappingRowSource ws, rowIndex, newSource
-                    changedRows(CStr(rowIndex)) = True
+                    changedRows(CStr(rowIndex)) = _
+                        SetLinkMappingRowSource(ws, rowIndex, newSource)
+                    If changedRows(CStr(rowIndex)) Then _
+                        replacementCount = replacementCount + 1
                 End If
             End If
         Next rowRange
     Next area
 
-    MsgBox U("5DF2,4E3A,0020") & changedRows.Count & U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,3002"), vbInformation
+    MsgBox U("5DF2,4E3A,0020") & replacementCount & _
+           U("0020,6761,94FE,63A5,8BBE,7F6E,65B0,6E90,6587,4EF6,3002"), vbInformation
 End Sub
 
 '--------------------------------------------------------------------
@@ -16095,8 +16153,11 @@ Public Sub ChooseSourcesForAllReplacementRows()
                     U("8BF7,9009,62E9,201C") & currentFile & U("201D,5BF9,5E94,7684,65B0,6E90,6587,4EF6"))
 
                 If newSource <> vbNullString Then
-                    SetLinkMappingRowSource ws, rowIndex, newSource
-                    selectedCount = selectedCount + 1
+                    If SetLinkMappingRowSource(ws, rowIndex, newSource) Then
+                        selectedCount = selectedCount + 1
+                    Else
+                        keptCount = keptCount + 1
+                    End If
                 Else
                     ws.Cells(rowIndex, "E").Value = U("4FDD,7559")
                     ws.Cells(rowIndex, "F").ClearContents
@@ -19530,6 +19591,7 @@ Private Function ValidateAllLinkMappings( _
         If oldSource <> vbNullString Then
             actionText = Trim$(CStr(ws.Cells(rowIndex, "E").Value))
             newSource = Trim$(CStr(ws.Cells(rowIndex, "F").Value))
+            RestoreCompletedLinkMappingAsKeep ws, rowIndex, actionText, oldSource, newSource
 
             If actionText <> U("66FF,6362") And actionText <> U("4FDD,7559") Then
                 AppendLog validationLog, _
@@ -19545,10 +19607,17 @@ Private Function ValidateAllLinkMappings( _
                 End If
             End If
 
-            If newSource <> vbNullString Then
+            If actionText = U("66FF,6362") And newSource <> vbNullString Then
                 SetLinkMapHyperlinkCell ws, rowIndex, newSource
-            Else
+            ElseIf actionText = U("66FF,6362") Then
                 ClearLinkMapHyperlinkCell ws, rowIndex
+            ElseIf actionText = U("4FDD,7559") Then
+                If IsCompletedLinkMappingSource(oldSource, newSource) Then
+                    SetLinkMapHyperlinkCell ws, rowIndex, newSource
+                Else
+                    ws.Cells(rowIndex, "F").ClearContents
+                    ClearLinkMapHyperlinkCell ws, rowIndex
+                End If
             End If
             ws.Cells(rowIndex, "J").Value = ValidateMappingRowText(actionText, newSource)
         End If
@@ -20866,9 +20935,15 @@ Private Sub WriteCustomLinkCheckSheet( _
             ws.Cells(outputRow, "A").Value = mapWs.Cells(rowIndex, "A").Value
             ws.Cells(outputRow, "B").Value = mapWs.Cells(rowIndex, "E").Value
             ws.Cells(outputRow, "C").Value = mapWs.Cells(rowIndex, "D").Value
-            ws.Cells(outputRow, "D").Value = mapWs.Cells(rowIndex, "G").Value
+            If CStr(mapWs.Cells(rowIndex, "E").Value2) = U("66FF,6362") And _
+               Not IsCompletedLinkMappingSource( _
+                   CStr(mapWs.Cells(rowIndex, "C").Value2), _
+                   CStr(mapWs.Cells(rowIndex, "F").Value2)) Then
+                ws.Cells(outputRow, "D").Value = _
+                    LinkSourceFileName(CStr(mapWs.Cells(rowIndex, "F").Value2))
+                ws.Cells(outputRow, "F").Value = mapWs.Cells(rowIndex, "F").Value
+            End If
             ws.Cells(outputRow, "E").Value = mapWs.Cells(rowIndex, "J").Value
-            ws.Cells(outputRow, "F").Value = mapWs.Cells(rowIndex, "F").Value
             outputRow = outputRow + 1
         End If
     Next rowIndex

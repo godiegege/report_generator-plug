@@ -135,6 +135,12 @@ Private Const REPORT_GENERATE_BUTTON_NAME As String = "btnGenerateFinalReports"
 Private Const SINGLE_REPORT_BUTTON_NAME As String = "btnGenerateSingleReport"
 Private Const PDF_OUTPUT_BUTTON_NAME As String = "btnSelectPdfOutputFolder"
 Private Const PROOF_MIN_YEAR As Long = 2000
+Private Const VEHICLE_FIELD_SEND_ADDRESS As String = "SendAddress"
+Private Const VEHICLE_FIELD_PRODUCTION_ADDRESS As String = "ProductionAddress"
+Private Const VEHICLE_FIELD_TEST_ADDRESS As String = "TestAddress"
+Private Const VEHICLE_FIELD_MILEAGE_ADDRESS As String = "MileageAddress"
+Private Const VEHICLE_FIELD_TEST_START_ADDRESS As String = "TestStartAddress"
+Private Const VEHICLE_FIELD_TEST_END_ADDRESS As String = "TestEndAddress"
 ' 年份窗上界，与 PROOF_MIN_YEAR 配对。越界年份（如 9999-08-19）是合法日期且远在
 ' 未来，解析成功就会让设备被判为「在有效期内」，该设备的校准有效期检查被静默绕过：
 ' 本闸门保护的比较是 EvaluateCalibrationExpiryCell 里的 expiryDate < referenceDate
@@ -5154,7 +5160,8 @@ Private Sub AssertDateExtractionConsumerPaths( _
         "2026" & U("5E74") & "8" & U("6708") & "19" & U("65E5") & "8:00-2026" & _
         U("5E74") & "8" & U("6708") & "19" & U("65E5") & "17:00"
 
-    ' 固定地址链路同时经过 IsProofTestAddressValid 与 ReadCrossReportTestPeriod。
+    ' The fixed address passes through IsProofTestAddressValid and the unified
+    ' vehicle reader, which preserves the former ReadCrossReportTestPeriod rules.
     reportWs.Range("C113").NumberFormat = "@"
     reportWs.Range("C113").Value2 = chineseDateTimeRange
     AssertProofreadingCacheCondition _
@@ -7836,69 +7843,53 @@ Failed:
     SafeRecordCalibrationCellText = vbNullString
 End Function
 
-Private Sub CheckReportDateReasonableness( _
-    ByVal wb As Workbook, _
+' Read the visible fields for one report vehicle. Consumers own result wording
+' and severity; this reader owns field lookup and parsing.
+Private Function BuildReportVehicleInfo( _
+    ByVal ws As Worksheet, _
     ByVal reportName As String, _
-    ByVal reportNumber As String, _
-    ByVal wsResult As Worksheet, _
-    ByRef outputRow As Long, _
-    ByRef issueLog As String, _
-    ByRef issueCount As Long)
+    ByVal reportNumber As String) As Object
 
+    Dim vehicleInfo As Object
     Dim sendAddress As String
     Dim productionAddress As String
     Dim testAddress As String
     Dim mileageAddress As String
     Dim startAddress As String
     Dim endAddress As String
-    Dim ws As Worksheet
     Dim sendDate As Date
     Dim productionDate As Date
     Dim testStart As Date
     Dim testEnd As Date
     Dim sendPrecision As Long
     Dim productionPrecision As Long
-    Dim dateItems As Collection
+    Dim testPrecision As Long
+    Dim testValid As Boolean
     Dim sendValid As Boolean
     Dim productionValid As Boolean
-    Dim testValid As Boolean
-    Dim testFieldEligible As Boolean
+    Dim mileageValid As Boolean
+    Dim mileageValue As Double
+    Dim mileageText As String
     Dim testText As String
-    Dim testLocation As String
+    Dim dateItems As Collection
+    Dim testFieldEligible As Boolean
+    Dim vinAddress As String
+    Dim vinRaw As String
+    Dim mileageParsed As Boolean
 
-    Set ws = wb.Worksheets(reportName)
+    Set vehicleInfo = CreateObject("Scripting.Dictionary")
+    vehicleInfo.CompareMode = vbTextCompare
+    vehicleInfo("ReportName") = reportName
+    vehicleInfo("ReportNumber") = reportNumber
 
     GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
         testAddress, mileageAddress, startAddress, endAddress
+    vinAddress = GetReportVinAddress(ws, reportName)
+    vinRaw = SafeProofCellText(ws, vinAddress)
 
-    If sendAddress <> vbNullString Then
-        sendValid = ReadDateFromAddress(ws, sendAddress, sendDate, sendPrecision)
-        If Not sendValid Then
-            AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                U("65E5,671F,5408,7406,6027"), reportName & "!" & sendAddress, _
-                SafeProofCellText(ws, sendAddress), 2, _
-                U("9001,6837,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
-        Else
-            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
-                U("9001,6837,65E5,671F"), reportName & "!" & sendAddress, sendDate, _
-                issueLog, issueCount
-        End If
-    End If
-
-    If productionAddress <> vbNullString Then
-        productionValid = ReadDateFromAddress(ws, productionAddress, _
-            productionDate, productionPrecision)
-        If Not productionValid Then
-            AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                U("65E5,671F,5408,7406,6027"), reportName & "!" & productionAddress, _
-                SafeProofCellText(ws, productionAddress), 2, _
-                U("751F,4EA7,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
-        Else
-            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
-                U("751F,4EA7,65E5,671F"), reportName & "!" & productionAddress, _
-                productionDate, issueLog, issueCount
-        End If
-    End If
+    sendValid = ReadDateFromAddress(ws, sendAddress, sendDate, sendPrecision)
+    productionValid = ReadDateFromAddress(ws, productionAddress, _
+        productionDate, productionPrecision)
 
     testFieldEligible = _
         ((startAddress <> vbNullString And endAddress <> vbNullString) Or _
@@ -7906,18 +7897,16 @@ Private Sub CheckReportDateReasonableness( _
 
     If testFieldEligible Then
         If startAddress <> vbNullString And endAddress <> vbNullString Then
-            testValid = ReadDateFromAddress(ws, startAddress, testStart, sendPrecision)
-            testValid = testValid And ReadDateFromAddress(ws, endAddress, testEnd, sendPrecision)
+            testValid = ReadDateFromAddress(ws, startAddress, testStart, testPrecision)
+            testValid = testValid And ReadDateFromAddress(ws, endAddress, testEnd, testPrecision)
             testText = SafeProofCellText(ws, startAddress) & " ~ " & _
                        SafeProofCellText(ws, endAddress)
-            testLocation = startAddress & "," & endAddress
         Else
             testText = SafeProofCellText(ws, testAddress)
             Set dateItems = ExtractDatesFromText(testText)
-            testLocation = testAddress
 
             If dateItems.Count = 0 Then
-                If ReadDateFromAddress(ws, testAddress, testStart, sendPrecision) Then
+                If ReadDateFromAddress(ws, testAddress, testStart, testPrecision) Then
                     testEnd = testStart
                     testValid = True
                 End If
@@ -7927,6 +7916,158 @@ Private Sub CheckReportDateReasonableness( _
                 testValid = True
             End If
         End If
+    End If
+
+    mileageText = SafeProofCellText(ws, mileageAddress)
+    mileageParsed = TryParseNumber(mileageText, mileageValue)
+    mileageValid = mileageParsed
+    If mileageValue < 0 Then mileageValid = False
+
+    vehicleInfo("Vin") = NormalizeVinForProof(vinRaw)
+    vehicleInfo("VinRaw") = vinRaw
+    vehicleInfo("VinAddress") = vinAddress
+    vehicleInfo(VEHICLE_FIELD_SEND_ADDRESS) = sendAddress
+    vehicleInfo(VEHICLE_FIELD_PRODUCTION_ADDRESS) = productionAddress
+    vehicleInfo(VEHICLE_FIELD_TEST_ADDRESS) = testAddress
+    vehicleInfo(VEHICLE_FIELD_MILEAGE_ADDRESS) = mileageAddress
+    vehicleInfo(VEHICLE_FIELD_TEST_START_ADDRESS) = startAddress
+    vehicleInfo(VEHICLE_FIELD_TEST_END_ADDRESS) = endAddress
+    vehicleInfo("SendValid") = sendValid
+    vehicleInfo("SendDate") = CDbl(sendDate)
+    vehicleInfo("SendText") = SafeProofCellText(ws, sendAddress)
+    vehicleInfo("SendPrecision") = sendPrecision
+    vehicleInfo("ProductionValid") = productionValid
+    vehicleInfo("ProductionDate") = CDbl(productionDate)
+    vehicleInfo("ProductionText") = SafeProofCellText(ws, productionAddress)
+    vehicleInfo("ProductionPrecision") = productionPrecision
+    vehicleInfo("TestValid") = testValid
+    vehicleInfo("TestStart") = CDbl(testStart)
+    vehicleInfo("TestEnd") = CDbl(testEnd)
+    vehicleInfo("TestText") = testText
+    vehicleInfo("MileageValid") = mileageValid
+    vehicleInfo("MileageParsed") = mileageParsed
+    vehicleInfo("Mileage") = mileageValue
+    vehicleInfo("MileageText") = mileageText
+
+    Set BuildReportVehicleInfo = vehicleInfo
+End Function
+
+' A single-vehicle report produces one item. Multi-vehicle layouts can extend
+' this list without changing its consumers.
+Private Function CollectReportVehicles( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String) As Collection
+
+    Dim vehicles As Collection
+    Set vehicles = New Collection
+    Set CollectReportVehicles = vehicles
+
+    If ws Is Nothing Then Exit Function
+
+    vehicles.Add BuildReportVehicleInfo(ws, reportName, reportNumber)
+End Function
+
+' Return the first vehicle's test period for single-vehicle callers.
+Private Function ReadVehicleTestPeriod( _
+    ByVal vehicles As Collection, _
+    ByRef testStart As Date, _
+    ByRef testEnd As Date) As Boolean
+
+    Dim vehicleInfo As Object
+
+    If vehicles Is Nothing Then Exit Function
+    If vehicles.Count = 0 Then Exit Function
+
+    Set vehicleInfo = vehicles(1)
+    If Not vehicleInfo("TestValid") Then Exit Function
+
+    testStart = CDate(vehicleInfo("TestStart"))
+    testEnd = CDate(vehicleInfo("TestEnd"))
+    ReadVehicleTestPeriod = True
+End Function
+
+Private Sub CheckReportDateReasonableness( _
+    ByVal wb As Workbook, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim vehicles As Collection
+    Dim vehicleInfo As Object
+    Dim ws As Worksheet
+    Dim sendAddress As String
+    Dim productionAddress As String
+    Dim testAddress As String
+    Dim sendDate As Date
+    Dim productionDate As Date
+    Dim testStart As Date
+    Dim testEnd As Date
+    Dim sendValid As Boolean
+    Dim productionValid As Boolean
+    Dim testValid As Boolean
+    Dim testFieldEligible As Boolean
+    Dim testText As String
+    Dim testLocation As String
+
+    Set ws = wb.Worksheets(reportName)
+    Set vehicles = CollectReportVehicles(ws, reportName, reportNumber)
+    If vehicles.Count = 0 Then Exit Sub
+    Set vehicleInfo = vehicles(1)
+
+    sendAddress = vehicleInfo(VEHICLE_FIELD_SEND_ADDRESS)
+    productionAddress = vehicleInfo(VEHICLE_FIELD_PRODUCTION_ADDRESS)
+    testAddress = vehicleInfo(VEHICLE_FIELD_TEST_ADDRESS)
+    sendValid = vehicleInfo("SendValid")
+    productionValid = vehicleInfo("ProductionValid")
+    testValid = vehicleInfo("TestValid")
+    sendDate = CDate(vehicleInfo("SendDate"))
+    productionDate = CDate(vehicleInfo("ProductionDate"))
+    testStart = CDate(vehicleInfo("TestStart"))
+    testEnd = CDate(vehicleInfo("TestEnd"))
+    If sendAddress <> vbNullString Then
+        If Not sendValid Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,5408,7406,6027"), reportName & "!" & sendAddress, _
+                vehicleInfo("SendText"), 2, _
+                U("9001,6837,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
+        Else
+            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
+                U("9001,6837,65E5,671F"), reportName & "!" & sendAddress, sendDate, _
+                issueLog, issueCount
+        End If
+    End If
+
+    If productionAddress <> vbNullString Then
+        If Not productionValid Then
+            AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                U("65E5,671F,5408,7406,6027"), reportName & "!" & productionAddress, _
+                vehicleInfo("ProductionText"), 2, _
+                U("751F,4EA7,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
+        Else
+            ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
+                U("751F,4EA7,65E5,671F"), reportName & "!" & productionAddress, _
+                productionDate, issueLog, issueCount
+        End If
+    End If
+
+    testFieldEligible = _
+        ((vehicleInfo(VEHICLE_FIELD_TEST_START_ADDRESS) <> vbNullString And _
+          vehicleInfo(VEHICLE_FIELD_TEST_END_ADDRESS) <> vbNullString) Or _
+         testAddress <> vbNullString)
+
+    If testFieldEligible Then
+        If vehicleInfo(VEHICLE_FIELD_TEST_START_ADDRESS) <> vbNullString And _
+           vehicleInfo(VEHICLE_FIELD_TEST_END_ADDRESS) <> vbNullString Then
+            testLocation = vehicleInfo(VEHICLE_FIELD_TEST_START_ADDRESS) & "," & _
+                           vehicleInfo(VEHICLE_FIELD_TEST_END_ADDRESS)
+        Else
+            testLocation = testAddress
+        End If
+        testText = vehicleInfo("TestText")
 
         If Not testValid Then
             AddProofResult wsResult, outputRow, reportName, reportNumber, _
@@ -8020,23 +8161,22 @@ Private Sub CheckReportMileageReasonableness( _
     ByRef issueLog As String, _
     ByRef issueCount As Long)
 
-    Dim sendAddress As String
-    Dim productionAddress As String
-    Dim testAddress As String
-    Dim mileageAddress As String
-    Dim startAddress As String
-    Dim endAddress As String
+    Dim vehicles As Collection
+    Dim vehicleInfo As Object
     Dim ws As Worksheet
+    Dim mileageAddress As String
     Dim mileageText As String
     Dim mileageValue As Double
 
     Set ws = wb.Worksheets(reportName)
+    Set vehicles = CollectReportVehicles(ws, reportName, reportNumber)
+    If vehicles.Count = 0 Then Exit Sub
+    Set vehicleInfo = vehicles(1)
 
-    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
-        testAddress, mileageAddress, startAddress, endAddress
+    mileageAddress = vehicleInfo(VEHICLE_FIELD_MILEAGE_ADDRESS)
 
     If mileageAddress = vbNullString Then Exit Sub
-    mileageText = SafeProofCellText(ws, mileageAddress)
+    mileageText = vehicleInfo("MileageText")
 
     If mileageText = vbNullString Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
@@ -8055,13 +8195,14 @@ Private Sub CheckReportMileageReasonableness( _
         Exit Sub
     End If
 
-    If Not TryParseNumber(mileageText, mileageValue) Then
+    If Not vehicleInfo("MileageParsed") Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
             U("91CC,7A0B,8868,8BFB,6570,4E0D,662F,53EF,8BC6,522B,7684,6570,503C,3002"), issueLog, issueCount
         Exit Sub
     End If
 
+    mileageValue = vehicleInfo("Mileage")
     If mileageValue < 0 Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
@@ -8092,36 +8233,25 @@ Private Sub CollectCrossReportProofRecord( _
     ByRef issueLog As String, _
     ByRef issueCount As Long)
 
-    Dim ws As Worksheet
+    Dim vehicles As Collection
+    Dim vehicleInfo As Object
     Dim recordItem As Object
+    Dim ws As Worksheet
     Dim vinAddress As String
     Dim vinRaw As String
     Dim vinNormalized As String
-    Dim sendAddress As String
-    Dim productionAddress As String
-    Dim testAddress As String
-    Dim mileageAddress As String
-    Dim startAddress As String
-    Dim endAddress As String
-    Dim sendDate As Date
-    Dim productionDate As Date
-    Dim testStart As Date
-    Dim testEnd As Date
-    Dim sendPrecision As Long
-    Dim productionPrecision As Long
-    Dim testValid As Boolean
-    Dim sendValid As Boolean
-    Dim productionValid As Boolean
-    Dim mileageValid As Boolean
-    Dim mileageValue As Double
-    Dim mileageText As String
 
     Set ws = wb.Worksheets(reportName)
-    vinAddress = GetReportVinAddress(ws, reportName)
+
+    Set vehicles = CollectReportVehicles(ws, reportName, reportNumber)
+    If vehicles.Count = 0 Then Exit Sub
+    Set vehicleInfo = vehicles(1)
+
+    vinAddress = vehicleInfo("VinAddress")
 
     If vinAddress <> vbNullString Then
-        vinRaw = SafeProofCellText(ws, vinAddress)
-        vinNormalized = NormalizeVinForProof(vinRaw)
+        vinRaw = vehicleInfo("VinRaw")
+        vinNormalized = vehicleInfo("Vin")
 
         If vinNormalized = vbNullString Then
             AddProofResult wsResult, outputRow, reportName, reportNumber, _
@@ -8138,37 +8268,7 @@ Private Sub CollectCrossReportProofRecord( _
         End If
     End If
 
-    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
-        testAddress, mileageAddress, startAddress, endAddress
-
-    sendValid = ReadDateFromAddress(ws, sendAddress, sendDate, sendPrecision)
-    productionValid = ReadDateFromAddress(ws, productionAddress, _
-        productionDate, productionPrecision)
-    testValid = ReadCrossReportTestPeriod(ws, reportName, testStart, testEnd)
-
-    mileageText = SafeProofCellText(ws, mileageAddress)
-    mileageValid = TryParseNumber(mileageText, mileageValue)
-    If mileageValue < 0 Then mileageValid = False
-
-    Set recordItem = CreateObject("Scripting.Dictionary")
-    recordItem.CompareMode = vbTextCompare
-    recordItem("ReportName") = reportName
-    recordItem("ReportNumber") = reportNumber
-    recordItem("Vin") = vinNormalized
-    recordItem("VinRaw") = vinRaw
-    recordItem("VinAddress") = vinAddress
-    recordItem("SendValid") = sendValid
-    recordItem("SendDate") = CDbl(sendDate)
-    recordItem("SendPrecision") = sendPrecision
-    recordItem("ProductionValid") = productionValid
-    recordItem("ProductionDate") = CDbl(productionDate)
-    recordItem("ProductionPrecision") = productionPrecision
-    recordItem("TestValid") = testValid
-    recordItem("TestStart") = CDbl(testStart)
-    recordItem("TestEnd") = CDbl(testEnd)
-    recordItem("MileageValid") = mileageValid
-    recordItem("Mileage") = mileageValue
-    recordItem("MileageText") = mileageText
+    Set recordItem = vehicleInfo
     records.Add recordItem
 End Sub
 
@@ -8469,55 +8569,17 @@ Public Function TryGetReportTestEndForCalibration( _
     ByRef reportTestEnd As Date) As Boolean
 
     Dim reportTestStart As Date
+    Dim vehicles As Collection
 
     If reportWorksheet Is Nothing Then
         Err.Raise vbObjectError + 3410, "TryGetReportTestEndForCalibration", _
             U("6821,51C6,6709,6548,671F,6821,5BF9,9700,8981,62A5,544A,5DE5,4F5C,8868,3002")
     End If
 
-    TryGetReportTestEndForCalibration = ReadCrossReportTestPeriod( _
-        reportWorksheet, reportName, reportTestStart, reportTestEnd)
-End Function
-
-Private Function ReadCrossReportTestPeriod( _
-    ByVal ws As Worksheet, _
-    ByVal reportName As String, _
-    ByRef testStart As Date, _
-    ByRef testEnd As Date) As Boolean
-
-    Dim sendAddress As String
-    Dim productionAddress As String
-    Dim testAddress As String
-    Dim mileageAddress As String
-    Dim startAddress As String
-    Dim endAddress As String
-    Dim precisionValue As Long
-    Dim dateItems As Collection
-    Dim testText As String
-
-    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
-        testAddress, mileageAddress, startAddress, endAddress
-
-    If startAddress <> vbNullString And endAddress <> vbNullString Then
-        If ReadDateFromAddress(ws, startAddress, testStart, precisionValue) And _
-           ReadDateFromAddress(ws, endAddress, testEnd, precisionValue) Then
-
-            ReadCrossReportTestPeriod = True
-        End If
-        Exit Function
-    End If
-
-    testText = SafeProofCellText(ws, testAddress)
-    Set dateItems = ExtractDatesFromText(testText)
-
-    If dateItems.Count > 0 Then
-        testStart = CDate(dateItems(1))
-        testEnd = CDate(dateItems(dateItems.Count))
-        ReadCrossReportTestPeriod = True
-    ElseIf ReadDateFromAddress(ws, testAddress, testStart, precisionValue) Then
-        testEnd = testStart
-        ReadCrossReportTestPeriod = True
-    End If
+    Set vehicles = CollectReportVehicles( _
+        reportWorksheet, reportName, vbNullString)
+    TryGetReportTestEndForCalibration = ReadVehicleTestPeriod( _
+        vehicles, reportTestStart, reportTestEnd)
 End Function
 
 Private Function GetReportVinAddress( _

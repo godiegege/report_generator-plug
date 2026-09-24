@@ -181,6 +181,16 @@ Private Const PROOF_MILEAGE_WARN As Double = 500000#
 Private Const PROOF_MILEAGE_MAX As Double = 1000000#
 Private Const PROOF_VISUAL_LIMIT As Long = 25
 
+Private Const SLOT_MAX_NUMBER As Long = 3
+Private Const SLOT_LABEL_SEARCH_COLUMNS As Long = 4
+Private Const SAMPLE_COUNT_SEARCH_COLUMNS As Long = 8
+
+Private Const MULTI_VEHICLE_VIN_1 As String = "LS5A2DME5TA200024"
+Private Const MULTI_VEHICLE_VIN_2 As String = "LS5A2DME5TA200025"
+Private Const MULTI_VEHICLE_VIN_3 As String = "LS5A2DME5TA200026"
+
+Private mMultiVehicleSelfTestStep As String
+
 ' 校对缓存签名的扫描上限：区域块数与单次签名读取的单元格总数。
 ' 超限时只记录截断标记，避免异常庞大的已用区域拖慢每次缓存判定。
 Private Const PROOF_SCOPE_MAX_AREAS As Long = 4096
@@ -5139,6 +5149,632 @@ TestFailed:
     RunDeviceRefreshWorkflowSelfTests = "FAIL: " & failureText
 End Function
 
+' ============================================================================
+' ----------------------------------------------------------------------------
+' ============================================================================
+Public Function RunMultiVehicleReportSelfTests() As String
+
+    Dim fixture As Workbook
+    Dim exhaustWs As Worksheet
+    Dim crankWs As Worksheet
+    Dim evapWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+    Dim failureText As String
+    Dim exhaustName As String
+    Dim crankName As String
+    Dim evapName As String
+    Dim slotRows As Long
+    Dim levelText As String
+    Dim summaryText As String
+    Dim locationText As String
+    Dim actualText As String
+    Dim reportNumberBefore As String
+
+    On Error GoTo TestFailed
+
+    exhaustName = U("6392,6C14")
+    crankName = U("66F2,8F74,7BB1")
+    evapName = U("84B8,53D1")
+
+    mMultiVehicleSelfTestStep = "build-exhaust"
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set exhaustWs = fixture.Worksheets(1)
+    exhaustWs.Name = exhaustName
+    BuildMultiVehicleExhaustLayout exhaustWs, "WT-20250401-01"
+    mMultiVehicleSelfTestStep = "build-crankcase"
+    Set crankWs = fixture.Worksheets.Add(After:=exhaustWs)
+    crankWs.Name = crankName
+    BuildMultiVehicleReferenceSlotLayout crankWs, "WT-20250401-02", exhaustName
+    mMultiVehicleSelfTestStep = "build-evap"
+    Set evapWs = fixture.Worksheets.Add(After:=crankWs)
+    evapWs.Name = evapName
+    BuildMultiVehicleReferenceSlotLayout evapWs, "WT-20250401-03", exhaustName
+    mMultiVehicleSelfTestStep = "build-record"
+    Set recordWs = fixture.Worksheets.Add(After:=evapWs)
+    recordWs.Name = U("65B0,8BB0,5F55,5355")
+    recordWs.Range("A1").Value2 = exhaustName & U("8BB0,5F55,5355")
+    recordWs.Range("A2:B2").Value = Array("VIN", MULTI_VEHICLE_VIN_1)
+    mMultiVehicleSelfTestStep = "build-settings"
+    Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = SETTINGS_SHEET
+    settingsWs.Range("A13").Value2 = exhaustName
+    settingsWs.Range("D13").Value2 = "'" & exhaustName & "'!B1"
+    settingsWs.Range("A14").Value2 = crankName
+    settingsWs.Range("D14").Value2 = "'" & crankName & "'!B1"
+    settingsWs.Range("A15").Value2 = evapName
+    settingsWs.Range("D15").Value2 = "'" & evapName & "'!B1"
+
+    modQueryAdapter.EnableControlledAdapters
+
+    ' One filled slot still uses the labeled layout and its actual value cells.
+    mMultiVehicleSelfTestStep = "single-car"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("58F9,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("58F9,8F86,62A5,544A,4E0D,5F97,51FA,591A,8F66,69FD,4F4D,7ED3,679C,FF0C,5F53,524D") & _
+        U("884C,6570,FF1A") & _
+        CStr(slotRows)
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "R65") = vbNullString, _
+        "A slot label must not be read as the sample date."
+
+    ' A future date in the first slot must be reported at the slot location.
+    exhaustWs.Range("S65").NumberFormat = "yyyy-mm-dd"
+    exhaustWs.Range("S65").Value = DateSerial(2999, 1, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0, _
+        "The first slot's future date must be reported at 1#: " & _
+        levelText
+
+    mMultiVehicleSelfTestStep = "two-cars"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("4E24,8F86,90FD,586B,9F50,65F6,4E0D,5F97,51FA,69FD,4F4D,7ED3,679C,FF0C,5F53,524D") & _
+        U("884C,6570,FF1A") & _
+        CStr(slotRows)
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+        U("653E,884C,7684,4E24,8F86,62A5,544A,4E0D,5F97,51FA,9010,8F66,7ED3,679C,884C,3002")
+
+    mMultiVehicleSelfTestStep = "same-month-date-order"
+    exhaustWs.Range("S66").Value = DateSerial(2025, 4, 1)
+    exhaustWs.Range("S69").Value = DateSerial(2025, 4, 3)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "D", U("65E5,671F,987A,5E8F")) = 2, _
+        "Both production-after-send and production-after-test must block " & _
+        "within the same month."
+    exhaustWs.Range("S66").Value = DateSerial(2025, 3, 21)
+    exhaustWs.Range("S69").Value = DateSerial(2025, 3, 2)
+
+    exhaustWs.Range("S66").NumberFormat = "yyyy-mm-dd"
+    exhaustWs.Range("S66").Value = DateSerial(2025, 5, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#")
+    actualText = ProofreadingResultFieldAtLocation(fixture, exhaustName, "2#", "F")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 And _
+        InStr(1, actualText, CStr(CDbl(DateSerial(2025, 5, 1))), vbTextCompare) > 0, _
+        U("591A,8F66,62A5,544A,7684,9010,8F66,7ED3,679C,5FC5,987B,843D,5728,6837,8F66,5E8F") & _
+        U("53F7,4E0A,FF0C,5F53,524D,7EA7,522B,FF1A") & _
+        levelText & U("FF1B,5F53,524D,5185,5BB9,FF1A") & actualText
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "S66") = vbNullString, _
+        U("591A,8F66,62A5,544A,4E0D,5F97,518D,628A,7ED3,679C,5199,5728,69FD,4F4D,5355,5143") & _
+        U("683C,5730,5740,4E0A,3002")
+
+    exhaustWs.Range("S66").Value = DateSerial(2025, 3, 21)
+    mMultiVehicleSelfTestStep = "two-car-mileage"
+    exhaustWs.Range("T121").Value = -5
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0, _
+        U("591A,8F66,62A5,544A,7684,91CC,7A0B,95EE,9898,5FC5,987B,9010,8F66,5F52,5C5E,FF0C") & _
+        U("5F53,524D,7EA7,522B,FF1A") & _
+        levelText
+
+    exhaustWs.Range("T121").Value = 1300
+    exhaustWs.Range("T120").Value = 600000
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        StrComp(levelText, U("8B66,544A"), vbTextCompare) = 0, _
+        U("7B2C,4E00,8F86,7684,91CC,7A0B,63D0,793A,5FC5,987B,5199,5728,0020,0031,0023,0020") & _
+        U("4E0A,FF0C,5F53,524D,7EA7,522B,FF1A") & _
+        levelText
+
+    mMultiVehicleSelfTestStep = "three-cars"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("53C1,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    FillMultiVehicleExhaustSlot exhaustWs, 3, DateSerial(2025, 3, 22), _
+        DateSerial(2025, 3, 3), MULTI_VEHICLE_VIN_3, 1400
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("4E09,8F86,90FD,586B,9F50,65F6,4E0D,5F97,51FA,69FD,4F4D,7ED3,679C,FF0C,5F53,524D") & _
+        U("884C,6570,FF1A") & _
+        CStr(slotRows)
+
+    exhaustWs.Range("S70").NumberFormat = "yyyy-mm-dd"
+    exhaustWs.Range("S70").Value = DateSerial(2999, 1, 1)
+    exhaustWs.Range("T135").Value = 600000
+    exhaustWs.Range("L97").Value = DateSerial(2999, 1, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultLevelAtLocation(fixture, exhaustName, "3#")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0, _
+        U("7B2C,4E09,8F86,7684,65E5,671F,95EE,9898,5FC5,987B,5199,5728,0020,0033,0023,0020") & _
+        U("4E0A,FF0C,5F53,524D,7EA7,522B,FF1A") & _
+        levelText
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "S70") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "K97") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "H111") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "S135") = vbNullString, _
+        U("7ED3,679C,533A,7684,0020,0031,0023,002F,0032,0023,002F,0033,0023,0020,4E0D,5F97") & _
+        U("88AB,5F53,6210,6837,8F66,69FD,4F4D,3002")
+
+    mMultiVehicleSelfTestStep = "slot-count-mismatch"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("58F9,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "G")
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 And _
+        InStr(1, summaryText, U("5DF2,586B,6837,8F66,6570"), vbTextCompare) > 0, _
+        U("5DF2,586B,69FD,4F4D,6570,4E0E,8868,5934,6837,54C1,6570,91CF,4E0D,4E00,81F4,65F6") & _
+        U("5FC5,987B,963B,65AD,FF0C,5F53,524D,884C,6570,FF1A") & _
+        CStr(slotRows) & U("FF1B,6587,6848,FF1A") & summaryText
+
+    reportNumberBefore = CStr(exhaustWs.Range("B1").Value2)
+    exhaustWs.Range("B1").Value2 = "WT-1#2#3#"
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, summaryText, U("5DF2,586B,6837,8F66,6570"), vbTextCompare) > 0, _
+        U("62A5,544A,7F16,53F7,4E0D,5F97,53C2,4E0E,6837,8F66,69FD,4F4D,5224,5B9A,3002")
+    exhaustWs.Range("B1").Value2 = reportNumberBefore
+
+    mMultiVehicleSelfTestStep = "partial-fill"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    ClearMultiVehicleCell exhaustWs.Range("S69")
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "G")
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    locationText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "E")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 And _
+        InStr(1, summaryText, U("53EA,586B,4E86,90E8,5206,5B57,6BB5"), vbTextCompare) > 0 And _
+        InStr(1, summaryText, U("751F,4EA7,65E5,671F"), vbTextCompare) > 0 And _
+        InStr(1, locationText, "2#", vbTextCompare) > 0, _
+        U("69FD,4F4D,90E8,5206,586B,5199,65F6,5FC5,987B,963B,65AD,5E76,6307,51FA,7F3A,4EC0") & _
+        U("4E48,FF0C,5F53,524D,4F4D,7F6E,FF1A") & _
+        locationText & U("FF1B,6587,6848,FF1A") & summaryText
+
+    mMultiVehicleSelfTestStep = "sequence-gap"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    FillMultiVehicleExhaustSlot exhaustWs, 3, DateSerial(2025, 3, 22), _
+        DateSerial(2025, 3, 3), MULTI_VEHICLE_VIN_3, 1400
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, summaryText, U("8DF3,53F7"), vbTextCompare) > 0, _
+        U("5DF2,586B,69FD,4F4D,8DF3,53F7,65F6,5FC5,987B,963B,65AD,FF0C,5F53,524D,884C,6570") & _
+        U("FF1A") & _
+        CStr(slotRows) & U("FF1B,6587,6848,FF1A") & summaryText
+
+    mMultiVehicleSelfTestStep = "vin-duplicate"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_1, 1300
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, summaryText, U("0056,0049,004E,76F8,540C"), vbTextCompare) > 0, _
+        U("540C,4E00,62A5,544A,5185,4E24,4E2A,69FD,4F4D,0056,0049,004E,76F8,540C,65F6,5FC5") & _
+        U("987B,963B,65AD,FF0C,5F53,524D,884C,6570,FF1A") & _
+        CStr(slotRows) & U("FF1B,6587,6848,FF1A") & summaryText
+
+    mMultiVehicleSelfTestStep = "layout-partial"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    ClearMultiVehicleCell exhaustWs.Range("B120")
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "G")
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    actualText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "F")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0 And _
+        InStr(1, actualText, "VIN", vbTextCompare) > 0 And _
+        InStr(1, summaryText, U("53EA,6709,90E8,5206"), vbTextCompare) > 0, _
+        U("53EA,6709,90E8,5206,5B57,6BB5,627E,5230,5E8F,53F7,6807,7B7E,65F6,5FC5,987B,963B") & _
+        U("65AD,FF0C,5F53,524D,884C,6570,FF1A") & _
+        CStr(slotRows) & U("FF1B,5F53,524D,5185,5BB9,FF1A") & actualText & _
+        U("FF1B,6587,6848,FF1A") & summaryText
+
+    exhaustWs.Range("S65").NumberFormat = "yyyy-mm-dd"
+    exhaustWs.Range("S65").Value = DateSerial(2999, 1, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    levelText = ProofreadingResultLevelAtLocation(fixture, exhaustName, "S65")
+    AssertMultiVehicleCondition _
+        StrComp(levelText, U("9519,8BEF"), vbTextCompare) = 0, _
+        U("6A21,677F,5F02,5E38,65F6,5FC5,987B,4FDD,7559,73B0,6709,5355,8F66,8BFB,53D6,8DEF") & _
+        U("5F84,FF0C,5F53,524D,7EA7,522B,FF1A") & _
+        levelText
+    exhaustWs.Range("B120").Value2 = "VIN"
+
+    mMultiVehicleSelfTestStep = "empty-values"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    exhaustWs.Range("S67").NumberFormat = _
+        "yyyy" & """" & U("5E74") & """" & "mm" & """" & U("6708") & """" & _
+        "dd" & """" & U("65E5") & """"
+    exhaustWs.Range("S67").Formula = "=Z200"
+    exhaustWs.Range("S70").Value2 = U("2014,2014")
+    exhaustWs.Range("H122").Value2 = "/"
+    exhaustWs.Range("T122").Value = 0
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("7A7A,767D,3001,0030,3001,96F6,503C,65E5,671F,3001,2014,2014,3001,002F,0020,90FD") & _
+        U("5FC5,987B,89C6,4E3A,672A,586B,FF0C,5F53,524D,884C,6570,FF1A") & _
+        CStr(slotRows)
+
+    mMultiVehicleSelfTestStep = "crankcase-reference"
+    crankWs.Range("F68").Value2 = U("8D30,8F86")
+    slotRows = RunMultiVehicleSlotRound(fixture, crankName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("5F15,7528,7A7A,767D,683C,4EA7,751F,7684,96F6,503C,65E5,671F,5FC5,987B,89C6,4E3A") & _
+        U("672A,586B,FF0C,5F53,524D,884C,6570,FF1A") & _
+        CStr(slotRows)
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, crankName, "3#") = vbNullString, _
+        U("672A,586B,7684,69FD,4F4D,4E0D,5F97,51FA,9010,8F66,7ED3,679C,884C,3002")
+
+    mMultiVehicleSelfTestStep = "out-of-list"
+    evapWs.Range("F68").Value2 = U("58F9,8F86")
+    slotRows = RunMultiVehicleSlotRound(fixture, evapName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("540D,5355,5916,62A5,544A,4E0D,5F97,6309,6837,8F66,69FD,4F4D,8BFB,53D6,FF0C,5F53") & _
+        U("524D,884C,6570,FF1A") & _
+        CStr(slotRows)
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, evapName, "2#") = vbNullString, _
+        U("540D,5355,5916,62A5,544A,4E0D,5F97,628A,7ED3,679C,5199,5728,6837,8F66,5E8F,53F7") & _
+        U("4E0A,3002")
+
+    mMultiVehicleSelfTestStep = "scope-exclusion"
+    ClearMultiVehicleExhaustSlots exhaustWs
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    exhaustWs.Rows(66).Hidden = True
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    actualText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "F")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, actualText, U("9001,6837,65E5,671F"), vbTextCompare) > 0 And _
+        InStr(1, summaryText, U("53EA,6709,90E8,5206"), vbTextCompare) > 0, _
+        U("5B57,6BB5,540D,5408,5E76,533A,5185,7684,9690,85CF,884C,5FC5,987B,6309,73B0,6709") & _
+        U("8303,56F4,89C4,5219,6392,9664,FF0C,5F53,524D,5F53,524D,5185,5BB9,FF1A") & _
+        actualText & U("FF1B,6587,6848,FF1A") & summaryText
+    exhaustWs.Rows(66).Hidden = False
+
+    mMultiVehicleSelfTestStep = "hidden-label-column"
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        "Restoring the hidden row must restore the complete slot layout."
+    exhaustWs.Columns("R").Hidden = True
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    actualText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "F")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, actualText, U("9001,6837,65E5,671F"), vbTextCompare) > 0 And _
+        InStr(1, actualText, U("751F,4EA7,65E5,671F"), vbTextCompare) > 0, _
+        "Hidden label columns must exclude their slot fields: " & actualText
+    exhaustWs.Columns("R").Hidden = False
+
+    exhaustWs.Visible = xlSheetHidden
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("9690,85CF,62A5,544A,4E0D,5F97,4EA7,751F,69FD,4F4D,7ED3,679C,FF0C,5F53,524D,884C") & _
+        U("6570,FF1A") & _
+        CStr(slotRows)
+    exhaustWs.Visible = xlSheetVisible
+
+    ' Labels below a one-row field name are outside that field's slot area.
+    mMultiVehicleSelfTestStep = "anchor-height"
+    exhaustWs.Range("N65:Q67").UnMerge
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    actualText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "F")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, actualText, U("9001,6837,65E5,671F"), vbTextCompare) > 0, _
+        "Labels below the field anchor must not fill that field: " & actualText
+    exhaustWs.Range("N65:Q67").Merge
+
+    fixture.Close SaveChanges:=False
+    modQueryAdapter.EnableRealAdapters
+    RunMultiVehicleReportSelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunMultiVehicleReportSelfTests = "FAIL: " & failureText & " @" & mMultiVehicleSelfTestStep
+End Function
+
+Private Sub AssertMultiVehicleCondition( _
+    ByVal condition As Boolean, _
+    ByVal messageText As String)
+
+    If Not condition Then
+        Err.Raise vbObjectError + 1744, "RunMultiVehicleReportSelfTests", messageText
+    End If
+End Sub
+
+Private Function RunMultiVehicleSlotRound( _
+    ByVal fixture As Workbook, _
+    ByVal reportSheetName As String) As Long
+
+    Dim issueLog As String
+    Dim issueCount As Long
+
+    MarkReportContentChanged fixture, fixture.Worksheets(reportSheetName)
+    modQueryAdapter.BeginControlledWritebackFixture
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount, reportSheetName
+    RunMultiVehicleSlotRound = CountProofreadingResultsWithFieldText( _
+        fixture, "D", MultiVehicleSlotCheckType())
+End Function
+
+Private Function ProofreadingResultFieldForCheckType( _
+    ByVal wb As Workbook, _
+    ByVal checkType As String, _
+    ByVal columnLetter As String) As String
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
+
+    For rowIndex = 5 To lastRow
+        If StrComp(Trim$(CStr(ws.Cells(rowIndex, "D").Value2)), _
+            checkType, vbTextCompare) = 0 Then
+
+            ProofreadingResultFieldForCheckType = _
+                Trim$(CStr(ws.Cells(rowIndex, columnLetter).Value2))
+            Exit Function
+        End If
+    Next rowIndex
+End Function
+
+Private Function MultiVehicleExhaustSlotAddresses( _
+    ByVal slotNumber As Long) As Variant
+
+    MultiVehicleExhaustSlotAddresses = Array( _
+        "S" & CStr(64 + slotNumber), _
+        "S" & CStr(67 + slotNumber), _
+        "H" & CStr(119 + slotNumber), _
+        "T" & CStr(119 + slotNumber))
+End Function
+
+Private Sub ClearMultiVehicleCell(ByVal targetCell As Range)
+
+    If targetCell Is Nothing Then Exit Sub
+
+    If targetCell.MergeCells Then
+        targetCell.MergeArea.ClearContents
+    Else
+        targetCell.ClearContents
+    End If
+End Sub
+
+Private Sub ClearMultiVehicleExhaustSlots(ByVal ws As Worksheet)
+
+    Dim slotNumber As Long
+    Dim addresses As Variant
+    Dim addressItem As Variant
+
+    For slotNumber = 1 To SLOT_MAX_NUMBER
+        addresses = MultiVehicleExhaustSlotAddresses(slotNumber)
+        For Each addressItem In addresses
+            ClearMultiVehicleCell ws.Range(CStr(addressItem))
+        Next addressItem
+    Next slotNumber
+End Sub
+
+Private Sub FillMultiVehicleExhaustSlot( _
+    ByVal ws As Worksheet, _
+    ByVal slotNumber As Long, _
+    ByVal sendDate As Date, _
+    ByVal productionDate As Date, _
+    ByVal vinText As String, _
+    ByVal mileage As Double)
+
+    Dim addresses As Variant
+
+    addresses = MultiVehicleExhaustSlotAddresses(slotNumber)
+    ws.Range(CStr(addresses(0))).NumberFormat = "yyyy-mm-dd"
+    ws.Range(CStr(addresses(0))).Value = sendDate
+    ws.Range(CStr(addresses(1))).NumberFormat = "yyyy-mm-dd"
+    ws.Range(CStr(addresses(1))).Value = productionDate
+    ws.Range(CStr(addresses(2))).Value2 = vinText
+    ws.Range(CStr(addresses(3))).Value = mileage
+End Sub
+
+Private Sub BuildMultiVehicleExhaustLayout( _
+    ByVal ws As Worksheet, _
+    ByVal reportNumber As String)
+
+    Dim slotNumber As Long
+    Dim slotLabel As String
+
+    ws.Range("B1").Value2 = reportNumber
+    ws.Range("A2:B2").Value = Array("VIN", MULTI_VEHICLE_VIN_1)
+
+    ws.Range("N65").Value2 = U("9001,6837,65E5,671F")
+    ws.Range("N65:Q67").Merge
+    ws.Range("N68").Value2 = U("751F,4EA7,65E5,671F")
+    ws.Range("N68:Q70").Merge
+    ws.Range("B120").Value2 = "VIN"
+    ws.Range("B120:F122").Merge
+    ws.Range("N120").Value2 = U("91CC,7A0B,8868,8BFB,6570,0028,006B,006D,0029")
+    ws.Range("N120:R122").Merge
+
+    For slotNumber = 1 To SLOT_MAX_NUMBER
+        slotLabel = CStr(slotNumber) & "#"
+
+        ws.Range("R" & CStr(64 + slotNumber)).Value2 = slotLabel
+        ws.Range("S" & CStr(64 + slotNumber) & ":Y" & CStr(64 + slotNumber)).Merge
+        ws.Range("R" & CStr(67 + slotNumber)).Value2 = slotLabel
+        ws.Range("S" & CStr(67 + slotNumber) & ":Y" & CStr(67 + slotNumber)).Merge
+        ws.Range("G" & CStr(119 + slotNumber)).Value2 = slotLabel
+        ws.Range("H" & CStr(119 + slotNumber) & ":M" & CStr(119 + slotNumber)).Merge
+        ws.Range("S" & CStr(119 + slotNumber)).Value2 = slotLabel
+        ws.Range("T" & CStr(119 + slotNumber) & ":Y" & CStr(119 + slotNumber)).Merge
+
+        ws.Range("H" & CStr(110 + slotNumber)).Value2 = slotLabel
+        ws.Range("S" & CStr(134 + slotNumber)).Value2 = slotLabel
+        ws.Range("T" & CStr(134 + slotNumber) & ":Y" & CStr(134 + slotNumber)).Merge
+    Next slotNumber
+
+    ws.Range("E111:G113").Merge
+    ws.Range("K96").Value2 = U("68C0,6D4B,7ED3,679C,FF08,006D,0067,002F,006B,006D,FF09")
+    ws.Range("K96:V96").Merge
+    ws.Range("K97:M97").Merge
+    ws.Range("N97:P97").Merge
+    ws.Range("Q97:S97").Merge
+    ws.Range("K97").Value2 = "1#"
+    ws.Range("N97").Value2 = "2#"
+    ws.Range("Q97").Value2 = "3#"
+    ws.Range("T97").Value2 = U("5E73,5747,503C")
+    ws.Range("T97:V97").Merge
+    ws.Range("N135:R137").Merge
+    ws.Range("H110").Value2 = U("6837,8F66,7F16,53F7")
+
+    ws.Range("B68").Value2 = U("6837,54C1,6570,91CF")
+    ws.Range("B68:E68").Merge
+    ws.Range("F68").Value2 = U("58F9,8F86")
+    ws.Range("C116").Value2 = U("68C0,6D4B,4E8E,0032,0030,0032,0035,5E74,0030,0034,6708,0030") & _
+        U("0031,65E5,81F3,0032,0030,0032,0035,5E74,0030,0034,6708,0030,0032,65E5,002C,5728") & _
+        U("8944,9633,8FBE,5B89,6C7D,8F66,68C0,6D4B,4E2D,5FC3,6709,9650,516C,53F8,8282,80FD") & _
+        U("6392,653E,5BA4,8FDB,884C,3002")
+End Sub
+
+Private Sub BuildMultiVehicleReferenceSlotLayout( _
+    ByVal ws As Worksheet, _
+    ByVal reportNumber As String, _
+    ByVal sourceSheetName As String)
+
+    Dim slotNumber As Long
+    Dim slotLabel As String
+    Dim sourceReference As String
+
+    sourceReference = "'" & sourceSheetName & "'!"
+    ws.Range("B1").Value2 = reportNumber
+
+    ws.Range("N65").Value2 = U("9001,6837,65E5,671F")
+    ws.Range("N65:Q67").Merge
+    ws.Range("N68").Value2 = U("751F,4EA7,65E5,671F")
+    ws.Range("N68:Q70").Merge
+    ws.Range("B112").Value2 = "VIN"
+    ws.Range("B112:F114").Merge
+    ws.Range("N112").Value2 = U("91CC,7A0B,8868,8BFB,6570,0028,006B,006D,0029")
+    ws.Range("N112:R114").Merge
+
+    For slotNumber = 1 To SLOT_MAX_NUMBER
+        slotLabel = CStr(slotNumber) & "#"
+
+        ws.Range("R" & CStr(64 + slotNumber)).Value2 = slotLabel
+        ws.Range("S" & CStr(64 + slotNumber) & ":Y" & CStr(64 + slotNumber)).Merge
+        ws.Range("S" & CStr(64 + slotNumber)).Formula = _
+            "=" & sourceReference & "S" & CStr(64 + slotNumber)
+
+        ws.Range("R" & CStr(67 + slotNumber)).Value2 = slotLabel
+        ws.Range("S" & CStr(67 + slotNumber) & ":Y" & CStr(67 + slotNumber)).Merge
+        ws.Range("S" & CStr(67 + slotNumber)).Formula = _
+            "=" & sourceReference & "S" & CStr(67 + slotNumber)
+
+        ws.Range("G" & CStr(111 + slotNumber)).Value2 = slotLabel
+        ws.Range("H" & CStr(111 + slotNumber) & ":M" & CStr(111 + slotNumber)).Merge
+        ws.Range("H" & CStr(111 + slotNumber)).Formula = _
+            "=" & sourceReference & "H" & CStr(119 + slotNumber)
+
+        ws.Range("S" & CStr(111 + slotNumber)).Value2 = slotLabel
+        ws.Range("T" & CStr(111 + slotNumber) & ":Y" & CStr(111 + slotNumber)).Merge
+        ws.Range("T" & CStr(111 + slotNumber)).Formula = _
+            "=" & sourceReference & "T" & CStr(119 + slotNumber)
+    Next slotNumber
+
+    ws.Range("B68").Value2 = U("6837,54C1,6570,91CF")
+    ws.Range("B68:E68").Merge
+    ws.Range("F68").Value2 = U("58F9,8F86")
+    ws.Range("C108").Value2 = U("68C0,6D4B,4E8E,0032,0030,0032,0035,5E74,0030,0034,6708,0030") & _
+        U("0031,65E5,81F3,0032,0030,0032,0035,5E74,0030,0034,6708,0030,0032,65E5,002C,5728") & _
+        U("8944,9633,8FBE,5B89,6C7D,8F66,68C0,6D4B,4E2D,5FC3,6709,9650,516C,53F8,8282,80FD") & _
+        U("6392,653E,5BA4,8FDB,884C,3002")
+End Sub
+
 Private Sub AssertDateExtractionConsumerPaths( _
     ByVal fixture As Workbook, _
     ByVal reportWs As Worksheet)
@@ -5149,6 +5785,9 @@ Private Sub AssertDateExtractionConsumerPaths( _
     Dim outputRow As Long
     Dim issueLog As String
     Dim issueCount As Long
+    Dim vehicles As Collection
+    Dim slotIssues As Collection
+    Dim isSlotLayout As Boolean
 
     chineseDateTimeRange = _
         "2026" & U("5E74") & "8" & U("6708") & "19" & U("65E5") & "8:00-2026" & _
@@ -5166,8 +5805,10 @@ Private Sub AssertDateExtractionConsumerPaths( _
 
     ' 正式日期合理性校对使用同一文本时不得产出阻断结果。
     outputRow = 200
+    Set vehicles = CollectReportVehicleSet( _
+        reportWs, "RDE", "TEST-001", isSlotLayout, slotIssues)
     CheckReportDateReasonableness _
-        fixture, "RDE", "TEST-001", reportWs, outputRow, issueLog, issueCount
+        vehicles, "RDE", "TEST-001", reportWs, outputRow, issueLog, issueCount
     AssertProofreadingCacheCondition _
         issueCount = 0, _
         U("4E2D,6587,65E5,671F,7D27,8DDF,65F6,523B,4E0D,5F97,4EA7,751F,65E5,671F") & _
@@ -5522,6 +6163,10 @@ Private Sub RunReportProofreading( _
     Dim checkedRecordSections As Object
     Dim recordReportIssues As Collection
     Dim structuredIssue As Variant
+    Dim vehicles As Collection
+    Dim slotIssues As Collection
+    Dim slotIssue As Variant
+    Dim isSlotLayout As Boolean
     Dim failureNumber As Long
     Dim failureDescription As String
 
@@ -5596,19 +6241,33 @@ Private Sub RunReportProofreading( _
                             activeReportCount = activeReportCount + 1
                             countBefore = issueCount
 
-                            CheckReportDateReasonableness wb, reportSheetName, reportNumber, _
-                                wsResult, outputRow, issueLog, issueCount
-                            CheckReportMileageReasonableness wb, reportSheetName, reportNumber, _
-                                wsResult, outputRow, issueLog, issueCount
+                            Set vehicles = CollectReportVehicleSet( _
+                                wb.Worksheets(reportSheetName), reportSheetName, _
+                                reportNumber, isSlotLayout, slotIssues)
+                            For Each slotIssue In slotIssues
+                                AddProofResult wsResult, outputRow, reportSheetName, _
+                                    reportNumber, MultiVehicleSlotCheckType(), _
+                                    CStr(slotIssue("Location")), _
+                                    CStr(slotIssue("Actual")), _
+                                    CLng(slotIssue("Severity")), _
+                                    CStr(slotIssue("Summary")), _
+                                    issueLog, issueCount
+                            Next slotIssue
+
+                            CheckReportDateReasonableness vehicles, reportSheetName, _
+                                reportNumber, wsResult, outputRow, issueLog, issueCount
+                            CheckReportMileageReasonableness vehicles, reportSheetName, _
+                                reportNumber, wsResult, outputRow, issueLog, issueCount
                             CheckReportVisualObstruction wb, reportSheetName, reportNumber, _
                                 wsResult, outputRow, issueLog, issueCount
-                            CollectCrossReportProofRecord wb, reportSheetName, reportNumber, _
-                                crossRecords, wsResult, outputRow, issueLog, issueCount
+                            CollectCrossReportProofRecord vehicles, reportSheetName, _
+                                reportNumber, crossRecords, wsResult, outputRow, _
+                                issueLog, issueCount
                             CheckRecordCalibrationValidityForReport wb, recordWs, _
                                 recordTitleCells, usedRecordTitleCells, _
                                 sharedRecordTitles, checkedRecordSections, _
                                 configuredReportName, reportSheetName, reportNumber, _
-                                wsResult, outputRow, issueLog, issueCount
+                                vehicles, wsResult, outputRow, issueLog, issueCount
 
                             Set recordReportIssues = _
                                 modReportValidation.ValidateRecordReportConsistency( _
@@ -6092,6 +6751,7 @@ Private Sub CheckRecordCalibrationValidityForReport( _
     ByVal configuredReportName As String, _
     ByVal reportSheetName As String, _
     ByVal reportNumber As String, _
+    ByVal vehicles As Collection, _
     ByVal wsResult As Worksheet, _
     ByRef outputRow As Long, _
     ByRef issueLog As String, _
@@ -6151,8 +6811,8 @@ Private Sub CheckRecordCalibrationValidityForReport( _
         Exit Sub
     End If
 
-    reportTestEndFound = TryGetReportTestEndForCalibration( _
-        wb.Worksheets(reportSheetName), reportSheetName, testEnd)
+    reportTestEndFound = TryGetReportTestEndForCalibrationFromVehicles( _
+        vehicles, testEnd)
 
     sectionEndRow = FindRecordCalibrationSectionEndRow( _
         recordWs, titleCells, matchedTitle.Row)
@@ -7853,13 +8513,9 @@ Private Function BuildReportVehicleInfo( _
     Dim endAddress As String
     Dim sendDate As Date
     Dim productionDate As Date
-    Dim testStart As Date
-    Dim testEnd As Date
     Dim sendPrecision As Long
     Dim productionPrecision As Long
-    Dim testPrecision As Long
     Dim mileageValue As Double
-    Dim dateItems As Collection
 
     Set vehicleInfo = New clsReportVehicleInfo
     vehicleInfo.ReportName = reportName
@@ -7889,38 +8545,7 @@ Private Function BuildReportVehicleInfo( _
     vehicleInfo.ProductionText = SafeProofCellText(ws, productionAddress)
     vehicleInfo.ProductionPrecision = productionPrecision
 
-    vehicleInfo.TestEligible = _
-        ((startAddress <> vbNullString And endAddress <> vbNullString) Or _
-         testAddress <> vbNullString)
-
-    If vehicleInfo.TestEligible Then
-        If startAddress <> vbNullString And endAddress <> vbNullString Then
-            vehicleInfo.TestValid = ReadDateFromAddress( _
-                ws, startAddress, testStart, testPrecision)
-            vehicleInfo.TestValid = vehicleInfo.TestValid And ReadDateFromAddress( _
-                ws, endAddress, testEnd, testPrecision)
-            vehicleInfo.TestText = SafeProofCellText(ws, startAddress) & " ~ " & _
-                                   SafeProofCellText(ws, endAddress)
-            vehicleInfo.TestLocation = startAddress & "," & endAddress
-        Else
-            vehicleInfo.TestText = SafeProofCellText(ws, testAddress)
-            vehicleInfo.TestLocation = testAddress
-            Set dateItems = ExtractDatesFromText(vehicleInfo.TestText)
-
-            If dateItems.Count = 0 Then
-                If ReadDateFromAddress(ws, testAddress, testStart, testPrecision) Then
-                    testEnd = testStart
-                    vehicleInfo.TestValid = True
-                End If
-            Else
-                testStart = CDate(dateItems(1))
-                testEnd = CDate(dateItems(dateItems.Count))
-                vehicleInfo.TestValid = True
-            End If
-        End If
-    End If
-    vehicleInfo.TestStart = testStart
-    vehicleInfo.TestEnd = testEnd
+    ApplyReportTestDates ws, vehicleInfo, testAddress, startAddress, endAddress
 
     vehicleInfo.MileageText = SafeProofCellText(ws, mileageAddress)
     vehicleInfo.MileageParsed = TryParseNumber(vehicleInfo.MileageText, mileageValue)
@@ -7929,8 +8554,60 @@ Private Function BuildReportVehicleInfo( _
     vehicleInfo.MileageValid = vehicleInfo.MileageParsed And _
                                Not vehicleInfo.MileageNegative
 
+    vehicleInfo.SendLocation = vehicleInfo.SendAddress
+    vehicleInfo.ProductionLocation = vehicleInfo.ProductionAddress
+    vehicleInfo.VinLocation = vehicleInfo.VinAddress
+    vehicleInfo.MileageLocation = vehicleInfo.MileageAddress
+
     Set BuildReportVehicleInfo = vehicleInfo
 End Function
+
+Private Sub ApplyReportTestDates( _
+    ByVal ws As Worksheet, _
+    ByVal vehicleInfo As clsReportVehicleInfo, _
+    ByVal testAddress As String, _
+    ByVal startAddress As String, _
+    ByVal endAddress As String)
+
+    Dim testStart As Date
+    Dim testEnd As Date
+    Dim testPrecision As Long
+    Dim dateItems As Collection
+
+    vehicleInfo.TestEligible = _
+        ((startAddress <> vbNullString And endAddress <> vbNullString) Or _
+         testAddress <> vbNullString)
+
+    If Not vehicleInfo.TestEligible Then Exit Sub
+
+    If startAddress <> vbNullString And endAddress <> vbNullString Then
+        vehicleInfo.TestValid = ReadDateFromAddress( _
+            ws, startAddress, testStart, testPrecision)
+        vehicleInfo.TestValid = vehicleInfo.TestValid And ReadDateFromAddress( _
+            ws, endAddress, testEnd, testPrecision)
+        vehicleInfo.TestText = SafeProofCellText(ws, startAddress) & " ~ " & _
+                               SafeProofCellText(ws, endAddress)
+        vehicleInfo.TestLocation = startAddress & "," & endAddress
+    Else
+        vehicleInfo.TestText = SafeProofCellText(ws, testAddress)
+        vehicleInfo.TestLocation = testAddress
+        Set dateItems = ExtractDatesFromText(vehicleInfo.TestText)
+
+        If dateItems.Count = 0 Then
+            If ReadDateFromAddress(ws, testAddress, testStart, testPrecision) Then
+                testEnd = testStart
+                vehicleInfo.TestValid = True
+            End If
+        Else
+            testStart = CDate(dateItems(1))
+            testEnd = CDate(dateItems(dateItems.Count))
+            vehicleInfo.TestValid = True
+        End If
+    End If
+
+    vehicleInfo.TestStart = testStart
+    vehicleInfo.TestEnd = testEnd
+End Sub
 
 ' A single-vehicle report produces one item. Multi-vehicle layouts can extend
 ' this list without changing its consumers.
@@ -7946,8 +8623,794 @@ Private Function CollectReportVehicles( _
     vehicles.Add BuildReportVehicleInfo(ws, reportName, reportNumber)
 End Function
 
+Private Function IsMultiVehicleSlotTemplate(ByVal reportName As String) As Boolean
+
+    Select Case reportName
+        Case U("6392,6C14"), _
+             U("0057,004C,0054,0043,6CB9,8017"), _
+             U("004E,0045,0044,0043,6CB9,8017"), _
+             U("66F2,8F74,7BB1")
+            IsMultiVehicleSlotTemplate = True
+    End Select
+End Function
+
+Private Function SlotFieldKeys() As Variant
+    SlotFieldKeys = Array("SEND", "PRODUCTION", "VIN", "MILEAGE")
+End Function
+
+Private Function SlotFieldDisplayName(ByVal fieldKey As String) As String
+
+    Select Case fieldKey
+        Case "SEND"
+            SlotFieldDisplayName = U("9001,6837,65E5,671F")
+        Case "PRODUCTION"
+            SlotFieldDisplayName = U("751F,4EA7,65E5,671F")
+        Case "VIN"
+            SlotFieldDisplayName = "VIN"
+        Case "MILEAGE"
+            SlotFieldDisplayName = U("91CC,7A0B,8868,8BFB,6570")
+    End Select
+End Function
+
+Private Function SlotFieldAnchorMatches( _
+    ByVal fieldKey As String, _
+    ByVal anchorCell As Range) As Boolean
+
+    Dim valueText As String
+    Dim matched As Boolean
+
+    On Error GoTo InvalidCell
+
+    If IsError(anchorCell.Value) Then Exit Function
+    valueText = Trim$(CStr(anchorCell.Value2))
+    If valueText = vbNullString Then Exit Function
+
+    Select Case fieldKey
+        Case "SEND"
+            matched = InStr(1, valueText, U("9001,6837,65E5,671F"), vbTextCompare) > 0
+        Case "PRODUCTION"
+            matched = InStr(1, valueText, U("751F,4EA7,65E5,671F"), vbTextCompare) > 0
+        Case "VIN"
+            matched = InStr(1, valueText, "VIN", vbTextCompare) > 0 Or _
+                      InStr(1, valueText, U("8F66,8F86,8BC6,522B,4EE3,53F7"), _
+                          vbTextCompare) > 0
+        Case "MILEAGE"
+            matched = InStr(1, valueText, U("91CC,7A0B,8868,8BFB,6570"), vbTextCompare) > 0
+    End Select
+
+    If Not matched Then Exit Function
+    If Not IsRangeEligibleForReportOutput(anchorCell.Parent, anchorCell) Then Exit Function
+
+    SlotFieldAnchorMatches = True
+    Exit Function
+
+InvalidCell:
+    SlotFieldAnchorMatches = False
+End Function
+
+' Read report vehicles once for all proofreading consumers.
+' Only the listed templates are searched for labeled slots. No labels preserve
+' the legacy reader; partial labels create a blocking integrity issue.
+Private Function CollectReportVehicleSet( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByRef isSlotLayout As Boolean, _
+    ByRef slotIssues As Collection) As Collection
+
+    Dim vehicles As Collection
+    Dim fieldKeys As Variant
+    Dim slotCellsByField As Object
+    Dim fieldKey As Variant
+    Dim fieldSlots As Object
+    Dim labeledFieldCount As Long
+    Dim labeledNames As String
+    Dim unlabeledNames As String
+    Dim slotNumbers As Collection
+    Dim filledNumbers As Collection
+    Dim slotVehicles As Collection
+    Dim slotNumber As Long
+    Dim index As Long
+    Dim vehicleInfo As clsReportVehicleInfo
+    Dim sendAddress As String
+    Dim productionAddress As String
+    Dim testAddress As String
+    Dim mileageAddress As String
+    Dim startAddress As String
+    Dim endAddress As String
+
+    Set vehicles = New Collection
+    Set CollectReportVehicleSet = vehicles
+    Set slotIssues = New Collection
+
+    If Not IsMultiVehicleSlotTemplate(reportName) Then
+        vehicles.Add BuildReportVehicleInfo(ws, reportName, reportNumber)
+        Exit Function
+    End If
+
+    Set slotCellsByField = CreateObject("Scripting.Dictionary")
+    slotCellsByField.CompareMode = vbTextCompare
+    fieldKeys = SlotFieldKeys()
+
+    For Each fieldKey In fieldKeys
+        Set fieldSlots = ReadSlotFieldCells(ws, CStr(fieldKey))
+        Set slotCellsByField(CStr(fieldKey)) = fieldSlots
+        If fieldSlots.Count > 0 Then
+            labeledFieldCount = labeledFieldCount + 1
+            labeledNames = AppendListText(labeledNames, SlotFieldDisplayName(CStr(fieldKey)))
+        Else
+            unlabeledNames = AppendListText(unlabeledNames, SlotFieldDisplayName(CStr(fieldKey)))
+        End If
+    Next fieldKey
+
+    If labeledFieldCount = 0 Then
+        vehicles.Add BuildReportVehicleInfo(ws, reportName, reportNumber)
+        Exit Function
+    End If
+
+    If labeledFieldCount < (UBound(fieldKeys) - LBound(fieldKeys) + 1) Then
+        slotIssues.Add CreateSlotIntegrityIssue( _
+            "MULTI_VEHICLE_SLOT_LAYOUT_PARTIAL", 2, reportName, _
+            U("6709,6807,7B7E,FF1A") & labeledNames & _
+            U("FF1B,65E0,6807,7B7E,FF1A") & unlabeledNames, _
+            U("591A,8F66,62A5,544A,6A21,677F,4E2D,53EA,6709,90E8,5206,8F66,8F86") & _
+            U("5B57,6BB5,627E,5230,6837,8F66,5E8F,53F7,6807,7B7E,FF0C,65E0,6CD5") & _
+            U("9010,8F66,6821,5BF9,FF0C,5DF2,963B,65AD,3002"))
+        vehicles.Add BuildReportVehicleInfo(ws, reportName, reportNumber)
+        Exit Function
+    End If
+
+    Set slotNumbers = CollectSlotNumbers(slotCellsByField)
+    Set filledNumbers = New Collection
+    Set slotVehicles = New Collection
+
+    GetReportProofAddresses ws, reportName, sendAddress, productionAddress, _
+        testAddress, mileageAddress, startAddress, endAddress
+
+    For index = 1 To slotNumbers.Count
+        slotNumber = CLng(slotNumbers(index))
+        If SlotAnyFieldFilled(slotCellsByField, slotNumber) Then
+            filledNumbers.Add slotNumber
+            slotVehicles.Add BuildSlotVehicleInfo(ws, reportName, reportNumber, _
+                slotNumber, slotCellsByField, testAddress, startAddress, endAddress)
+        End If
+    Next index
+
+    CheckSlotCompleteness ws, reportName, filledNumbers, slotVehicles, slotIssues
+
+    ' A labeled layout always uses slot values, even when only one slot is filled.
+    ' Unlabeled single-vehicle templates took the legacy path above.
+    isSlotLayout = True
+    For Each vehicleInfo In slotVehicles
+        vehicleInfo.SlotQualified = True
+        vehicleInfo.SendLocation = vehicleInfo.SlotLabel
+        vehicleInfo.ProductionLocation = vehicleInfo.SlotLabel
+        vehicleInfo.VinLocation = vehicleInfo.SlotLabel
+        vehicleInfo.MileageLocation = vehicleInfo.SlotLabel
+        vehicleInfo.TestLocation = vehicleInfo.SlotLabel
+        vehicles.Add vehicleInfo
+    Next vehicleInfo
+End Function
+
+' Find numbered values only to the right of an eligible field-name anchor.
+Private Function ReadSlotFieldCells( _
+    ByVal ws As Worksheet, _
+    ByVal fieldKey As String) As Object
+
+    Dim results As Object
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim anchorCell As Range
+    Dim seenAnchors As Object
+    Dim anchorKey As String
+    Dim labelColumn As Long
+
+    Set results = CreateObject("Scripting.Dictionary")
+    results.CompareMode = vbTextCompare
+    Set ReadSlotFieldCells = results
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    Set seenAnchors = CreateObject("Scripting.Dictionary")
+    seenAnchors.CompareMode = vbTextCompare
+
+    For Each currentCell In searchRange.Cells
+        Set anchorCell = currentCell
+        If currentCell.MergeCells Then Set anchorCell = currentCell.MergeArea.Cells(1, 1)
+
+        anchorKey = anchorCell.Address(False, False)
+        If Not seenAnchors.Exists(anchorKey) Then
+            seenAnchors.Add anchorKey, True
+
+            If SlotFieldAnchorMatches(fieldKey, anchorCell) Then
+                labelColumn = FindSlotLabelColumn(ws, anchorCell)
+                If labelColumn > 0 Then
+                    CollectSlotCells ws, anchorCell, labelColumn, results
+                    If results.Count > 0 Then Exit Function
+                End If
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function FindSlotLabelColumn( _
+    ByVal ws As Worksheet, _
+    ByVal anchorCell As Range) As Long
+
+    Dim firstRow As Long
+    Dim lastRow As Long
+    Dim lastColumn As Long
+    Dim rowIndex As Long
+    Dim columnIndex As Long
+    Dim labelCell As Range
+
+    If anchorCell Is Nothing Then Exit Function
+
+    firstRow = anchorCell.Row
+    lastRow = firstRow
+    lastColumn = anchorCell.Column
+    If anchorCell.MergeCells Then
+        lastRow = anchorCell.MergeArea.Row + anchorCell.MergeArea.Rows.Count - 1
+        lastColumn = anchorCell.MergeArea.Column + _
+                     anchorCell.MergeArea.Columns.Count - 1
+    End If
+    If lastRow > firstRow + SLOT_MAX_NUMBER - 1 Then
+        lastRow = firstRow + SLOT_MAX_NUMBER - 1
+    End If
+
+    For columnIndex = lastColumn + 1 To lastColumn + SLOT_LABEL_SEARCH_COLUMNS
+        If columnIndex > ws.Columns.Count Then Exit Function
+        For rowIndex = firstRow To lastRow
+            Set labelCell = MergedProofCell(ws, rowIndex, columnIndex)
+            If Not labelCell Is Nothing Then
+                If Not IsRangeEligibleForReportOutput(ws, labelCell) Then _
+                    GoTo NextLabelCandidate
+            End If
+            If SlotLabelNumber(labelCell) > 0 Then
+                FindSlotLabelColumn = columnIndex
+                Exit Function
+            End If
+NextLabelCandidate:
+        Next rowIndex
+    Next columnIndex
+End Function
+
+Private Sub CollectSlotCells( _
+    ByVal ws As Worksheet, _
+    ByVal anchorCell As Range, _
+    ByVal labelColumn As Long, _
+    ByVal results As Object)
+
+    Dim rowIndex As Long
+    Dim lastRow As Long
+    Dim slotNumber As Long
+    Dim labelCell As Range
+    Dim valueCell As Range
+
+    lastRow = anchorCell.Row
+    If anchorCell.MergeCells Then
+        lastRow = anchorCell.MergeArea.Row + anchorCell.MergeArea.Rows.Count - 1
+    End If
+    If lastRow > anchorCell.Row + SLOT_MAX_NUMBER - 1 Then
+        lastRow = anchorCell.Row + SLOT_MAX_NUMBER - 1
+    End If
+
+    For rowIndex = anchorCell.Row To lastRow
+        Set labelCell = MergedProofCell(ws, rowIndex, labelColumn)
+        If labelCell Is Nothing Then GoTo NextSlotRow
+        If Not IsRangeEligibleForReportOutput(ws, labelCell) Then GoTo NextSlotRow
+        slotNumber = SlotLabelNumber(labelCell)
+        If slotNumber > 0 Then
+            Set valueCell = MergedProofCell(ws, rowIndex, labelColumn + 1)
+            If Not valueCell Is Nothing Then
+                If IsRangeEligibleForReportOutput(ws, valueCell) Then
+                    Set results(CStr(slotNumber)) = valueCell
+                End If
+            End If
+        End If
+NextSlotRow:
+    Next rowIndex
+End Sub
+
+Private Function MergedProofCell( _
+    ByVal ws As Worksheet, _
+    ByVal rowIndex As Long, _
+    ByVal columnIndex As Long) As Range
+
+    Dim targetCell As Range
+
+    On Error GoTo InvalidCell
+    If ws Is Nothing Then Exit Function
+    If rowIndex < 1 Or columnIndex < 1 Then Exit Function
+    If rowIndex > ws.Rows.Count Or columnIndex > ws.Columns.Count Then Exit Function
+
+    Set targetCell = ws.Cells(rowIndex, columnIndex)
+    If targetCell.MergeCells Then Set targetCell = targetCell.MergeArea.Cells(1, 1)
+    Set MergedProofCell = targetCell
+    Exit Function
+
+InvalidCell:
+    Set MergedProofCell = Nothing
+End Function
+
+Private Function SlotLabelNumber(ByVal labelCell As Range) As Long
+
+    Dim textValue As String
+
+    If labelCell Is Nothing Then Exit Function
+    If IsError(labelCell.Value) Then Exit Function
+
+    textValue = Trim$(CStr(labelCell.Text))
+    If textValue = vbNullString Then textValue = Trim$(CStr(labelCell.Value2))
+    If textValue = vbNullString Then Exit Function
+
+    textValue = Replace(textValue, " ", vbNullString)
+    textValue = Replace(textValue, vbTab, vbNullString)
+    textValue = Replace(textValue, ChrW$(&H3000), vbNullString)
+    textValue = Replace(textValue, ChrW$(&HFF03), "#")
+    textValue = Replace(textValue, ChrW$(&HFF11), "1")
+    textValue = Replace(textValue, ChrW$(&HFF12), "2")
+    textValue = Replace(textValue, ChrW$(&HFF13), "3")
+
+    If Len(textValue) <> 2 Then Exit Function
+    If Mid$(textValue, 2, 1) <> "#" Then Exit Function
+
+    Select Case Mid$(textValue, 1, 1)
+        Case "1"
+            SlotLabelNumber = 1
+        Case "2"
+            SlotLabelNumber = 2
+        Case "3"
+            SlotLabelNumber = 3
+    End Select
+End Function
+
+Private Function SlotValueIsEmpty(ByVal valueCell As Range) As Boolean
+
+    Dim textValue As String
+
+    SlotValueIsEmpty = True
+    If valueCell Is Nothing Then Exit Function
+    If IsEmpty(valueCell.Value) Then Exit Function
+    If IsError(valueCell.Value) Then Exit Function
+
+    If IsNumeric(valueCell.Value2) Then
+        If CDbl(valueCell.Value2) = 0 Then Exit Function
+    End If
+
+    textValue = Trim$(CStr(valueCell.Text))
+    If textValue = vbNullString Then textValue = Trim$(CStr(valueCell.Value2))
+    If textValue = vbNullString Then Exit Function
+    If textValue = U("2014,2014") Then Exit Function
+    If textValue = "/" Then Exit Function
+
+    SlotValueIsEmpty = False
+End Function
+
+Private Function SlotCellFor( _
+    ByVal slotCellsByField As Object, _
+    ByVal fieldKey As String, _
+    ByVal slotNumber As Long) As Range
+
+    Dim fieldSlots As Object
+
+    If slotCellsByField Is Nothing Then Exit Function
+    If Not slotCellsByField.Exists(fieldKey) Then Exit Function
+
+    Set fieldSlots = slotCellsByField(fieldKey)
+    If fieldSlots Is Nothing Then Exit Function
+    If Not fieldSlots.Exists(CStr(slotNumber)) Then Exit Function
+
+    Set SlotCellFor = fieldSlots(CStr(slotNumber))
+End Function
+
+Private Function SlotAnyFieldFilled( _
+    ByVal slotCellsByField As Object, _
+    ByVal slotNumber As Long) As Boolean
+
+    Dim fieldKeys As Variant
+    Dim fieldKey As Variant
+    Dim anyCell As Range
+
+    fieldKeys = SlotFieldKeys()
+    For Each fieldKey In fieldKeys
+        Set anyCell = SlotCellFor(slotCellsByField, CStr(fieldKey), slotNumber)
+        If Not SlotValueIsEmpty(anyCell) Then
+
+            SlotAnyFieldFilled = True
+            Exit Function
+        End If
+    Next fieldKey
+End Function
+
+Private Function SlotMissingFieldNames( _
+    ByVal slotCellsByField As Object, _
+    ByVal slotNumber As Long) As String
+
+    Dim fieldKeys As Variant
+    Dim fieldKey As Variant
+    Dim missingNames As String
+
+    fieldKeys = SlotFieldKeys()
+    For Each fieldKey In fieldKeys
+        If SlotValueIsEmpty( _
+            SlotCellFor(slotCellsByField, CStr(fieldKey), slotNumber)) Then
+
+            missingNames = AppendListText(missingNames, SlotFieldDisplayName(CStr(fieldKey)))
+        End If
+    Next fieldKey
+
+    SlotMissingFieldNames = missingNames
+End Function
+
+Private Function CollectSlotNumbers(ByVal slotCellsByField As Object) As Collection
+
+    Dim numbers As New Collection
+    Dim seen As Object
+    Dim fieldKeys As Variant
+    Dim fieldKey As Variant
+    Dim fieldSlots As Object
+    Dim slotKey As Variant
+    Dim slotNumber As Long
+    Dim insertAt As Long
+
+    Set CollectSlotNumbers = numbers
+    If slotCellsByField Is Nothing Then Exit Function
+
+    Set seen = CreateObject("Scripting.Dictionary")
+    fieldKeys = SlotFieldKeys()
+    For Each fieldKey In fieldKeys
+        If slotCellsByField.Exists(CStr(fieldKey)) Then
+            Set fieldSlots = slotCellsByField(CStr(fieldKey))
+            For Each slotKey In fieldSlots.Keys
+                seen(CLng(slotKey)) = True
+            Next slotKey
+        End If
+    Next fieldKey
+
+    For Each slotKey In seen.Keys
+        slotNumber = CLng(slotKey)
+        insertAt = 1
+        Do While insertAt <= numbers.Count
+            If CLng(numbers(insertAt)) > slotNumber Then Exit Do
+            insertAt = insertAt + 1
+        Loop
+
+        If insertAt > numbers.Count Then
+            numbers.Add slotNumber
+        Else
+            numbers.Add slotNumber, , insertAt
+        End If
+    Next slotKey
+End Function
+
+Private Function BuildSlotVehicleInfo( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByVal slotNumber As Long, _
+    ByVal slotCellsByField As Object, _
+    ByVal testAddress As String, _
+    ByVal startAddress As String, _
+    ByVal endAddress As String) As clsReportVehicleInfo
+
+    Dim vehicleInfo As clsReportVehicleInfo
+    Dim sendCell As Range
+    Dim productionCell As Range
+    Dim vinCell As Range
+    Dim mileageCell As Range
+    Dim sendDate As Date
+    Dim productionDate As Date
+    Dim sendPrecision As Long
+    Dim productionPrecision As Long
+    Dim mileageValue As Double
+
+    Set vehicleInfo = New clsReportVehicleInfo
+    vehicleInfo.ReportName = reportName
+    vehicleInfo.ReportNumber = reportNumber
+    vehicleInfo.SlotNumber = slotNumber
+    vehicleInfo.SlotLabel = SlotLabelText(slotNumber)
+    vehicleInfo.SlotFilled = True
+    vehicleInfo.SlotMissingFields = SlotMissingFieldNames(slotCellsByField, slotNumber)
+
+    Set sendCell = SlotCellFor(slotCellsByField, "SEND", slotNumber)
+    If Not sendCell Is Nothing Then
+        vehicleInfo.SendAddress = sendCell.Address(False, False)
+        vehicleInfo.SendValid = ReadDateFromAddress( _
+            ws, vehicleInfo.SendAddress, sendDate, sendPrecision)
+        vehicleInfo.SendDate = sendDate
+        vehicleInfo.SendText = SafeProofCellText(ws, vehicleInfo.SendAddress)
+        vehicleInfo.SendPrecision = sendPrecision
+    End If
+
+    Set productionCell = SlotCellFor(slotCellsByField, "PRODUCTION", slotNumber)
+    If Not productionCell Is Nothing Then
+        vehicleInfo.ProductionAddress = productionCell.Address(False, False)
+        vehicleInfo.ProductionValid = ReadDateFromAddress( _
+            ws, vehicleInfo.ProductionAddress, productionDate, productionPrecision)
+        vehicleInfo.ProductionDate = productionDate
+        vehicleInfo.ProductionText = SafeProofCellText(ws, vehicleInfo.ProductionAddress)
+        vehicleInfo.ProductionPrecision = productionPrecision
+    End If
+
+    Set vinCell = SlotCellFor(slotCellsByField, "VIN", slotNumber)
+    If Not vinCell Is Nothing Then
+        vehicleInfo.VinAddress = vinCell.Address(False, False)
+        vehicleInfo.VinRaw = SafeProofCellText(ws, vehicleInfo.VinAddress)
+        vehicleInfo.Vin = NormalizeVinForProof(vehicleInfo.VinRaw)
+    End If
+
+    Set mileageCell = SlotCellFor(slotCellsByField, "MILEAGE", slotNumber)
+    If Not mileageCell Is Nothing Then
+        vehicleInfo.MileageAddress = mileageCell.Address(False, False)
+        vehicleInfo.MileageText = SafeProofCellText(ws, vehicleInfo.MileageAddress)
+        vehicleInfo.MileageParsed = TryParseNumber(vehicleInfo.MileageText, mileageValue)
+        vehicleInfo.Mileage = mileageValue
+        vehicleInfo.MileageNegative = (mileageValue < 0)
+        vehicleInfo.MileageValid = vehicleInfo.MileageParsed And _
+                                   Not vehicleInfo.MileageNegative
+    End If
+
+    vehicleInfo.TestAddress = testAddress
+    vehicleInfo.TestStartAddress = startAddress
+    vehicleInfo.TestEndAddress = endAddress
+    ApplyReportTestDates ws, vehicleInfo, testAddress, startAddress, endAddress
+
+    vehicleInfo.SendLocation = vehicleInfo.SendAddress
+    vehicleInfo.ProductionLocation = vehicleInfo.ProductionAddress
+    vehicleInfo.VinLocation = vehicleInfo.VinAddress
+    vehicleInfo.MileageLocation = vehicleInfo.MileageAddress
+
+    Set BuildSlotVehicleInfo = vehicleInfo
+End Function
+
+' Check sequence, sample count, missing fields, and duplicate VINs before
+' the consumer writes any proofreading results.
+Private Sub CheckSlotCompleteness( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByVal filledNumbers As Collection, _
+    ByVal vehicles As Collection, _
+    ByVal slotIssues As Collection)
+
+    Dim index As Long
+    Dim labelIndex As Long
+    Dim labelsText As String
+    Dim sampleCount As Long
+    Dim vehicleInfo As clsReportVehicleInfo
+    Dim seenVins As Object
+    Dim vinKey As String
+
+    For index = 1 To filledNumbers.Count
+        If CLng(filledNumbers(index)) <> index Then
+            labelsText = vbNullString
+            For labelIndex = 1 To filledNumbers.Count
+                labelsText = AppendListText( _
+                    labelsText, SlotLabelText(CLng(filledNumbers(labelIndex))))
+            Next labelIndex
+            slotIssues.Add CreateSlotIntegrityIssue( _
+                "MULTI_VEHICLE_SLOT_SEQUENCE_GAP", 2, reportName, labelsText, _
+                U("6837,8F66,69FD,4F4D,8DF3,53F7,FF0C,5DF2,963B,65AD,3002") & _
+                U("5DF2,586B,69FD,4F4D,FF1A") & labelsText)
+            Exit For
+        End If
+    Next index
+
+    sampleCount = ReadConfiguredSampleCount(ws)
+    If sampleCount > 0 Then
+        If sampleCount <> filledNumbers.Count Then
+            slotIssues.Add CreateSlotIntegrityIssue( _
+                "MULTI_VEHICLE_SLOT_COUNT_MISMATCH", 2, reportName, _
+                U("5DF2,586B,6837,8F66,6570,003D") & CStr(filledNumbers.Count) & _
+                U("FF1B,6837,54C1,6570,91CF,003D") & CStr(sampleCount), _
+                U("5DF2,586B,6837,8F66,6570,4E0E,8868,5934,6837,54C1,6570,91CF") & _
+                U("4E0D,4E00,81F4,FF0C,5DF2,963B,65AD,3002"))
+        End If
+    End If
+
+    For Each vehicleInfo In vehicles
+        If vehicleInfo.SlotMissingFields <> vbNullString Then
+            slotIssues.Add CreateSlotIntegrityIssue( _
+                "MULTI_VEHICLE_SLOT_PARTIAL_FILL", 2, _
+                reportName & "!" & vehicleInfo.SlotLabel, _
+                vehicleInfo.SlotMissingFields, _
+                U("8BE5,6837,8F66,53EA,586B,4E86,90E8,5206,5B57,6BB5,FF0C,5DF2,963B") & _
+                U("65AD,3002,7F3A,FF1A") & vehicleInfo.SlotMissingFields)
+        End If
+    Next vehicleInfo
+
+    Set seenVins = CreateObject("Scripting.Dictionary")
+    seenVins.CompareMode = vbTextCompare
+    For Each vehicleInfo In vehicles
+        vinKey = vehicleInfo.Vin
+        If vinKey <> vbNullString Then
+            If seenVins.Exists(vinKey) Then
+                slotIssues.Add CreateSlotIntegrityIssue( _
+                    "MULTI_VEHICLE_VIN_DUPLICATE", 2, _
+                    reportName & "!" & vehicleInfo.SlotLabel, vehicleInfo.VinRaw, _
+                    U("540C,4E00,62A5,544A,5185,4E24,4E2A,6837,8F66,69FD,4F4D,7684") & _
+                    U("0056,0049,004E,76F8,540C,FF0C,5DF2,963B,65AD,3002"))
+            Else
+                seenVins(vinKey) = True
+            End If
+        End If
+    Next vehicleInfo
+End Sub
+
+Private Function CreateSlotIntegrityIssue( _
+    ByVal code As String, _
+    ByVal severity As Long, _
+    ByVal locationText As String, _
+    ByVal actualText As String, _
+    ByVal summaryText As String) As Object
+
+    Dim issue As Object
+
+    Set issue = CreateObject("Scripting.Dictionary")
+    issue.CompareMode = vbTextCompare
+    issue("Code") = code
+    issue("Severity") = severity
+    issue("Location") = locationText
+    issue("Actual") = actualText
+    issue("Summary") = summaryText
+    Set CreateSlotIntegrityIssue = issue
+End Function
+
+Private Function SlotLabelText(ByVal slotNumber As Long) As String
+
+    If slotNumber < 1 Then Exit Function
+    SlotLabelText = CStr(slotNumber) & "#"
+End Function
+
+Private Function MultiVehicleSlotCheckType() As String
+    MultiVehicleSlotCheckType = U("591A,8F66,62A5,544A,69FD,4F4D")
+End Function
+
+Private Function AppendListText( _
+    ByVal existingText As String, _
+    ByVal itemText As String) As String
+
+    If itemText = vbNullString Then
+        AppendListText = existingText
+    ElseIf existingText = vbNullString Then
+        AppendListText = itemText
+    Else
+        AppendListText = existingText & U("3001") & itemText
+    End If
+End Function
+
+Private Function ReadConfiguredSampleCount(ByVal ws As Worksheet) As Long
+
+    Dim searchRange As Range
+    Dim currentCell As Range
+    Dim anchorCell As Range
+    Dim seenAnchors As Object
+    Dim anchorKey As String
+    Dim candidateCell As Range
+    Dim firstColumn As Long
+    Dim lastColumn As Long
+    Dim columnIndex As Long
+    Dim textValue As String
+    Dim parsedCount As Long
+
+    Set searchRange = GetPrintableSearchRange(ws)
+    If searchRange Is Nothing Then Exit Function
+
+    Set seenAnchors = CreateObject("Scripting.Dictionary")
+    seenAnchors.CompareMode = vbTextCompare
+
+    For Each currentCell In searchRange.Cells
+        Set anchorCell = currentCell
+        If currentCell.MergeCells Then Set anchorCell = currentCell.MergeArea.Cells(1, 1)
+
+        anchorKey = anchorCell.Address(False, False)
+        If Not seenAnchors.Exists(anchorKey) Then
+            seenAnchors.Add anchorKey, True
+
+            If SampleCountLabelMatches(anchorCell) Then
+                firstColumn = anchorCell.Column + 1
+                If anchorCell.MergeCells Then
+                    firstColumn = anchorCell.MergeArea.Column + _
+                                  anchorCell.MergeArea.Columns.Count
+                End If
+                lastColumn = firstColumn + SAMPLE_COUNT_SEARCH_COLUMNS
+                If lastColumn > ws.Columns.Count Then lastColumn = ws.Columns.Count
+
+                For columnIndex = firstColumn To lastColumn
+                    Set candidateCell = MergedProofCell(ws, anchorCell.Row, columnIndex)
+                    If Not candidateCell Is Nothing Then
+                        If IsRangeEligibleForReportOutput(ws, candidateCell) Then
+                            textValue = SafeProofCellText( _
+                                ws, candidateCell.Address(False, False))
+                            parsedCount = SampleCountFromText(textValue)
+                            If parsedCount > 0 Then
+                                ReadConfiguredSampleCount = parsedCount
+                                Exit Function
+                            End If
+                        End If
+                    End If
+                Next columnIndex
+            End If
+        End If
+    Next currentCell
+End Function
+
+Private Function SampleCountLabelMatches(ByVal anchorCell As Range) As Boolean
+
+    Dim valueText As String
+
+    On Error GoTo InvalidCell
+
+    If IsError(anchorCell.Value) Then Exit Function
+    valueText = Trim$(CStr(anchorCell.Value2))
+    If valueText = vbNullString Then Exit Function
+    If InStr(1, valueText, U("6837,54C1,6570,91CF"), vbTextCompare) = 0 Then Exit Function
+    If Not IsRangeEligibleForReportOutput(anchorCell.Parent, anchorCell) Then Exit Function
+
+    SampleCountLabelMatches = True
+    Exit Function
+
+InvalidCell:
+    SampleCountLabelMatches = False
+End Function
+
+Private Function SampleCountFromText(ByVal sourceText As String) As Long
+
+    Dim textValue As String
+    Dim digitsText As String
+
+    textValue = Trim$(sourceText)
+    If textValue = vbNullString Then Exit Function
+
+    If InStr(1, textValue, U("58F9"), vbTextCompare) > 0 Then
+        SampleCountFromText = 1
+        Exit Function
+    End If
+    If InStr(1, textValue, U("8D30"), vbTextCompare) > 0 Then
+        SampleCountFromText = 2
+        Exit Function
+    End If
+    If InStr(1, textValue, U("53C1"), vbTextCompare) > 0 Then
+        SampleCountFromText = 3
+        Exit Function
+    End If
+    If InStr(1, textValue, U("4E24"), vbTextCompare) > 0 Then
+        SampleCountFromText = 2
+        Exit Function
+    End If
+
+    digitsText = Replace(textValue, U("8F86"), vbNullString)
+    digitsText = Replace(digitsText, " ", vbNullString)
+    digitsText = Replace(digitsText, ChrW$(&H3000), vbNullString)
+
+    If Len(digitsText) = 1 Then
+        If digitsText Like "#" Then
+            If CLng(digitsText) >= 1 And CLng(digitsText) <= SLOT_MAX_NUMBER Then
+                SampleCountFromText = CLng(digitsText)
+            End If
+        End If
+    End If
+End Function
+
+Private Function TryGetReportTestEndForCalibrationFromVehicles( _
+    ByVal vehicles As Collection, _
+    ByRef reportTestEnd As Date) As Boolean
+
+    Dim vehicleInfo As clsReportVehicleInfo
+
+    If vehicles Is Nothing Then Exit Function
+    If vehicles.Count = 0 Then Exit Function
+
+    Set vehicleInfo = vehicles(1)
+    If Not vehicleInfo.TestValid Then Exit Function
+
+    reportTestEnd = vehicleInfo.TestEnd
+    TryGetReportTestEndForCalibrationFromVehicles = True
+End Function
+
 Private Sub CheckReportDateReasonableness( _
-    ByVal wb As Workbook, _
+    ByVal vehicles As Collection, _
     ByVal reportName As String, _
     ByVal reportNumber As String, _
     ByVal wsResult As Worksheet, _
@@ -7956,20 +9419,18 @@ Private Sub CheckReportDateReasonableness( _
     ByRef issueCount As Long)
 
     Dim vehicleInfo As clsReportVehicleInfo
-    Dim ws As Worksheet
 
-    Set ws = wb.Worksheets(reportName)
-    For Each vehicleInfo In CollectReportVehicles(ws, reportName, reportNumber)
+    For Each vehicleInfo In vehicles
 
         If vehicleInfo.SendAddress <> vbNullString Then
             If Not vehicleInfo.SendValid Then
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                    U("65E5,671F,5408,7406,6027"), reportName & "!" & vehicleInfo.SendAddress, _
+                    U("65E5,671F,5408,7406,6027"), reportName & "!" & vehicleInfo.SendLocation, _
                     vehicleInfo.SendText, 2, _
                     U("9001,6837,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
             Else
                 ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
-                    U("9001,6837,65E5,671F"), reportName & "!" & vehicleInfo.SendAddress, _
+                    U("9001,6837,65E5,671F"), reportName & "!" & vehicleInfo.SendLocation, _
                     vehicleInfo.SendDate, _
                     issueLog, issueCount
             End If
@@ -7978,12 +9439,13 @@ Private Sub CheckReportDateReasonableness( _
         If vehicleInfo.ProductionAddress <> vbNullString Then
             If Not vehicleInfo.ProductionValid Then
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                    U("65E5,671F,5408,7406,6027"), reportName & "!" & vehicleInfo.ProductionAddress, _
+                    U("65E5,671F,5408,7406,6027"), reportName & "!" & _
+                    vehicleInfo.ProductionLocation, _
                     vehicleInfo.ProductionText, 2, _
                     U("751F,4EA7,65E5,671F,4E3A,7A7A,3001,9519,8BEF,6216,65E0,6CD5,8BC6,522B,3002"), issueLog, issueCount
             Else
                 ValidateSingleDate wsResult, outputRow, reportName, reportNumber, _
-                    U("751F,4EA7,65E5,671F"), reportName & "!" & vehicleInfo.ProductionAddress, _
+                    U("751F,4EA7,65E5,671F"), reportName & "!" & vehicleInfo.ProductionLocation, _
                     vehicleInfo.ProductionDate, issueLog, issueCount
             End If
         End If
@@ -8015,11 +9477,11 @@ Private Sub CheckReportDateReasonableness( _
         End If
 
         If vehicleInfo.TestValid And vehicleInfo.ProductionValid Then
-            If DateSerial(Year(vehicleInfo.ProductionDate), Month(vehicleInfo.ProductionDate), 1) > _
-               DateSerial(Year(vehicleInfo.TestEnd), Month(vehicleInfo.TestEnd), 1) Then
+            If ProductionDateIsAfter( _
+                vehicleInfo, vehicleInfo.TestEnd, PROOF_DATE_PRECISION_DAY) Then
 
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                    U("65E5,671F,987A,5E8F"), reportName & "!" & vehicleInfo.ProductionAddress, _
+                    U("65E5,671F,987A,5E8F"), reportName & "!" & vehicleInfo.ProductionLocation, _
                     Format$(vehicleInfo.ProductionDate, "yyyy-mm-dd"), 2, _
                     U("751F,4EA7,65E5,671F,665A,4E8E,68C0,6D4B,65E5,671F,FF0C,8BF7,6838,5BF9,8F66,8F86,751F,4EA7,65E5,671F,6216,8BD5,9A8C,65E5,671F,3002"), _
                     issueLog, issueCount
@@ -8029,7 +9491,7 @@ Private Sub CheckReportDateReasonableness( _
         If vehicleInfo.TestValid And vehicleInfo.SendValid Then
             If vehicleInfo.SendDate > vehicleInfo.TestEnd Then
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                    U("65E5,671F,987A,5E8F"), reportName & "!" & vehicleInfo.SendAddress, _
+                    U("65E5,671F,987A,5E8F"), reportName & "!" & vehicleInfo.SendLocation, _
                     Format$(vehicleInfo.SendDate, "yyyy-mm-dd"), 2, _
                     U("9001,6837,65E5,671F,665A,4E8E,68C0,6D4B,7ED3,675F,65E5,671F,FF0C,8BF7,6838,5BF9,65E5,671F,987A,5E8F,3002"), _
                     issueLog, issueCount
@@ -8037,17 +9499,35 @@ Private Sub CheckReportDateReasonableness( _
         End If
 
         If vehicleInfo.ProductionValid And vehicleInfo.SendValid Then
-            If DateSerial(Year(vehicleInfo.ProductionDate), Month(vehicleInfo.ProductionDate), 1) > _
-               DateSerial(Year(vehicleInfo.SendDate), Month(vehicleInfo.SendDate), 1) Then
+            If ProductionDateIsAfter( _
+                vehicleInfo, vehicleInfo.SendDate, vehicleInfo.SendPrecision) Then
 
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                    U("65E5,671F,987A,5E8F"), reportName & "!" & vehicleInfo.ProductionAddress, _
+                    U("65E5,671F,987A,5E8F"), reportName & "!" & vehicleInfo.ProductionLocation, _
                     Format$(vehicleInfo.ProductionDate, "yyyy-mm-dd"), 2, _
                     U("751F,4EA7,65E5,671F,665A,4E8E,9001,6837,65E5,671F,3002"), issueLog, issueCount
             End If
         End If
     Next vehicleInfo
 End Sub
+
+Private Function ProductionDateIsAfter( _
+    ByVal vehicleInfo As clsReportVehicleInfo, _
+    ByVal comparedDate As Date, _
+    ByVal comparedPrecision As Long) As Boolean
+
+    If vehicleInfo.SlotQualified And _
+       vehicleInfo.ProductionPrecision = PROOF_DATE_PRECISION_DAY And _
+       comparedPrecision = PROOF_DATE_PRECISION_DAY Then
+
+        ProductionDateIsAfter = (vehicleInfo.ProductionDate > comparedDate)
+    Else
+        ProductionDateIsAfter = _
+            DateSerial(Year(vehicleInfo.ProductionDate), _
+                       Month(vehicleInfo.ProductionDate), 1) > _
+            DateSerial(Year(comparedDate), Month(comparedDate), 1)
+    End If
+End Function
 
 Public Function IsReportDateNotFuture(ByVal dateValue As Date) As Boolean
     IsReportDateNotFuture = (dateValue <= Date)
@@ -8078,7 +9558,7 @@ Private Sub ValidateSingleDate( _
 End Sub
 
 Private Sub CheckReportMileageReasonableness( _
-    ByVal wb As Workbook, _
+    ByVal vehicles As Collection, _
     ByVal reportName As String, _
     ByVal reportNumber As String, _
     ByVal wsResult As Worksheet, _
@@ -8087,10 +9567,8 @@ Private Sub CheckReportMileageReasonableness( _
     ByRef issueCount As Long)
 
     Dim vehicleInfo As clsReportVehicleInfo
-    Dim ws As Worksheet
 
-    Set ws = wb.Worksheets(reportName)
-    For Each vehicleInfo In CollectReportVehicles(ws, reportName, reportNumber)
+    For Each vehicleInfo In vehicles
         CheckVehicleMileageReasonableness vehicleInfo, reportName, reportNumber, _
             wsResult, outputRow, issueLog, issueCount
     Next vehicleInfo
@@ -8106,17 +9584,19 @@ Private Sub CheckVehicleMileageReasonableness( _
     ByRef issueCount As Long)
 
     Dim mileageAddress As String
+    Dim mileageLocation As String
     Dim mileageText As String
     Dim mileageValue As Double
 
     mileageAddress = vehicleInfo.MileageAddress
+    mileageLocation = vehicleInfo.MileageLocation
 
     If mileageAddress = vbNullString Then Exit Sub
     mileageText = vehicleInfo.MileageText
 
     If mileageText = vbNullString Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 2, _
             U("91CC,7A0B,8868,8BFB,6570,4E3A,7A7A,3002"), issueLog, issueCount
         Exit Sub
     End If
@@ -8125,7 +9605,7 @@ Private Sub CheckVehicleMileageReasonableness( _
        mileageText = "-" Or mileageText = U("2014,2014") Then
 
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 1, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 1, _
             U("91CC,7A0B,8868,8BFB,6570,672A,63D0,4F9B,6216,6807,8BB0,4E3A,65E0,6CD5,6838,67E5,FF0C,8BF7,786E,8BA4,62A5,544A,662F,5426,5141,8BB8,3002"), _
             issueLog, issueCount
         Exit Sub
@@ -8133,7 +9613,7 @@ Private Sub CheckVehicleMileageReasonableness( _
 
     If Not vehicleInfo.MileageParsed Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 2, _
             U("91CC,7A0B,8868,8BFB,6570,4E0D,662F,53EF,8BC6,522B,7684,6570,503C,3002"), issueLog, issueCount
         Exit Sub
     End If
@@ -8141,26 +9621,26 @@ Private Sub CheckVehicleMileageReasonableness( _
     mileageValue = vehicleInfo.Mileage
     If vehicleInfo.MileageNegative Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 2, _
             U("91CC,7A0B,8868,8BFB,6570,4E0D,80FD,4E3A,8D1F,6570,3002"), issueLog, issueCount
     ElseIf mileageValue = 0 Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 1, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 1, _
             U("91CC,7A0B,8868,8BFB,6570,4E3A,0030,0020,006B,006D,FF0C,8BF7,786E,8BA4,662F,5426,4E3A,771F,5B9E,8BFB,6570,3002"), issueLog, issueCount
     ElseIf mileageValue > PROOF_MILEAGE_MAX Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 2, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 2, _
             U("91CC,7A0B,8868,8BFB,6570,8D85,8FC7,0031,0030,0030,0030,0030,0030,0030,0020,006B,006D,FF0C,660E,663E,5F02,5E38,3002"), issueLog, issueCount
     ElseIf mileageValue > PROOF_MILEAGE_WARN Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageAddress, mileageText, 1, _
+            U("91CC,7A0B,5408,7406,6027"), reportName & "!" & mileageLocation, mileageText, 1, _
             U("91CC,7A0B,8868,8BFB,6570,8D85,8FC7,0035,0030,0030,0030,0030,0030,0020,006B,006D,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), issueLog, issueCount
     End If
 End Sub
 
 
 Private Sub CollectCrossReportProofRecord( _
-    ByVal wb As Workbook, _
+    ByVal vehicles As Collection, _
     ByVal reportName As String, _
     ByVal reportNumber As String, _
     ByVal records As Collection, _
@@ -8171,16 +9651,15 @@ Private Sub CollectCrossReportProofRecord( _
 
     Dim vehicleInfo As clsReportVehicleInfo
     Dim recordItem As Object
-    Dim ws As Worksheet
     Dim vinAddress As String
+    Dim vinLocation As String
     Dim vinRaw As String
     Dim vinNormalized As String
 
-    Set ws = wb.Worksheets(reportName)
-
-    For Each vehicleInfo In CollectReportVehicles(ws, reportName, reportNumber)
+    For Each vehicleInfo In vehicles
 
         vinAddress = vehicleInfo.VinAddress
+        vinLocation = vehicleInfo.VinLocation
 
         If vinAddress <> vbNullString Then
             vinRaw = vehicleInfo.VinRaw
@@ -8189,13 +9668,13 @@ Private Sub CollectCrossReportProofRecord( _
             If vinNormalized = vbNullString Then
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
                     U("8DE8,62A5,544A,0056,0049,004E,68C0,67E5"), _
-                    reportName & "!" & vinAddress, vinRaw, 2, _
+                    reportName & "!" & vinLocation, vinRaw, 2, _
                     U("0056,0049,004E,4E3A,7A7A,6216,65E0,6CD5,8BC6,522B,FF0C,4E0D,80FD,8FDB,884C,8DE8,62A5,544A,6BD4,8F83,3002"), _
                     issueLog, issueCount
             ElseIf Not IsLikelyVinForProof(vinNormalized) Then
                 AddProofResult wsResult, outputRow, reportName, reportNumber, _
                     U("8DE8,62A5,544A,0056,0049,004E,68C0,67E5"), _
-                    reportName & "!" & vinAddress, vinRaw, 1, _
+                    reportName & "!" & vinLocation, vinRaw, 1, _
                     U("0056,0049,004E,683C,5F0F,4E0D,662F,6709,6548,7684,0031,0036,6216,0031,0037,4F4D,5B57,7B26,FF0C,8BF7,6838,5BF9,3002"), _
                     issueLog, issueCount
             End If
@@ -8209,6 +9688,8 @@ Private Sub CollectCrossReportProofRecord( _
         recordItem("Vin") = vehicleInfo.Vin
         recordItem("VinRaw") = vehicleInfo.VinRaw
         recordItem("VinAddress") = vehicleInfo.VinAddress
+        recordItem("SlotNumber") = vehicleInfo.SlotNumber
+        recordItem("SlotLabel") = vehicleInfo.SlotLabel
         recordItem("SendValid") = vehicleInfo.SendValid
         recordItem("SendDate") = CDbl(vehicleInfo.SendDate)
         recordItem("SendPrecision") = vehicleInfo.SendPrecision
@@ -8238,12 +9719,14 @@ Private Sub CheckCrossReportVinDateMileageReasonableness( _
     Dim vinKey As Variant
     Dim vinSummary As String
     Dim crossBefore As Long
+    Dim reportCount As Long
 
     If records Is Nothing Then Exit Sub
 
-    If records.Count < 2 Then
+    reportCount = CountDistinctCrossReportReports(records)
+    If reportCount < 2 Then
         AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
-            U("8DE8,62A5,544A,6570,636E"), SETTINGS_SHEET, CStr(records.Count), 0, _
+            U("8DE8,62A5,544A,6570,636E"), SETTINGS_SHEET, CStr(reportCount), 0, _
             U("6709,6548,62A5,544A,4E0D,8DB3,0032,4EFD,FF0C,65E0,9700,8FDB,884C,8DE8,62A5,544A,6BD4,8F83,3002"), _
             issueLog, issueCount
         Exit Sub
@@ -8287,6 +9770,25 @@ Private Sub CheckCrossReportVinDateMileageReasonableness( _
         End If
     Next vinKey
 End Sub
+
+Private Function CountDistinctCrossReportReports( _
+    ByVal records As Collection) As Long
+
+    Dim seen As Object
+    Dim reportItem As Object
+    Dim reportKey As String
+
+    Set seen = CreateObject("Scripting.Dictionary")
+    seen.CompareMode = vbTextCompare
+
+    For Each reportItem In records
+        reportKey = CStr(reportItem("ReportName")) & "|" & _
+                    CStr(reportItem("ReportNumber"))
+        If Not seen.Exists(reportKey) Then seen.Add reportKey, True
+    Next reportItem
+
+    CountDistinctCrossReportReports = seen.Count
+End Function
 
 Private Sub CheckCrossReportProductionAndSendDates( _
     ByVal vinText As String, _
@@ -8522,20 +10024,19 @@ Public Function TryGetReportTestEndForCalibration( _
     ByRef reportTestEnd As Date) As Boolean
 
     Dim vehicles As Collection
-    Dim vehicleInfo As clsReportVehicleInfo
+    Dim slotIssues As Collection
+    Dim isSlotLayout As Boolean
 
     If reportWorksheet Is Nothing Then
         Err.Raise vbObjectError + 3410, "TryGetReportTestEndForCalibration", _
             U("6821,51C6,6709,6548,671F,6821,5BF9,9700,8981,62A5,544A,5DE5,4F5C,8868,3002")
     End If
 
-    Set vehicles = CollectReportVehicles( _
-        reportWorksheet, reportName, vbNullString)
-    Set vehicleInfo = vehicles(1)
-    If Not vehicleInfo.TestValid Then Exit Function
+    Set vehicles = CollectReportVehicleSet(reportWorksheet, reportName, _
+        vbNullString, isSlotLayout, slotIssues)
 
-    reportTestEnd = vehicleInfo.TestEnd
-    TryGetReportTestEndForCalibration = True
+    TryGetReportTestEndForCalibration = _
+        TryGetReportTestEndForCalibrationFromVehicles(vehicles, reportTestEnd)
 End Function
 
 Private Function GetReportVinAddress( _

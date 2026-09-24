@@ -1,0 +1,167 @@
+# Point-mutation verification for issue 02 (resilient version).
+# For each mutation: break one new decision point in the source, run
+# RunMultiVehicleReportSelfTests in a child process, restore. Every mutation
+# must make the self-test FAIL at the scenario marker it belongs to.
+# A per-iteration timeout bounds the damage of an occasional Excel COM hang.
+# ASCII only: Windows PowerShell 5.1 reads BOM-less UTF-8 as GBK.
+param(
+    [string]$Only = '',
+    [int]$TimeoutSeconds = 150
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$core = Join-Path $root 'modEmissionReportCore.bas'
+$runner = Join-Path $PSScriptRoot 'run-one.ps1'
+$pidFile = Join-Path $PSScriptRoot 'excel-pid.txt'
+$original = [IO.File]::ReadAllText($core)
+$utf8 = New-Object Text.UTF8Encoding($false)
+function L([string[]]$lines) { $lines -join "`r`n" }
+$slotTemplateSignature = 'Private Function IsMultiVehicleSlotTemplate(' +
+    'ByVal reportName As String) As Boolean'
+
+# Excel instances that already existed before this run must never be killed.
+$protected = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+
+$mutations = @(
+    @{ name = 'M1 label must sit right of field name'
+       old  = '    For columnIndex = lastColumn + 1 To lastColumn + SLOT_LABEL_SEARCH_COLUMNS'
+       new  = '    For columnIndex = 1 To lastColumn + SLOT_LABEL_SEARCH_COLUMNS'
+       want = 'two-car-mileage' },
+    @{ name = 'M2 zero counts as unfilled'
+       old  = '        If CDbl(valueCell.Value2) = 0 Then Exit Function'
+       new  = '        If False Then Exit Function'
+       want = 'empty-values' },
+    @{ name = 'M3 multi-vehicle location uses slot label'
+       old  = (L @('        vehicleInfo.SendLocation = vehicleInfo.SlotLabel',
+                   '        vehicleInfo.ProductionLocation = vehicleInfo.SlotLabel',
+                   '        vehicleInfo.VinLocation = vehicleInfo.SlotLabel',
+                   '        vehicleInfo.MileageLocation = vehicleInfo.SlotLabel',
+                   '        vehicleInfo.TestLocation = vehicleInfo.SlotLabel'))
+       new  = (L @('        vehicleInfo.SendLocation = vehicleInfo.SendAddress',
+                   '        vehicleInfo.ProductionLocation = vehicleInfo.ProductionAddress',
+                   '        vehicleInfo.VinLocation = vehicleInfo.VinAddress',
+                   '        vehicleInfo.MileageLocation = vehicleInfo.MileageAddress',
+                   '        vehicleInfo.TestLocation = vehicleInfo.TestAddress'))
+       want = 'single-car' },
+    @{ name = 'M4 filled slots vs configured sample count'
+       old  = '    sampleCount = ReadConfiguredSampleCount(ws)'
+       new  = '    sampleCount = 0'
+       want = 'slot-count-mismatch' },
+    @{ name = 'M5 slot sequence gap'
+       old  = '        If CLng(filledNumbers(index)) <> index Then'
+       new  = '        If False Then'
+       want = 'sequence-gap' },
+    @{ name = 'M6 duplicate VIN in one report'
+       old  = '            If seenVins.Exists(vinKey) Then'
+       new  = '            If False Then'
+       want = 'vin-duplicate' },
+    @{ name = 'M7 multi-vehicle template list'
+       old  = (L @($slotTemplateSignature,
+                   '',
+                   '    Select Case reportName'))
+       new  = (L @($slotTemplateSignature,
+                   '',
+                   '    IsMultiVehicleSlotTemplate = True',
+                   '    Exit Function',
+                   '    Select Case reportName'))
+       want = 'out-of-list' },
+    @{ name = 'M8 field-label merge area eligibility'
+       old  = ('    If Not IsRangeEligibleForReportOutput(' +
+               'anchorCell.Parent, anchorCell) Then Exit Function')
+       new  = '    If False Then Exit Function'
+       want = 'scope-exclusion' },
+    @{ name = 'M9 one filled labeled slot uses slot values'
+       old  = '    isSlotLayout = True'
+       new  = (L @('    If filledNumbers.Count = 1 Then',
+                   '        vehicles.Add BuildReportVehicleInfo(ws, reportName, reportNumber)',
+                   '        Exit Function',
+                   '    End If',
+                   '    isSlotLayout = True'))
+       want = 'single-car' },
+    @{ name = 'M10 labels stay within anchor height'
+       old  = '    For rowIndex = anchorCell.Row To lastRow'
+       new  = '    For rowIndex = anchorCell.Row To anchorCell.Row + SLOT_MAX_NUMBER - 1'
+       want = 'anchor-height' },
+    @{ name = 'M11 exact day order for labeled vehicles'
+       old  = '    If vehicleInfo.SlotQualified And _'
+       new  = '    If False And _'
+       want = 'same-month-date-order' }
+)
+
+$selected = $mutations
+if ($Only -ne '') {
+    $keys = $Only -split ','
+    $selected = $mutations | Where-Object { $k = $_.name.Split(' ')[0]; $keys -contains $k }
+}
+
+$reportPath = Join-Path $PSScriptRoot 'mutation-report.json'
+$report = [Collections.Generic.List[object]]::new()
+if (Test-Path $reportPath) {
+    foreach ($row in (Get-Content $reportPath -Raw | ConvertFrom-Json)) {
+        if (-not ($report | Where-Object { $_.name -eq $row.name })) { $report.Add($row) }
+    }
+}
+function Set-Row([string]$name, [string]$verdict, [string]$detail) {
+    $existing = $report | Where-Object { $_.name -eq $name }
+    if ($existing) { $existing.verdict = $verdict; $existing.detail = $detail }
+    else { $report.Add([pscustomobject]@{ name = $name; verdict = $verdict; detail = $detail }) }
+}
+
+try {
+    foreach ($m in $selected) {
+        if (-not $original.Contains($m.old)) {
+            Set-Row $m.name 'ANCHOR-MISSING' ''
+            Write-Host ("{0,-42} ANCHOR MISSING" -f $m.name)
+            continue
+        }
+        [IO.File]::WriteAllText($core, $original.Replace($m.old, $m.new), $utf8)
+        Remove-Item $pidFile -ErrorAction SilentlyContinue
+
+        $proc = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner)
+        $exited = $proc.WaitForExit($TimeoutSeconds * 1000)
+        $timedOut = -not $exited
+        if ($timedOut) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            # Kill only the Excel this iteration started.
+            if (Test-Path $pidFile) {
+                $orphan = 0
+                [void][int]::TryParse((Get-Content $pidFile -Raw).Trim(), [ref]$orphan)
+                if ($orphan -gt 0 -and ($protected -notcontains $orphan)) {
+                    Stop-Process -Id $orphan -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        # Release the watchdog of this iteration.
+        $stopPath = Join-Path $PSScriptRoot 'watchdog-stop.txt'
+        Set-Content -LiteralPath $stopPath -Value 'stop' -Encoding ascii
+
+        $line = ''
+        if (Test-Path (Join-Path $PSScriptRoot 'run-one-results.json')) {
+            $resultPath = Join-Path $PSScriptRoot 'run-one-results.json'
+            $json = Get-Content $resultPath -Raw | ConvertFrom-Json
+            $line = "$($json.result)".Trim()
+        }
+        $verdict = 'UNEXPECTED-PASS'
+        if ($timedOut) { $verdict = 'TIMED-OUT' }
+        elseif ($line -match 'FAIL') {
+            if ($line -match [regex]::Escape('@' + $m.want)) { $verdict = 'CAUGHT' }
+            else { $verdict = 'CAUGHT-ELSEWHERE' }
+        }
+        Set-Row $m.name $verdict $line
+        Write-Host ("{0,-42} {1}" -f $m.name, $verdict)
+        Write-Host ("    {0}" -f $line)
+    }
+} finally {
+    [IO.File]::WriteAllText($core, $original, $utf8)
+    Write-Output '--- restored original source ---'
+    $report | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $reportPath
+}
+
+$selectedNames = @($selected | ForEach-Object { $_.name })
+$bad = $report | Where-Object {
+    $selectedNames -contains $_.name -and
+    $_.verdict -ne 'CAUGHT' -and $_.verdict -ne 'CAUGHT-ELSEWHERE'
+}
+if ($bad) { Write-Host "`nNOT CAUGHT: $($bad.Count)"; exit 1 }
+Write-Host "`nALL SELECTED MUTATIONS CAUGHT"

@@ -44,3 +44,17 @@ Public MileageNegative As Boolean
 Public MileageValid As Boolean
 Public Mileage As Double
 Public MileageText As String
+
+' Zero means the report uses the legacy single-vehicle layout.
+Public SlotNumber As Long
+Public SlotLabel As String
+Public SlotFilled As Boolean
+Public SlotMissingFields As String
+' True when all four field anchors establish a labeled slot layout.
+Public SlotQualified As Boolean
+
+' Result locations use the slot label for labeled layouts and cell addresses otherwise.
+Public SendLocation As String
+Public ProductionLocation As String
+Public VinLocation As String
+Public MileageLocation As String

@@ -55,6 +55,8 @@ Public Function RunReportPackageSeamSelfTests() As String
         "Zero PDFs must be valid when no formal reports are configured."
     AssertEqual "PASS", modEmissionReportCore.RunReportProofreadingCacheSelfTests(), _
         "Proofreading cache scope and invalidation checks must pass."
+    AssertEqual "PASS", modEmissionReportCore.RunMultiVehicleReportSelfTests(), _
+        "Multi-vehicle slot reading and per-vehicle proofreading checks must pass."
     formulaLinkSource = modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
         "='C:\fixtures\[report-template-parameters--200042.xlsm]Parameters'!$A$1")
     AssertEqual "C:\fixtures\report-template-parameters--200042.xlsm", _

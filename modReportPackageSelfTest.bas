@@ -72,6 +72,23 @@ Public Function RunReportPackageSeamSelfTests() As String
             "='C:\fixtures\[report-template-parameters--200042.xlsm]Parameters'!$A$1")), _
         modEmissionReportCore.DecodeUnicodeText( _
             "672A,88AB,004C,0069,006E,006B,0053,006F,0075,0072,0063,0065,0073,8FD4,56DE,7684,002E,0078,006C,0073,006D,94FE,63A5,5FC5,987B,51FA,4E00,884C,3002")
+    ' 源工作簿已在 Excel 中打开时，公式只显示 [文件名]，不带文件夹。
+    AssertEqual "1", CStr( _
+        modEmissionReportCore.CountFormulaWorkbookSourcesForTest( _
+            "=[4#.xlsx]Sheet1!$A$1")), _
+        "An open source workbook reference must still be discovered."
+    AssertTrue modEmissionReportCore.ExternalWorkbookSourceAlreadyKnownForTest( _
+        "4#.xlsx", "\\server\share\4#.xlsx"), _
+        "An open source workbook without a folder must match its LinkSources path by file name."
+    AssertTrue modEmissionReportCore.ExternalWorkbookSourceAlreadyKnownForTest( _
+        "4#.xlsx", "\\server\share\4%23.xlsx"), _
+        "An open source workbook must match a URL-encoded LinkSources file name."
+    AssertTrue Not modEmissionReportCore.ExternalWorkbookSourceAlreadyKnownForTest( _
+        "5#.xlsx", "\\server\share\4%23.xlsx"), _
+        "A different open source workbook must not match a URL-encoded LinkSources file."
+    AssertTrue Not modEmissionReportCore.ExternalWorkbookSourceAlreadyKnownForTest( _
+        "5#.xlsx", "\\server\share\4#.xlsx"), _
+        "A different open source workbook must not match another LinkSources file."
 
     Set unsupportedResult = modReportPackage.ExecuteReportPackage( _
         fixtureWorkbook, "UNSUPPORTED")

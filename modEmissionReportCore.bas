@@ -17124,7 +17124,14 @@ End Function
 
 Private Function GetFolderPath(ByVal fullPath As String) As String
 
-    GetFolderPath = Left$(fullPath, InStrRev(fullPath, "\") - 1)
+    Dim slashPosition As Long
+
+    ' 源工作簿已打开时，公式里的外部引用只有 [文件名]，没有文件夹；
+    ' 此时返回空串，不能用 Left$(..., -1) 触发错误 5。
+    slashPosition = InStrRev(fullPath, "\")
+    If slashPosition = 0 Then Exit Function
+
+    GetFolderPath = Left$(fullPath, slashPosition - 1)
 End Function
 
 Private Function GetFileName(ByVal fullPath As String) As String
@@ -23356,9 +23363,10 @@ Private Function ExternalWorkbookSourceAlreadyKnown( _
 
     If GetFolderPath(sourceText) <> vbNullString Then Exit Function
 
+    ' LinkSources 可能返回 URL 编码的文件名（如 4%23.xlsx），比较前两侧都要归一化。
     For Each knownKey In knownSources.Keys
-        If StrComp(LinkSourceFileName(CStr(knownSources(knownKey))), _
-            LinkSourceFileName(sourceText), vbTextCompare) = 0 Then
+        If StrComp(NormalizeLinkText(LinkSourceFileName(CStr(knownSources(knownKey)))), _
+            NormalizeLinkText(LinkSourceFileName(sourceText)), vbTextCompare) = 0 Then
 
             ExternalWorkbookSourceAlreadyKnown = True
             Exit Function
@@ -23389,6 +23397,18 @@ Public Function CountFormulaWorkbookSourcesForTest( _
     RecordFormulaWorkbookSources formulaText, "Test!A1", _
         discoveredSources, discoveredCounts, discoveredLocations
     CountFormulaWorkbookSourcesForTest = discoveredSources.Count
+End Function
+
+Public Function ExternalWorkbookSourceAlreadyKnownForTest( _
+    ByVal sourceText As String, _
+    ByVal knownSource As String) As Boolean
+
+    Dim knownSources As Object
+
+    Set knownSources = CreateObject("Scripting.Dictionary")
+    knownSources(NormalizeLinkText(knownSource)) = knownSource
+    ExternalWorkbookSourceAlreadyKnownForTest = _
+        ExternalWorkbookSourceAlreadyKnown(sourceText, knownSources)
 End Function
 
 Private Function WorkbookContainsExcelFormulaSource( _

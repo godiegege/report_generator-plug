@@ -1,4 +1,4 @@
-# Point-mutation verification for issues 02-04 (incl. review fixes).
+# Point-mutation verification for issues 02-05 (incl. review fixes).
 # For each mutation: break one new decision point in the source, run
 # RunMultiVehicleReportSelfTests in a child process, restore. Every mutation
 # must make the self-test FAIL at the scenario marker it belongs to.
@@ -165,7 +165,29 @@ $mutations = @(
     @{ name = 'M30 send summary drops slot label'
        old  = '            sendSummary = sendSummary & CrossRecordDisplayName(reportItem) & "=" & _'
        new  = '            sendSummary = sendSummary & CStr(reportItem("ReportName")) & "=" & _'
-       want = 'cross-send-gap' }
+       want = 'cross-send-gap' },
+    @{ name = 'M31 multi-vehicle must skip the record VIN comparison'
+       old  = '            If isSlotLayout Then'
+       new  = '            If False Then'
+       want = 'record-vin-notice' },
+    @{ name = 'M32 record VIN notice stays non-blocking'
+       old  = 'reportSheetName, RecordVinManualNoticeField(), 1, _'
+       new  = 'reportSheetName, RecordVinManualNoticeField(), 0, _'
+       want = 'record-vin-notice' },
+    @{ name = 'M33 record VIN notice names the manual check'
+       old  = '    RecordVinManualNoticeText = _' + "`r`n" +
+              '        U("591A,8F66,62A5,544A,FF0C,8BB0,5F55,5355,0020,0056,0049,004E,0020,7531,4EBA,5DE5,6838,5BF9")'
+       new  = '    RecordVinManualNoticeText = _' + "`r`n" +
+              '        U("591A,8F66,62A5,544A,FF0C,8BB0,5F55,5355,0020,0056,0049,004E,0020,7531,4EBA,5DE5,586B,5199")'
+       want = 'record-vin-notice' },
+    @{ name = 'M34 single-vehicle keeps the record VIN comparison'
+       old  = '            If isSlotLayout Then'
+       new  = '            If True Then'
+       want = 'record-vin-single-car' },
+    @{ name = 'M35 record VIN notice carries its check type'
+       old  = '    RecordVinManualCheckType = U("8BB0,5F55,4E0E,62A5,544A,4E00,81F4,6027")'
+       new  = '    RecordVinManualCheckType = vbNullString'
+       want = 'record-vin-notice' }
 )
 
 $selected = $mutations

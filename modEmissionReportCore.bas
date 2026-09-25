@@ -189,6 +189,13 @@ Private Const MULTI_VEHICLE_VIN_1 As String = "LS5A2DME5TA200024"
 Private Const MULTI_VEHICLE_VIN_2 As String = "LS5A2DME5TA200025"
 Private Const MULTI_VEHICLE_VIN_3 As String = "LS5A2DME5TA200026"
 
+' Issue 05 self-test expectations, pinned as hex literals (pass through U())
+' so a mutated notice check type or text can never satisfy its own assertion.
+Private Const RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE As String = _
+    "8BB0,5F55,4E0E,62A5,544A,4E00,81F4,6027"
+Private Const RECORD_VIN_NOTICE_EXPECTED_TEXT As String = _
+    "591A,8F66,62A5,544A,FF0C,8BB0,5F55,5355,0020,0056,0049,004E,0020,7531,4EBA,5DE5,6838,5BF9"
+
 Private mMultiVehicleSelfTestStep As String
 
 ' 校对缓存签名的扫描上限：区域块数与单次签名读取的单元格总数。
@@ -5180,6 +5187,7 @@ Public Function RunMultiVehicleReportSelfTests() As String
     Dim originalCrankTestText As String
     Dim crossDateRows As Long
     Dim crossMileageRows As Long
+    Dim noticeRows As Long
 
     On Error GoTo TestFailed
 
@@ -5799,6 +5807,60 @@ Public Function RunMultiVehicleReportSelfTests() As String
     settingsWs.Range("A15").Value2 = evapName
     settingsWs.Range("D15").Value2 = "'" & evapName & "'!B1"
 
+    ' Issue 05: the record form of a multi-vehicle report is maintained by
+    ' hand, so no slot VIN may be compared with it. Even a record VIN matching
+    ' no slot must not raise a mismatch, and the skipped comparison must stay
+    ' visible as exactly one non-blocking notice per multi-vehicle report.
+    mMultiVehicleSelfTestStep = "record-vin-notice"
+    recordWs.Range("B2").Value2 = "LS5A2DME5TA299999"
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        U("591A,8F66,62A5,544A,4E0D,5F97,51FA,69FD,4F4D,7ED3,679C,FF0C,5F53,524D,884C,6570,FF1A") & _
+        CStr(slotRows)
+    AssertMultiVehicleCondition _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "D", "RECORD_REPORT_FIELD_MISMATCH") = 0, _
+        "A multi-vehicle report must not compare any slot VIN with the record form."
+    noticeRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", U(RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE))
+    levelText = ProofreadingResultFieldForCheckType( _
+        fixture, U(RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE), "G")
+    actualText = ProofreadingResultFieldForCheckType( _
+        fixture, U(RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE), "H")
+    AssertMultiVehicleCondition noticeRows = 1 And _
+        StrComp(levelText, U("8B66,544A"), vbTextCompare) = 0 And _
+        StrComp(actualText, U(RECORD_VIN_NOTICE_EXPECTED_TEXT), vbTextCompare) = 0, _
+        "One non-blocking notice must say the record VIN is checked by hand: " & _
+        "rows=" & CStr(noticeRows) & "; level=" & levelText & "; text=" & actualText
+
+    ' A report without labeled slots (here the out-of-list evaporation sheet)
+    ' keeps comparing its record-form VIN: the mismatch stays blocking and no
+    ' manual-check notice appears.
+    mMultiVehicleSelfTestStep = "record-vin-single-car"
+    recordWs.Range("A4").Value2 = evapName & U("8BB0,5F55,5355")
+    recordWs.Range("A5:B5").Value = Array("VIN", "LS5A2DME5TA200099")
+    slotRows = RunMultiVehicleSlotRound(fixture, evapName)
+    AssertMultiVehicleCondition slotRows = 0, _
+        "An out-of-list report must not produce slot results: " & CStr(slotRows)
+    AssertMultiVehicleCondition _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "D", "RECORD_REPORT_FIELD_MISMATCH") = 1, _
+        "A single-vehicle report must keep blocking on a record-form VIN mismatch."
+    AssertMultiVehicleCondition _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "D", U(RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE)) = 0, _
+        "A single-vehicle report must not get the manual-check notice."
+
+    ' In a whole-workbook round every multi-vehicle report registers exactly
+    ' one notice of its own, and the out-of-list report registers none.
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName, wholeWorkbook:=True)
+    noticeRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", U(RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE))
+    AssertMultiVehicleCondition slotRows = 0 And noticeRows = 2, _
+        "Each multi-vehicle report must register its own notice once: rows=" & _
+        CStr(noticeRows) & "; dump=" & DumpProofreadingRowsForCheckType( _
+            fixture, U(RECORD_VIN_NOTICE_EXPECTED_CHECK_TYPE))
+
     fixture.Close SaveChanges:=False
     modQueryAdapter.EnableRealAdapters
     RunMultiVehicleReportSelfTests = "PASS"
@@ -5862,6 +5924,32 @@ Private Function ProofreadingResultFieldForCheckType( _
             Exit Function
         End If
     Next rowIndex
+End Function
+
+' 诊断用：转储指定检查类型结果行的「报告项目|报告编号|位置」。
+Private Function DumpProofreadingRowsForCheckType( _
+    ByVal wb As Workbook, _
+    ByVal checkType As String) As String
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim rowIndex As Long
+    Dim dumpText As String
+
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
+
+    For rowIndex = 5 To lastRow
+        If StrComp(Trim$(CStr(ws.Cells(rowIndex, "D").Value2)), _
+            checkType, vbTextCompare) = 0 Then
+
+            dumpText = dumpText & "[" & _
+                CStr(ws.Cells(rowIndex, "B").Value2) & "|" & _
+                CStr(ws.Cells(rowIndex, "C").Value2) & "|" & _
+                CStr(ws.Cells(rowIndex, "E").Value2) & "]"
+        End If
+    Next rowIndex
+
+    DumpProofreadingRowsForCheckType = dumpText
 End Function
 
 Private Function MultiVehicleExhaustSlotAddresses( _
@@ -6536,19 +6624,31 @@ Private Sub RunReportProofreading( _
                                 configuredReportName, reportSheetName, reportNumber, _
                                 vehicles, wsResult, outputRow, issueLog, issueCount
 
-                            Set recordReportIssues = _
-                                modReportValidation.ValidateRecordReportConsistency( _
-                                    wb, reportSheetName, reportNumber, recordWs, _
-                                    configuredReportName)
-                            For Each structuredIssue In recordReportIssues
+                            If isSlotLayout Then
+                                ' Issue 05: the record form of a multi-vehicle report
+                                ' is maintained by hand, so no slot VIN is compared
+                                ' with it (CONTEXT.md「记录单与报告一致性校对」).
+                                ' Skipping must stay visible: exactly one non-blocking
+                                ' notice per multi-vehicle report, never silence.
                                 AddProofResult wsResult, outputRow, reportSheetName, _
-                                    reportNumber, CStr(structuredIssue("Code")), _
-                                    CStr(structuredIssue("Location")), _
-                                    CStr(structuredIssue("Actual")), _
-                                    CLng(structuredIssue("Severity")), _
-                                    CStr(structuredIssue("Summary")), _
-                                    issueLog, issueCount
-                            Next structuredIssue
+                                    reportNumber, RecordVinManualCheckType(), _
+                                    reportSheetName, RecordVinManualNoticeField(), 1, _
+                                    RecordVinManualNoticeText(), issueLog, issueCount
+                            Else
+                                Set recordReportIssues = _
+                                    modReportValidation.ValidateRecordReportConsistency( _
+                                        wb, reportSheetName, reportNumber, recordWs, _
+                                        configuredReportName)
+                                For Each structuredIssue In recordReportIssues
+                                    AddProofResult wsResult, outputRow, reportSheetName, _
+                                        reportNumber, CStr(structuredIssue("Code")), _
+                                        CStr(structuredIssue("Location")), _
+                                        CStr(structuredIssue("Actual")), _
+                                        CLng(structuredIssue("Severity")), _
+                                        CStr(structuredIssue("Summary")), _
+                                        issueLog, issueCount
+                                Next structuredIssue
+                            End If
 
                             If issueCount = countBefore Then
                                 AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
@@ -9203,6 +9303,11 @@ Private Function CollectReportVehicleSet( _
     Dim startAddress As String
     Dim endAddress As String
 
+    ' The ByRef flag is an output of this seam: every exit path must define it,
+    ' otherwise a caller looping over reports inherits the previous report's
+    ' value whenever this one exits early.
+    isSlotLayout = False
+
     Set vehicles = New Collection
     Set CollectReportVehicleSet = vehicles
     Set slotIssues = New Collection
@@ -9760,6 +9865,24 @@ End Function
 Private Function CrossMileagePhysicsCheckType() As String
     CrossMileagePhysicsCheckType = _
         U("8DE8,62A5,544A,65E5,671F,91CC,7A0B,7269,7406,903B,8F91")
+End Function
+
+' Issue 05: the record form of a multi-vehicle report is maintained by hand
+' (CONTEXT.md「记录单与报告一致性校对」). The skipped comparison must stay
+' visible: one non-blocking notice per multi-vehicle report, never silence.
+' The label spells the check's full name; the truncated「记录单一致性」is an
+' avoid-term in CONTEXT.md (device-expiry entry) and must not appear here.
+Private Function RecordVinManualCheckType() As String
+    RecordVinManualCheckType = U("8BB0,5F55,4E0E,62A5,544A,4E00,81F4,6027")
+End Function
+
+Private Function RecordVinManualNoticeField() As String
+    RecordVinManualNoticeField = U("8BB0,5F55,5355,0020,0056,0049,004E")
+End Function
+
+Private Function RecordVinManualNoticeText() As String
+    RecordVinManualNoticeText = _
+        U("591A,8F66,62A5,544A,FF0C,8BB0,5F55,5355,0020,0056,0049,004E,0020,7531,4EBA,5DE5,6838,5BF9")
 End Function
 
 Private Function AppendListText( _

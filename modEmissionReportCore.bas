@@ -5875,6 +5875,196 @@ TestFailed:
     RunMultiVehicleReportSelfTests = "FAIL: " & failureText & " @" & mMultiVehicleSelfTestStep
 End Function
 
+Public Function RunMultiVehicleDeviceExpirySelfTests() As String
+
+    Dim fixture As Workbook
+    Dim reportWs As Worksheet
+    Dim sharedReportWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+    Dim reportName As String
+    Dim stepName As String
+    Dim resultText As String
+    Dim slotRows As Long
+    Dim reopenPath As String
+
+    On Error GoTo TestFailed
+    reportName = U("6392,6C14")
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set reportWs = fixture.Worksheets(1)
+    reportWs.Name = reportName
+    BuildMultiVehicleExhaustLayout reportWs, "WT-ISSUE06"
+    reportWs.Range("F68").Value2 = U("8D30,8F86")
+    FillMultiVehicleExhaustSlot reportWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot reportWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    reportWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 11))
+
+    Set recordWs = fixture.Worksheets.Add(After:=reportWs)
+    recordWs.Name = U("65B0,8BB0,5F55,5355")
+    recordWs.Range("A1").Value2 = reportName & U("8BB0,5F55,5355")
+    recordWs.Range("A2:B2").Value = Array("VIN", MULTI_VEHICLE_VIN_1)
+    recordWs.Range("A3:C3").Value = Array( _
+        U("8BBE,5907,7F16,53F7"), U("8BBE,5907,540D,79F0"), U("6709,6548,671F"))
+    recordWs.Range("B4").Value2 = U("5E95,76D8,6D4B,529F,673A")
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Columns("C").ColumnWidth = 20
+
+    Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = SETTINGS_SHEET
+    settingsWs.Range("A13").Value2 = reportName
+    settingsWs.Range("D13").Value2 = "'" & reportName & "'!B1"
+    modQueryAdapter.EnableControlledAdapters
+
+    stepName = "invalid-date-preserves-valid-vehicle-scan"
+    reportWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 11)) & U("3001") & _
+        "2025" & U("5E74") & "13" & U("6708") & "45" & U("65E5")
+    recordWs.Range("A4").Value2 = "DEV-PER-VEHICLE-VALID"
+    recordWs.Range("C4").Value = DateSerial(2025, 4, 5)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    AssertMultiVehicleCondition _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("9519,8BEF") And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 4, 5), _
+        "An invalid vehicle date must block writeback while valid dates still scan: " & _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") & "; " & _
+        CStr(recordWs.Range("C4").Value2) & "; slots=" & CStr(slotRows)
+    reportWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 11))
+
+    stepName = "second-vehicle-expired"
+    recordWs.Range("A4").Value2 = "DEV-NOT-FOUND"
+    recordWs.Range("C4").Value = DateSerial(2025, 4, 5)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("9519,8BEF") And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 4, 5), _
+        "The second vehicle must block when its test end exceeds device expiry."
+
+    stepName = "calibration-after-first-vehicle"
+    recordWs.Range("A4").Value2 = "DEV-PER-VEHICLE-CAL"
+    recordWs.Range("C4").Value = DateSerial(2025, 3, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    resultText = ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C4")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("9519,8BEF") And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 3, 1) And _
+        InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        "A calibration after vehicle 1's test must block the writeback: " & resultText
+
+    stepName = "all-vehicle-dates-valid"
+    recordWs.Range("A4").Value2 = "DEV-PER-VEHICLE-VALID"
+    recordWs.Range("C4").Value = DateSerial(2025, 3, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    resultText = ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C4")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("901A,8FC7") And _
+        CDate(recordWs.Range("C4").Value) = DateAdd("yyyy", 1, Date) And _
+        InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        "A valid writeback must list every vehicle test end: " & resultText
+
+    stepName = "same-report-next-round"
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "D", U("8BBE,5907,6709,6548,671F,81EA,52A8,66F4,65B0")) = 0, _
+        "An unchanged report must not add another device update record."
+
+    stepName = "shared-test-date"
+    reportWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 2))
+    recordWs.Range("A4").Value2 = "DEV-PER-VEHICLE-SHARED"
+    recordWs.Range("C4").Value = DateSerial(2025, 3, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    resultText = ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C4")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("901A,8FC7") And _
+        CDate(recordWs.Range("C4").Value) = DateAdd("yyyy", 1, Date) And _
+        InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) = 0, _
+        "A shared test date must retain the single-date result: " & resultText
+
+    stepName = "shared-record-across-rounds"
+    reportName = U("0057,004C,0054,0043,6CB9,8017")
+    reportWs.Name = reportName
+    recordWs.Range("A1").Value2 = reportName & U("8BB0,5F55,5355")
+    settingsWs.Range("A13").Value2 = reportName
+    settingsWs.Range("D13").Value2 = "'" & reportName & "'!B1"
+    Set sharedReportWs = fixture.Worksheets.Add(After:=reportWs)
+    sharedReportWs.Name = U("004E,0045,0044,0043,6CB9,8017")
+    BuildMultiVehicleReferenceSlotLayout sharedReportWs, "WT-ISSUE06-SHARED", reportName
+    sharedReportWs.Range("F68").Value2 = U("8D30,8F86")
+    sharedReportWs.Range("C108").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 11))
+    settingsWs.Range("A14").Value2 = sharedReportWs.Name
+    settingsWs.Range("D14").Value2 = "'" & sharedReportWs.Name & "'!B1"
+    reportWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 11)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 12))
+    recordWs.Range("A4").Value2 = "DEV-PER-VEHICLE-CAL"
+    recordWs.Range("C4").Value = DateSerial(2025, 3, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 12, 31), _
+        "The later report must write the calibration interval first."
+    slotRows = RunMultiVehicleSlotRound(fixture, sharedReportWs.Name)
+    resultText = ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C4")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("9519,8BEF") And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 12, 31) And _
+        InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        "A shared writeback must be checked against both vehicle dates: " & resultText
+
+    stepName = "reopened-shared-record"
+    reopenPath = Environ$("TEMP") & "\issue06_device_expiry_" & _
+        Format$(Now, "yyyymmddhhnnss") & ".xlsx"
+    fixture.SaveAs Filename:=reopenPath, FileFormat:=xlOpenXMLWorkbook
+    fixture.Close SaveChanges:=False
+    Set fixture = Application.Workbooks.Open(reopenPath)
+    Set recordWs = fixture.Worksheets(U("65B0,8BB0,5F55,5355"))
+    Set sharedReportWs = fixture.Worksheets(U("004E,0045,0044,0043,6CB9,8017"))
+    slotRows = RunMultiVehicleSlotRound(fixture, sharedReportWs.Name)
+    resultText = ProofreadingResultDetailAtLocation(fixture, recordWs.Name, "C4")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") = _
+            U("9519,8BEF") And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 12, 31) And _
+        InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        "Reopening must retain the per-vehicle ledger verdict: " & resultText
+
+    fixture.Close SaveChanges:=False
+    If Len(Dir$(reopenPath)) > 0 Then Kill reopenPath
+    modQueryAdapter.EnableRealAdapters
+    RunMultiVehicleDeviceExpirySelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    resultText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    If Len(reopenPath) > 0 Then
+        If Len(Dir$(reopenPath)) > 0 Then Kill reopenPath
+    End If
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunMultiVehicleDeviceExpirySelfTests = "FAIL: " & resultText & " @" & stepName
+End Function
+
 Private Sub AssertMultiVehicleCondition( _
     ByVal condition As Boolean, _
     ByVal messageText As String)
@@ -7127,7 +7317,9 @@ Private Sub CheckRecordCalibrationValidityForReport( _
     Dim lookupName As String
     Dim matchedTitle As Range
     Dim testEnd As Date
+    Dim testEndDates As Collection
     Dim reportTestEndFound As Boolean
+    Dim allTestDatesValid As Boolean
     Dim sectionEndRow As Long
     Dim sectionKey As String
     Dim reportDateKey As String
@@ -7178,8 +7370,10 @@ Private Sub CheckRecordCalibrationValidityForReport( _
         Exit Sub
     End If
 
-    reportTestEndFound = TryGetReportTestEndForCalibrationFromVehicles( _
-        vehicles, testEnd)
+    Set testEndDates = CollectReportTestEndsForCalibration(vehicles, allTestDatesValid)
+    reportTestEndFound = (testEndDates.Count > 0)
+    If reportTestEndFound Then _
+        testEnd = modDeviceExpiryRefresh.LatestTestEndDate(testEndDates)
 
     sectionEndRow = FindRecordCalibrationSectionEndRow( _
         recordWs, titleCells, matchedTitle.Row)
@@ -7197,11 +7391,11 @@ Private Sub CheckRecordCalibrationValidityForReport( _
     If checkedSections.Exists(sectionKey) Then Exit Sub
     checkedSections.Add sectionKey, True
 
-    If reportTestEndFound Then
+    If reportTestEndFound And allTestDatesValid Then
         ' 记录单类别随区段传下去：只有 RDE 区段按出厂编号前缀把车载排放设备归为同一套查询
         RefreshRecordDevicesForProofreading recordWs, matchedTitle.Row, sectionEndRow, _
             reportSheetName, reportNumber, testEnd, wsResult, outputRow, issueLog, issueCount, _
-            category
+            category, testEndDates
     End If
 
     ' 始终按实际单元格重新检查；缺失试验日期仍由原检查阻断。
@@ -7223,7 +7417,8 @@ Public Function RefreshRecordDevicesForProofreading( _
     ByRef outputRow As Long, _
     ByRef issueLog As String, _
     ByRef issueCount As Long, _
-    Optional ByVal recordFormCategory As String = vbNullString) As Boolean
+    Optional ByVal recordFormCategory As String = vbNullString, _
+    Optional ByVal testEndDates As Collection) As Boolean
 
     Dim refreshIssues As Collection
     Dim refreshIssue As Variant
@@ -7232,7 +7427,7 @@ Public Function RefreshRecordDevicesForProofreading( _
     On Error GoTo RefreshFailed
     Set refreshIssues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
         recordWs, sectionStartRow, sectionEndRow, reportSheetName, reportNumber, _
-        reportTestEnd, False, recordFormCategory)
+        reportTestEnd, False, recordFormCategory, testEndDates)
     For Each refreshIssue In refreshIssues
         AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
             CStr(refreshIssue("Code")), CStr(refreshIssue("Location")), _
@@ -10009,6 +10204,28 @@ Private Function SampleCountFromText(ByVal sourceText As String) As Long
             End If
         End If
     End If
+End Function
+
+Private Function CollectReportTestEndsForCalibration( _
+    ByVal vehicles As Collection, _
+    ByRef allTestDatesValid As Boolean) As Collection
+
+    Dim testEnds As Collection
+    Dim vehicleInfo As clsReportVehicleInfo
+
+    Set testEnds = New Collection
+    Set CollectReportTestEndsForCalibration = testEnds
+    If vehicles Is Nothing Then Exit Function
+    If vehicles.Count = 0 Then Exit Function
+    allTestDatesValid = True
+
+    For Each vehicleInfo In vehicles
+        If Not vehicleInfo.TestValid Then
+            allTestDatesValid = False
+        Else
+            modDeviceExpiryRefresh.AddDistinctTestEndDate testEnds, vehicleInfo.TestEnd
+        End If
+    Next vehicleInfo
 End Function
 
 Private Function TryGetReportTestEndForCalibrationFromVehicles( _

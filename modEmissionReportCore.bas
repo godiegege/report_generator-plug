@@ -5170,6 +5170,13 @@ Public Function RunMultiVehicleReportSelfTests() As String
     Dim locationText As String
     Dim actualText As String
     Dim reportNumberBefore As String
+    Dim originalTestText As String
+    Dim originalTestFormat As String
+    Dim dateSeparator As Variant
+    Dim separatorIndex As Long
+    Dim segmentEndDay As Long
+    Dim expectedLevel As String
+    Dim expectedFirstLevel As String
 
     On Error GoTo TestFailed
 
@@ -5182,6 +5189,7 @@ Public Function RunMultiVehicleReportSelfTests() As String
     Set exhaustWs = fixture.Worksheets(1)
     exhaustWs.Name = exhaustName
     BuildMultiVehicleExhaustLayout exhaustWs, "WT-20250401-01"
+    originalTestText = CStr(exhaustWs.Range("C116").Value2)
     mMultiVehicleSelfTestStep = "build-crankcase"
     Set crankWs = fixture.Worksheets.Add(After:=exhaustWs)
     crankWs.Name = crankName
@@ -5249,6 +5257,128 @@ Public Function RunMultiVehicleReportSelfTests() As String
         ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
         U("653E,884C,7684,4E24,8F86,62A5,544A,4E0D,5F97,51FA,9010,8F66,7ED3,679C,884C,3002")
 
+    mMultiVehicleSelfTestStep = "shared-partial-year"
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 2), True)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+        "One abbreviated date range must apply to both vehicles."
+
+    mMultiVehicleSelfTestStep = "per-vehicle-date-segments"
+    exhaustWs.Range("S66").Value = DateSerial(2025, 4, 10)
+    For Each dateSeparator In Array(U("3001"), U("FF0C"), U("FF1B"), vbLf)
+        separatorIndex = separatorIndex + 1
+        segmentEndDay = 11
+        expectedLevel = vbNullString
+        expectedFirstLevel = vbNullString
+        If separatorIndex Mod 2 = 0 Then
+            segmentEndDay = 4
+            expectedLevel = U("9519,8BEF")
+        End If
+        If separatorIndex = 4 Then
+            exhaustWs.Range("S65").Value = DateSerial(2025, 4, 3)
+            segmentEndDay = 11
+            expectedLevel = vbNullString
+            expectedFirstLevel = U("9519,8BEF")
+        End If
+        exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+            SlotTestDateText(DateSerial(2025, 4, 1)) & U("81F3") & _
+            SlotTestDateText(DateSerial(2025, 4, 2)) & CStr(dateSeparator) & _
+            SlotTestDateText(DateSerial(2025, 4, segmentEndDay))
+        slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+        AssertMultiVehicleCondition slotRows = 0 And _
+            ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = _
+                expectedFirstLevel And _
+            ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = expectedLevel, _
+            "Each separator must assign the second date to 2#."
+    Next dateSeparator
+    AssertMultiVehicleCondition separatorIndex = 4, _
+        "All four date separators must be exercised."
+    exhaustWs.Range("S65").Value = DateSerial(2025, 3, 20)
+
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 4))
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = U("9519,8BEF"), _
+        "The second vehicle must be checked against its own test end date."
+
+    ' Slot 2 arrives on April 10, so losing the April 11 end date must fail.
+    mMultiVehicleSelfTestStep = "range-separator-variants"
+    For Each dateSeparator In Array("~", U("5230"))
+        exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+            SlotTestDateText(DateSerial(2025, 4, 1)) & CStr(dateSeparator) & _
+            SlotTestDateText(DateSerial(2025, 4, 11), True)
+        slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+        AssertMultiVehicleCondition slotRows = 0 And _
+            ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+            ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+            "A range joined by " & CStr(dateSeparator) & " must keep its end date."
+    Next dateSeparator
+
+    mMultiVehicleSelfTestStep = "day-only-end"
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("81F3") & "11" & U("65E5")
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+        "An end date without year and month must reuse the start month."
+
+    mMultiVehicleSelfTestStep = "yearless-segment"
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 2), True) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 11), True)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+        "A later segment without a year must reuse the previous segment's year."
+
+    mMultiVehicleSelfTestStep = "partial-year-reversed"
+    exhaustWs.Range("S66").Value = DateSerial(2025, 3, 21)
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 12)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 2), True)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultDetailAtLocation(fixture, exhaustName, "1#")
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = U("9519,8BEF") And _
+        InStr(1, summaryText, U("5F00,59CB,65E5,671F,665A,4E8E,7ED3,675F,65E5,671F")) > 0, _
+        "An abbreviated end date before the start date must block."
+
+    mMultiVehicleSelfTestStep = "dash-in-location"
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("5728") & "A" & U("2014") & "B"
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+        "A dash in the location text must not start a date range."
+
+    ' A date cell must remain readable when its displayed format is unrecognized.
+    mMultiVehicleSelfTestStep = "date-value-fallback"
+    originalTestFormat = CStr(exhaustWs.Range("C116").NumberFormat)
+    exhaustWs.Range("C116").NumberFormat = "dd.mm.yyyy"
+    exhaustWs.Range("C116").Value = DateSerial(2025, 4, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = vbNullString And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "2#") = vbNullString, _
+        "A date value with an unrecognized display format must still be read: " & _
+        "rows=" & CStr(slotRows) & "; 1#=" & _
+        ProofreadingResultDetailAtLocation(fixture, exhaustName, "1#") & "; 2#=" & _
+        ProofreadingResultDetailAtLocation(fixture, exhaustName, "2#")
+    exhaustWs.Range("C116").NumberFormat = originalTestFormat
+    exhaustWs.Range("C116").Value2 = originalTestText
+
     mMultiVehicleSelfTestStep = "same-month-date-order"
     exhaustWs.Range("S66").Value = DateSerial(2025, 4, 1)
     exhaustWs.Range("S69").Value = DateSerial(2025, 4, 3)
@@ -5312,6 +5442,37 @@ Public Function RunMultiVehicleReportSelfTests() As String
         U("4E09,8F86,90FD,586B,9F50,65F6,4E0D,5F97,51FA,69FD,4F4D,7ED3,679C,FF0C,5F53,524D") & _
         U("884C,6570,FF1A") & _
         CStr(slotRows)
+
+    mMultiVehicleSelfTestStep = "three-date-segments"
+    exhaustWs.Range("S67").Value = DateSerial(2025, 4, 10)
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 11))
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "3#") = vbNullString, _
+        "The third date segment must belong to 3#."
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 4))
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 0 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "3#") = U("9519,8BEF"), _
+        "The third vehicle must use its own test end date."
+    exhaustWs.Range("S67").Value = DateSerial(2025, 3, 22)
+    exhaustWs.Range("C116").Value2 = originalTestText
+
+    mMultiVehicleSelfTestStep = "date-segment-count"
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 2))
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    AssertMultiVehicleCondition slotRows = 1 And _
+        ProofreadingResultLevelAtLocation(fixture, exhaustName, "1#") = U("9519,8BEF"), _
+        "Two date segments for three vehicles must block."
+    exhaustWs.Range("C116").Value2 = originalTestText
 
     exhaustWs.Range("S70").NumberFormat = "yyyy-mm-dd"
     exhaustWs.Range("S70").Value = DateSerial(2999, 1, 1)
@@ -5616,6 +5777,17 @@ Private Function MultiVehicleExhaustSlotAddresses( _
         "S" & CStr(67 + slotNumber), _
         "H" & CStr(119 + slotNumber), _
         "T" & CStr(119 + slotNumber))
+End Function
+
+Private Function SlotTestDateText( _
+    ByVal dateValue As Date, _
+    Optional ByVal omitYear As Boolean = False) As String
+
+    If Not omitYear Then
+        SlotTestDateText = Format$(dateValue, "yyyy") & U("5E74")
+    End If
+    SlotTestDateText = SlotTestDateText & Format$(dateValue, "mm") & U("6708") & _
+        Format$(dateValue, "dd") & U("65E5")
 End Function
 
 Private Sub ClearMultiVehicleCell(ByVal targetCell As Range)
@@ -8609,6 +8781,223 @@ Private Sub ApplyReportTestDates( _
     vehicleInfo.TestEnd = testEnd
 End Sub
 
+' Assign date segments to labeled vehicles; the legacy reader handles unlabeled reports.
+Private Sub ApplySlotTestDates( _
+    ByVal ws As Worksheet, _
+    ByVal reportName As String, _
+    ByVal vehicles As Collection, _
+    ByVal testAddress As String, _
+    ByVal startAddress As String, _
+    ByVal endAddress As String, _
+    ByVal slotIssues As Collection)
+
+    Dim segments As Collection
+    Dim vehicleInfo As clsReportVehicleInfo
+    Dim testText As String
+    Dim segmentText As String
+    Dim segmentIndex As Long
+    Dim segmentCountMatches As Boolean
+    Dim referenceYear As Long
+    Dim testStart As Date
+    Dim testEnd As Date
+    Dim parsed As Boolean
+
+    ' Keep the existing result for separate date cells or a missing date cell.
+    If startAddress <> vbNullString And endAddress <> vbNullString Then Exit Sub
+    If testAddress = vbNullString Then Exit Sub
+
+    testText = SafeProofCellText(ws, testAddress)
+    Set segments = SplitSlotTestDateSegments(testText)
+    ' If no text segment is found, retain the date read from the cell value.
+    If segments.Count = 0 Then Exit Sub
+
+    segmentCountMatches = (segments.Count = 1 Or segments.Count = vehicles.Count)
+    If Not segmentCountMatches Then
+        slotIssues.Add CreateSlotIntegrityIssue( _
+            "MULTI_VEHICLE_TEST_DATE_COUNT", 2, reportName, _
+            CStr(segments.Count) & "/" & CStr(vehicles.Count), _
+            U("6837,8F66,8BD5,9A8C,65E5,671F,6BB5,6570,5FC5,987B,4E3A,0031") & _
+            U("FF0C,6216,4E0E,5DF2,586B,6837,8F66,6570,4E00,81F4,3002"))
+    End If
+
+    segmentIndex = 0
+    For Each vehicleInfo In vehicles
+        segmentIndex = segmentIndex + 1
+        vehicleInfo.TestEligible = True
+        vehicleInfo.TestValid = False
+        vehicleInfo.TestStart = 0
+        vehicleInfo.TestEnd = 0
+        If Not segmentCountMatches Then
+            vehicleInfo.TestText = testText
+        Else
+            If segments.Count = 1 Then
+                segmentText = CStr(segments(1))
+            Else
+                segmentText = CStr(segments(segmentIndex))
+            End If
+            parsed = TryParseSlotTestDateSegment( _
+                segmentText, referenceYear, testStart, testEnd)
+            vehicleInfo.TestText = segmentText
+            vehicleInfo.TestValid = parsed
+            If parsed Then
+                vehicleInfo.TestStart = testStart
+                vehicleInfo.TestEnd = testEnd
+                ' A later yearless segment inherits the previous start year.
+                referenceYear = Year(testStart)
+            End If
+        End If
+    Next vehicleInfo
+End Sub
+
+Private Function SplitSlotTestDateSegments(ByVal sourceText As String) As Collection
+
+    Dim segments As New Collection
+    Dim normalizedText As String
+    Dim pieces As Variant
+    Dim piece As Variant
+    Dim pieceText As String
+
+    normalizedText = Replace(sourceText, vbCrLf, vbLf)
+    normalizedText = Replace(normalizedText, vbCr, vbLf)
+    normalizedText = Replace(normalizedText, U("3001"), vbLf)
+    normalizedText = Replace(normalizedText, U("FF0C"), vbLf)
+    normalizedText = Replace(normalizedText, U("FF1B"), vbLf)
+    normalizedText = Replace(normalizedText, ",", vbLf)
+    normalizedText = Replace(normalizedText, ";", vbLf)
+    pieces = Split(normalizedText, vbLf)
+
+    For Each piece In pieces
+        pieceText = Trim$(CStr(piece))
+        If TextMayContainChineseDateShape(pieceText) Or _
+           TextMayContainIsoDateShape(pieceText) Or _
+           (InStr(1, pieceText, U("6708"), vbBinaryCompare) > 0 And _
+            InStr(1, pieceText, U("65E5"), vbBinaryCompare) > 0) Then
+            segments.Add pieceText
+        End If
+    Next piece
+
+    Set SplitSlotTestDateSegments = segments
+End Function
+
+' Each segment contains a range or one date. The end may omit its year or month.
+' A yearless segment uses the previous segment's start year.
+Private Function TryParseSlotTestDateSegment( _
+    ByVal segmentText As String, _
+    ByVal referenceYear As Long, _
+    ByRef testStart As Date, _
+    ByRef testEnd As Date) As Boolean
+
+    Dim datesFound As Collection
+    Dim separatorLength As Long
+    Dim rangeSeparator As Long
+    Dim startText As String
+    Dim partialEnd As String
+
+    Set datesFound = ExtractDatesFromText(segmentText)
+    rangeSeparator = FindSlotRangeSeparator(segmentText, separatorLength)
+
+    Select Case datesFound.Count
+        Case 2
+            testStart = CDate(datesFound(1))
+            testEnd = CDate(datesFound(2))
+            TryParseSlotTestDateSegment = True
+            Exit Function
+        Case 1
+            testStart = CDate(datesFound(1))
+        Case 0
+            If referenceYear = 0 Then Exit Function
+            startText = segmentText
+            If rangeSeparator > 0 Then startText = Left$(segmentText, rangeSeparator - 1)
+            If Not TryParseSlotYearlessDate( _
+                startText, False, referenceYear, 0, testStart) Then Exit Function
+        Case Else
+            Exit Function
+    End Select
+
+    If rangeSeparator = 0 Then
+        testEnd = testStart
+    Else
+        partialEnd = Mid$(segmentText, rangeSeparator + separatorLength)
+        If Not TryParseSlotYearlessDate(partialEnd, True, _
+            Year(testStart), Month(testStart), testEnd) Then Exit Function
+    End If
+
+    TryParseSlotTestDateSegment = True
+End Function
+
+' Find the earliest range separator. Other than the Chinese "to" separator,
+' it must precede a digit.
+' Ignore ASCII hyphens because they also separate parts of an ISO date.
+Private Function FindSlotRangeSeparator( _
+    ByVal segmentText As String, _
+    ByRef separatorLength As Long) As Long
+
+    Dim separator As Variant
+    Dim position As Long
+
+    For Each separator In Array(U("81F3"), U("5230"), "~", U("FF5E"), _
+                                U("FF0D"), U("2014"), U("2013"))
+        position = InStr(1, segmentText, CStr(separator), vbBinaryCompare)
+        If position > 0 And CStr(separator) <> U("81F3") Then
+            If Not LTrim$(Mid$(segmentText, position + Len(CStr(separator)))) _
+                Like "[0-9]*" Then position = 0
+        End If
+        If position > 0 Then
+            If FindSlotRangeSeparator = 0 Or position < FindSlotRangeSeparator Then
+                FindSlotRangeSeparator = position
+                separatorLength = Len(CStr(separator))
+            End If
+        End If
+    Next separator
+End Function
+
+' Parse a yearless date. An end part must start at the text boundary and may
+' also omit the month. A start part searches for the first month-day pair.
+Private Function TryParseSlotYearlessDate( _
+    ByVal sourceText As String, _
+    ByVal endPart As Boolean, _
+    ByVal defaultYear As Long, _
+    ByVal defaultMonth As Long, _
+    ByRef parsedDate As Date) As Boolean
+
+    Static endPattern As Object
+    Static startPattern As Object
+    Dim matches As Object
+    Dim monthText As String
+    Dim monthNumber As Long
+    Dim dayNumber As Long
+
+    If endPattern Is Nothing Then
+        Set endPattern = CreateObject("VBScript.RegExp")
+        endPattern.Pattern = "^[ ]*(?:([0-9]{1,2})[ ]*" & U("6708") & ")?" & _
+                             "[ ]*([0-9]{1,2})[ ]*" & U("65E5")
+        Set startPattern = CreateObject("VBScript.RegExp")
+        startPattern.Pattern = "([0-9]{1,2})[ ]*" & U("6708") & _
+                               "[ ]*([0-9]{1,2})[ ]*" & U("65E5")
+    End If
+
+    If endPart Then
+        Set matches = endPattern.Execute(sourceText)
+    Else
+        Set matches = startPattern.Execute(sourceText)
+    End If
+    If matches.Count = 0 Then Exit Function
+
+    monthText = CStr(matches(0).SubMatches(0))
+    If monthText = vbNullString Then
+        monthNumber = defaultMonth
+    Else
+        monthNumber = CLng(monthText)
+    End If
+    dayNumber = CLng(matches(0).SubMatches(1))
+    If monthNumber < 1 Or monthNumber > 12 Then Exit Function
+    If dayNumber < 1 Or dayNumber > 31 Then Exit Function
+
+    parsedDate = DateSerial(defaultYear, monthNumber, dayNumber)
+    If Month(parsedDate) <> monthNumber Or Day(parsedDate) <> dayNumber Then Exit Function
+    TryParseSlotYearlessDate = True
+End Function
+
 ' A single-vehicle report produces one item. Multi-vehicle layouts can extend
 ' this list without changing its consumers.
 Private Function CollectReportVehicles( _
@@ -8777,6 +9166,8 @@ Private Function CollectReportVehicleSet( _
     Next index
 
     CheckSlotCompleteness ws, reportName, filledNumbers, slotVehicles, slotIssues
+    ApplySlotTestDates ws, reportName, slotVehicles, testAddress, _
+        startAddress, endAddress, slotIssues
 
     ' A labeled layout always uses slot values, even when only one slot is filled.
     ' Unlabeled single-vehicle templates took the legacy path above.
@@ -9402,6 +9793,7 @@ Private Function TryGetReportTestEndForCalibrationFromVehicles( _
     If vehicles Is Nothing Then Exit Function
     If vehicles.Count = 0 Then Exit Function
 
+    ' Issue 06 will check every vehicle end date; this path still uses slot 1.
     Set vehicleInfo = vehicles(1)
     If Not vehicleInfo.TestValid Then Exit Function
 

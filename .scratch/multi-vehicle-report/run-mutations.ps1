@@ -1,4 +1,4 @@
-# Point-mutation verification for issue 02 (resilient version).
+# Point-mutation verification for issues 02 and 03 (incl. review fixes).
 # For each mutation: break one new decision point in the source, run
 # RunMultiVehicleReportSelfTests in a child process, restore. Every mutation
 # must make the self-test FAIL at the scenario marker it belongs to.
@@ -85,7 +85,75 @@ $mutations = @(
     @{ name = 'M11 exact day order for labeled vehicles'
        old  = '    If vehicleInfo.SlotQualified And _'
        new  = '    If False And _'
-       want = 'same-month-date-order' }
+       want = 'same-month-date-order' },
+    @{ name = 'M12 one segment belongs to every vehicle'
+       old  = '            If segments.Count = 1 Then'
+       new  = '            If False Then'
+       want = 'two-cars' },
+    @{ name = 'M13 second segment belongs to second vehicle'
+       old  = '                segmentText = CStr(segments(segmentIndex))'
+       new  = '                segmentText = CStr(segments(1))'
+       want = 'per-vehicle-date-segments' },
+    @{ name = 'M14 mismatched segment count blocks'
+       old  = (L @('    If Not segmentCountMatches Then',
+                   '        slotIssues.Add CreateSlotIntegrityIssue( _'))
+       new  = (L @('    If False Then',
+                   '        slotIssues.Add CreateSlotIntegrityIssue( _'))
+       want = 'date-segment-count' },
+    @{ name = 'M15 omitted end year is parsed'
+       old  = '        If Not TryParseSlotYearlessDate(partialEnd, True, _'
+       new  = '        If True Or TryParseSlotYearlessDate(partialEnd, True, _'
+       want = 'shared-partial-year' },
+    @{ name = 'M16 reversed abbreviated range blocks'
+       old  = '                If vehicleInfo.TestStart > vehicleInfo.TestEnd Then'
+       new  = '                If False Then'
+       want = 'partial-year-reversed' },
+    @{ name = 'M17 ideographic comma separates dates'
+       old  = '    normalizedText = Replace(normalizedText, U("3001"), vbLf)'
+       new  = '    normalizedText = normalizedText'
+       want = 'per-vehicle-date-segments' },
+    @{ name = 'M18 fullwidth comma separates dates'
+       old  = '    normalizedText = Replace(normalizedText, U("FF0C"), vbLf)'
+       new  = '    normalizedText = normalizedText'
+       want = 'per-vehicle-date-segments' },
+    @{ name = 'M19 fullwidth semicolon separates dates'
+       old  = '    normalizedText = Replace(normalizedText, U("FF1B"), vbLf)'
+       new  = '    normalizedText = normalizedText'
+       want = 'per-vehicle-date-segments' },
+    @{ name = 'M20 newline separates dates'
+       old  = '    normalizedText = Replace(normalizedText, vbCr, vbLf)'
+       new  = '    normalizedText = Replace(normalizedText, vbLf, vbNullString)'
+       want = 'per-vehicle-date-segments' },
+    @{ name = 'M21 third segment belongs to third vehicle'
+       old  = '                segmentText = CStr(segments(segmentIndex))'
+       new  = '                segmentText = CStr(segments(IIf(segmentIndex = 3, 2, segmentIndex)))'
+       want = 'three-date-segments' },
+    @{ name = 'M22 tilde joins a date range'
+       old  = '    For Each separator In Array(U("81F3"), U("5230"), "~", U("FF5E"), _'
+       new  = '    For Each separator In Array(U("81F3"), U("5230"), U("FF5E"), _'
+       want = 'range-separator-variants' },
+    @{ name = 'M23 dao joins a date range'
+       old  = '    For Each separator In Array(U("81F3"), U("5230"), "~", U("FF5E"), _'
+       new  = '    For Each separator In Array(U("81F3"), "~", U("FF5E"), _'
+       want = 'range-separator-variants' },
+    @{ name = 'M24 end date may omit the month'
+       old  = ('        endPattern.Pattern = "^[ ]*(?:([0-9]{1,2})[ ]*" & ' +
+               'U("6708") & ")?" & _')
+       new  = ('        endPattern.Pattern = "^[ ]*(?:([0-9]{1,2})[ ]*" & ' +
+               'U("6708") & ")" & _')
+       want = 'day-only-end' },
+    @{ name = 'M25 yearless segment reuses previous year'
+       old  = '                referenceYear = Year(testStart)'
+       new  = '                referenceYear = 0'
+       want = 'yearless-segment' },
+    @{ name = 'M26 dash needs a following digit'
+       old  = '                Like "[0-9]*" Then position = 0'
+       new  = '                Like "*" Then position = 0'
+       want = 'dash-in-location' },
+    @{ name = 'M27 no date segment keeps cell value reading'
+       old  = '    If segments.Count = 0 Then Exit Sub'
+       new  = '    If False Then Exit Sub'
+       want = 'date-value-fallback' }
 )
 
 $selected = $mutations

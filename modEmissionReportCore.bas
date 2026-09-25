@@ -5177,6 +5177,9 @@ Public Function RunMultiVehicleReportSelfTests() As String
     Dim segmentEndDay As Long
     Dim expectedLevel As String
     Dim expectedFirstLevel As String
+    Dim originalCrankTestText As String
+    Dim crossDateRows As Long
+    Dim crossMileageRows As Long
 
     On Error GoTo TestFailed
 
@@ -5710,6 +5713,92 @@ Public Function RunMultiVehicleReportSelfTests() As String
         "Labels below the field anchor must not fill that field: " & actualText
     exhaustWs.Range("N65:Q67").Merge
 
+    ' Cross-report checks must treat each filled slot as its own vehicle
+    ' record and name every record 报告名!样车序号 in the results. The
+    ' crankcase mirrors the exhaust slots through formulas, so both reports
+    ' describe the same two VINs. The out-of-list evaporation report is
+    ' dropped from the settings for these rounds so the cross groups stay
+    ' exactly the two VINs of the two slot reports.
+    originalCrankTestText = CStr(crankWs.Range("C108").Value2)
+    settingsWs.Range("A15").ClearContents
+    settingsWs.Range("D15").ClearContents
+    exhaustWs.Range("F68").Value2 = U("8D30,8F86")
+    ClearMultiVehicleExhaustSlots exhaustWs
+    FillMultiVehicleExhaustSlot exhaustWs, 1, DateSerial(2025, 3, 20), _
+        DateSerial(2025, 3, 1), MULTI_VEHICLE_VIN_1, 1200
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_2, 1300
+    exhaustWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 1)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 3)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 4))
+    crankWs.Range("C108").Value2 = exhaustWs.Range("C116").Value2
+
+    ' A crankcase production date that differs from its exhaust slot must be
+    ' reported once, naming both records as 报告名!样车序号.
+    mMultiVehicleSelfTestStep = "cross-production"
+    crankWs.Range("S68").NumberFormat = "yyyy-mm-dd"
+    crankWs.Range("S68").Value = DateSerial(2025, 3, 5)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName, wholeWorkbook:=True)
+    crossDateRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", CrossDateConsistencyCheckType())
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, CrossDateConsistencyCheckType(), "F")
+    AssertMultiVehicleCondition slotRows = 0 And crossDateRows = 1 And _
+        StrComp(summaryText, exhaustName & "!1#=2025-03-01; " & _
+            crankName & "!1#=2025-03-05", vbTextCompare) = 0, _
+        "Cross-report production mismatch must name both slot records: " & _
+        "rows=" & CStr(crossDateRows) & "; text=" & summaryText
+    crankWs.Range("S68").Formula = "='" & exhaustName & "'!S68"
+
+    ' A later crankcase test end over unchanged mileage must trip the mileage
+    ' rule for each VIN, naming both records with their slot labels.
+    mMultiVehicleSelfTestStep = "cross-mileage"
+    crankWs.Range("C108").Value2 = U("68C0,6D4B,4E8E") & _
+        SlotTestDateText(DateSerial(2025, 4, 10)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 11)) & U("3001") & _
+        SlotTestDateText(DateSerial(2025, 4, 12)) & U("81F3") & _
+        SlotTestDateText(DateSerial(2025, 4, 13))
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName, wholeWorkbook:=True)
+    crossMileageRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", CrossMileagePhysicsCheckType())
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, CrossMileagePhysicsCheckType(), "F")
+    crossDateRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", CrossDateConsistencyCheckType())
+    AssertMultiVehicleCondition slotRows = 0 And crossMileageRows = 2 And _
+        crossDateRows = 0 And _
+        StrComp(summaryText, exhaustName & "!1#[2025-04-02, 1200.0 km] <-> " & _
+            crankName & "!1#[2025-04-11, 1200.0 km]", vbTextCompare) = 0, _
+        "Cross-report mileage rule must name both slot records: rows=" & _
+        CStr(crossMileageRows) & "; dateRows=" & CStr(crossDateRows) & _
+        "; text=" & summaryText
+
+    ' A crankcase send date drifting beyond the warning window must carry the
+    ' slot label of each report in the send-date summary.
+    mMultiVehicleSelfTestStep = "cross-send-gap"
+    crankWs.Range("C108").Value2 = exhaustWs.Range("C116").Value2
+    crankWs.Range("S66").NumberFormat = "yyyy-mm-dd"
+    crankWs.Range("S66").Value = DateSerial(2025, 4, 1)
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName, wholeWorkbook:=True)
+    crossDateRows = CountProofreadingResultsWithFieldText( _
+        fixture, "D", CrossDateConsistencyCheckType())
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, CrossDateConsistencyCheckType(), "F")
+    levelText = ProofreadingResultFieldForCheckType( _
+        fixture, CrossDateConsistencyCheckType(), "G")
+    AssertMultiVehicleCondition slotRows = 0 And crossDateRows = 1 And _
+        StrComp(summaryText, exhaustName & "!2#=2025-03-21; " & _
+            crankName & "!2#=2025-04-01", vbTextCompare) = 0 And _
+        StrComp(levelText, U("8B66,544A"), vbTextCompare) = 0, _
+        "Cross-report send-date gap must name both slot records: rows=" & _
+        CStr(crossDateRows) & "; level=" & levelText & "; text=" & summaryText
+    crankWs.Range("S66").Formula = "='" & exhaustName & "'!S66"
+    crankWs.Range("C108").Value2 = originalCrankTestText
+    settingsWs.Range("A15").Value2 = evapName
+    settingsWs.Range("D15").Value2 = "'" & evapName & "'!B1"
+
     fixture.Close SaveChanges:=False
     modQueryAdapter.EnableRealAdapters
     RunMultiVehicleReportSelfTests = "PASS"
@@ -5735,14 +5824,20 @@ End Sub
 
 Private Function RunMultiVehicleSlotRound( _
     ByVal fixture As Workbook, _
-    ByVal reportSheetName As String) As Long
+    ByVal anyReportSheetName As String, _
+    Optional ByVal wholeWorkbook As Boolean = False) As Long
 
     Dim issueLog As String
     Dim issueCount As Long
 
-    MarkReportContentChanged fixture, fixture.Worksheets(reportSheetName)
+    MarkReportContentChanged fixture, fixture.Worksheets(anyReportSheetName)
     modQueryAdapter.BeginControlledWritebackFixture
-    RunReportProofreadingIfRequired fixture, issueLog, issueCount, reportSheetName
+    If wholeWorkbook Then
+        RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    Else
+        RunReportProofreadingIfRequired fixture, issueLog, issueCount, _
+            anyReportSheetName
+    End If
     RunMultiVehicleSlotRound = CountProofreadingResultsWithFieldText( _
         fixture, "D", MultiVehicleSlotCheckType())
 End Function
@@ -9658,6 +9753,15 @@ Private Function MultiVehicleSlotCheckType() As String
     MultiVehicleSlotCheckType = U("591A,8F66,62A5,544A,69FD,4F4D")
 End Function
 
+Private Function CrossDateConsistencyCheckType() As String
+    CrossDateConsistencyCheckType = U("8DE8,62A5,544A,65E5,671F,4E00,81F4,6027")
+End Function
+
+Private Function CrossMileagePhysicsCheckType() As String
+    CrossMileagePhysicsCheckType = _
+        U("8DE8,62A5,544A,65E5,671F,91CC,7A0B,7269,7406,903B,8F91")
+End Function
+
 Private Function AppendListText( _
     ByVal existingText As String, _
     ByVal itemText As String) As String
@@ -10221,7 +10325,7 @@ Private Sub CheckCrossReportProductionAndSendDates( _
             End If
 
             If productionSummary <> vbNullString Then productionSummary = productionSummary & "; "
-            productionSummary = productionSummary & CStr(reportItem("ReportName")) & "=" & _
+            productionSummary = productionSummary & CrossRecordDisplayName(reportItem) & "=" & _
                 FormatProofDate(currentProduction, currentPrecision)
         End If
 
@@ -10238,7 +10342,7 @@ Private Sub CheckCrossReportProductionAndSendDates( _
             End If
 
             If sendSummary <> vbNullString Then sendSummary = sendSummary & "; "
-            sendSummary = sendSummary & CStr(reportItem("ReportName")) & "=" & _
+            sendSummary = sendSummary & CrossRecordDisplayName(reportItem) & "=" & _
                 Format$(currentSend, "yyyy-mm-dd")
         End If
     Next reportItem
@@ -10610,15 +10714,28 @@ Private Function CrossRecordSortValue(ByVal reportItem As Object) As Double
     CrossRecordSortValue = sortValue
 End Function
 
+' Issue 04: cross-report results name each record 报告名!样车序号 when it comes
+' from a labeled sample-vehicle slot; legacy single-vehicle records keep the
+' plain report name so their wording stays byte-identical.
+Private Function CrossRecordDisplayName(ByVal reportItem As Object) As String
+
+    If CStr(reportItem("SlotLabel")) <> vbNullString Then
+        CrossRecordDisplayName = CStr(reportItem("ReportName")) & "!" & _
+            CStr(reportItem("SlotLabel"))
+    Else
+        CrossRecordDisplayName = CStr(reportItem("ReportName"))
+    End If
+End Function
+
 Private Function BuildCrossPairSummary( _
     ByVal firstItem As Object, _
     ByVal secondItem As Object) As String
 
     BuildCrossPairSummary = _
-        CStr(firstItem("ReportName")) & "[" & _
+        CrossRecordDisplayName(firstItem) & "[" & _
         Format$(CDate(CDbl(firstItem("TestEnd"))), "yyyy-mm-dd") & ", " & _
         Format$(CDbl(firstItem("Mileage")), "0.0") & " km] <-> " & _
-        CStr(secondItem("ReportName")) & "[" & _
+        CrossRecordDisplayName(secondItem) & "[" & _
         Format$(CDate(CDbl(secondItem("TestEnd"))), "yyyy-mm-dd") & ", " & _
         Format$(CDbl(secondItem("Mileage")), "0.0") & " km]"
 End Function

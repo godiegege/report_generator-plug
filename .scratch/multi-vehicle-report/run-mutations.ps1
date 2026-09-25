@@ -153,7 +153,19 @@ $mutations = @(
     @{ name = 'M27 no date segment keeps cell value reading'
        old  = '    If segments.Count = 0 Then Exit Sub'
        new  = '    If False Then Exit Sub'
-       want = 'date-value-fallback' }
+       want = 'date-value-fallback' },
+    @{ name = 'M28 cross summary ignores slot label'
+       old  = '    If CStr(reportItem("SlotLabel")) <> vbNullString Then'
+       new  = '    If False Then'
+       want = 'cross-production' },
+    @{ name = 'M29 pair summary drops slot label'
+       old  = '        CrossRecordDisplayName(firstItem) & "[" & _'
+       new  = '        CStr(firstItem("ReportName")) & "[" & _'
+       want = 'cross-mileage' },
+    @{ name = 'M30 send summary drops slot label'
+       old  = '            sendSummary = sendSummary & CrossRecordDisplayName(reportItem) & "=" & _'
+       new  = '            sendSummary = sendSummary & CStr(reportItem("ReportName")) & "=" & _'
+       want = 'cross-send-gap' }
 )
 
 $selected = $mutations

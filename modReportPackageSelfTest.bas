@@ -57,6 +57,8 @@ Public Function RunReportPackageSeamSelfTests() As String
         "Proofreading cache scope and invalidation checks must pass."
     AssertEqual "PASS", modEmissionReportCore.RunMultiVehicleReportSelfTests(), _
         "Multi-vehicle slot reading and per-vehicle proofreading checks must pass."
+    AssertEqual "PASS", modEmissionReportCore.RunMultiVehicleDeviceExpirySelfTests(), _
+        "Multi-vehicle device expiry checks must pass."
     formulaLinkSource = modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
         "='C:\fixtures\[report-template-parameters--200042.xlsm]Parameters'!$A$1")
     AssertEqual "C:\fixtures\report-template-parameters--200042.xlsm", _

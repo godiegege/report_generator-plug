@@ -77,6 +77,7 @@ try {
             'RunDeviceRefreshWorkflowSelfTests',
             'RunReportProofreadingCacheSelfTests',
             'RunMultiVehicleReportSelfTests',
+            'RunMultiVehicleDeviceExpirySelfTests',
             'RunQueryCredentialSecuritySelfTests',
             'RunAdapterControlledTests',
             'RunBudgetControlledTests',

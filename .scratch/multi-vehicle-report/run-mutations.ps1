@@ -1,4 +1,4 @@
-# Point-mutation verification for issues 02 and 03 (incl. review fixes).
+# Point-mutation verification for issues 02-04 (incl. review fixes).
 # For each mutation: break one new decision point in the source, run
 # RunMultiVehicleReportSelfTests in a child process, restore. Every mutation
 # must make the self-test FAIL at the scenario marker it belongs to.

@@ -17,7 +17,15 @@ Status: resolved
 
 ## Comments
 
-- Implemented per-vehicle expiry scanning, writeback gating, update logging, and
+- Implemented per-vehicle expiry scanning, writeback gates, update logs, and
   historical ledger verdicts across reports, rounds, and workbook reopen.
-- Nine targeted mutations turned the new assertions red; each source file was restored.
-- `run-one.ps1 all`: 13 of 13 VBA self-tests passed; no dialog log was produced.
+- Nine targeted mutations failed the new assertions; all source files were restored.
+- An unparseable vehicle date now adds a blocking calibration result rather than
+  only skipping automatic refresh. Shared-cell verdicts and writeback gates use
+  the same failing-date text. `TryGetReportTestEndForCalibration` uses the latest
+  parsed date when every vehicle date is valid.
+- Removed the helper that read only the first vehicle. Boundary dates are now
+  derived from the date collection at each consumer.
+- Two targeted mutations failed the new assertions; all source files were restored.
+- `run-one.ps1 all`: 14 VBA self-tests passed. The dialog watchdog is local to
+  this test runner, and no dialog log was produced.

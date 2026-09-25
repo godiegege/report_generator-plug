@@ -4,7 +4,10 @@
 # ASCII only: Windows PowerShell 5.1 reads BOM-less UTF-8 as GBK.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$watchdogScript = Join-Path $root '.scratch/sheet-credential-input/dialog-watchdog.ps1'
+$watchdogScript = Join-Path $PSScriptRoot 'dialog-watchdog.ps1'
+if (-not (Test-Path -LiteralPath $watchdogScript -PathType Leaf)) {
+    throw "Missing Excel dialog watchdog: $watchdogScript"
+}
 $pidFile  = Join-Path $PSScriptRoot 'excel-pid.txt'
 $stopFile = Join-Path $PSScriptRoot 'watchdog-stop.txt'
 $dlgLog   = Join-Path $PSScriptRoot 'dialogs.log'
@@ -20,6 +23,10 @@ public class H {
 $watchdog = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList @(
     '-NoProfile','-ExecutionPolicy','Bypass','-File', $watchdogScript,
     '-PidFile', $pidFile, '-StopFile', $stopFile, '-LogFile', $dlgLog)
+Start-Sleep -Milliseconds 600
+if ($watchdog.HasExited) {
+    throw "Excel dialog watchdog exited before the tests started."
+}
 
 # Restore the calibration-bridge registry values even if Excel dies mid-test.
 $bridgeKey = 'HKCU:\Software\VB and VBA Program Settings\EmissionReport\CalibrationBridge'
@@ -78,6 +85,7 @@ try {
             'RunReportProofreadingCacheSelfTests',
             'RunMultiVehicleReportSelfTests',
             'RunMultiVehicleDeviceExpirySelfTests',
+            'RunOutputFormulaValidationSelfTests',
             'RunQueryCredentialSecuritySelfTests',
             'RunAdapterControlledTests',
             'RunBudgetControlledTests',

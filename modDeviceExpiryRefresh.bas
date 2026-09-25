@@ -281,11 +281,11 @@ Private Sub EnsureRoundState()
     EnsureScanRoundClock
 End Sub
 
-' ============ Per-vehicle test end dates ============
-' A single date preserves the existing result. Multiple dates are checked
-' separately for writeback and shared-cell validation and listed in the log.
+' ============ 按样车试验结束日期判定 ============
+' 只有一个日期时，结论与文案都与单车口径一致；有多个日期时，写回门槛与共享单元格复判
+' 对每个日期分别成立才算通过，更新记录列出参与判定的全部日期。
 
-' Append a date once, preserving vehicle order.
+' 按样车顺序追加日期，同一天只保留一次
 Public Sub AddDistinctTestEndDate(ByVal testEnds As Collection, ByVal testEnd As Date)
 
     Dim existing As Variant
@@ -297,7 +297,7 @@ Public Sub AddDistinctTestEndDate(ByVal testEnds As Collection, ByVal testEnd As
     testEnds.Add testEnd
 End Sub
 
-' Normalize duplicate dates and fall back to the legacy single date.
+' 日期去重；调用方没有给出逐车日期时退回单一试验结束日期
 Public Function NormalizePerVehicleTestEnds( _
     ByVal perVehicleTestEnds As Collection, _
     ByVal fallbackTestEnd As Date) As Collection
@@ -315,53 +315,47 @@ Public Function NormalizePerVehicleTestEnds( _
     Set NormalizePerVehicleTestEnds = normalized
 End Function
 
-' The latest date is sufficient for the initial expiry scan.
+' 最晚的试验结束日期：过期扫描按它判定，即可找出对任一辆车已过期的设备
 Public Function LatestTestEndDate(ByVal testEnds As Collection, _
     Optional ByVal fallbackDate As Date = #1/1/1900#) As Date
 
-    Dim testEnd As Variant
-    Dim latest As Date
-
-    If testEnds Is Nothing Then
-        LatestTestEndDate = fallbackDate
-        Exit Function
-    End If
-    If testEnds.Count = 0 Then
-        LatestTestEndDate = fallbackDate
-        Exit Function
-    End If
-
-    latest = testEnds(1)
-    For Each testEnd In testEnds
-        If CDate(testEnd) > latest Then latest = CDate(testEnd)
-    Next testEnd
-    LatestTestEndDate = latest
+    LatestTestEndDate = BoundaryTestEndDate(testEnds, True, fallbackDate)
 End Function
 
-' Use the earliest date when labeling a calibration as subsequent to testing.
+' 最早的试验结束日期：校准日期晚于它时，更新记录把校准日期标为“下一次校准日期”
 Public Function EarliestTestEndDate(ByVal testEnds As Collection, _
     Optional ByVal fallbackDate As Date = #1/1/1900#) As Date
 
-    Dim testEnd As Variant
-    Dim earliest As Date
-
-    If testEnds Is Nothing Then
-        EarliestTestEndDate = fallbackDate
-        Exit Function
-    End If
-    If testEnds.Count = 0 Then
-        EarliestTestEndDate = fallbackDate
-        Exit Function
-    End If
-
-    earliest = testEnds(1)
-    For Each testEnd In testEnds
-        If CDate(testEnd) < earliest Then earliest = CDate(testEnd)
-    Next testEnd
-    EarliestTestEndDate = earliest
+    EarliestTestEndDate = BoundaryTestEndDate(testEnds, False, fallbackDate)
 End Function
 
-' List all distinct dates in vehicle order for the update record.
+' 取日期集合的最晚（wantLatest = True）或最早日期；集合为空时返回 fallbackDate
+Private Function BoundaryTestEndDate( _
+    ByVal testEnds As Collection, _
+    ByVal wantLatest As Boolean, _
+    ByVal fallbackDate As Date) As Date
+
+    Dim testEnd As Variant
+    Dim boundary As Date
+    Dim found As Boolean
+
+    BoundaryTestEndDate = fallbackDate
+    If testEnds Is Nothing Then Exit Function
+
+    For Each testEnd In testEnds
+        If Not found Then
+            boundary = CDate(testEnd)
+            found = True
+        ElseIf wantLatest Then
+            If CDate(testEnd) > boundary Then boundary = CDate(testEnd)
+        ElseIf CDate(testEnd) < boundary Then
+            boundary = CDate(testEnd)
+        End If
+    Next testEnd
+    If found Then BoundaryTestEndDate = boundary
+End Function
+
+' 按样车顺序列出全部日期，供更新记录的“检测结束日期”一栏展示
 Public Function JoinTestEndDateList(ByVal testEnds As Collection) As String
 
     Dim testEnd As Variant
@@ -377,12 +371,31 @@ Public Function JoinTestEndDateList(ByVal testEnds As Collection) As String
     JoinTestEndDateList = joined
 End Function
 
+' 多个日期时附在失败说明之后，指明第一个不满足的样车试验结束日期；
+' 写回门槛与共享单元格复判共用这一句，两条路径的文案保持一致
+Private Function FailingTestEndSuffix(ByVal testEnd As Date) As String
+    FailingTestEndSuffix = _
+        DecodeU("FF08,672A,6EE1,8DB3,7684,6837,8F66,8BD5,9A8C") & _
+        DecodeU("7ED3,675F,65E5,671F,FF1A") & _
+        Format$(testEnd, "yyyy-mm-dd") & DecodeU("FF09")
+End Function
+
+' 判定结果登记检测结束日期：TestEndDate 取最晚日期；有多个日期时另记全部日期与最早日期，
+' 单一日期的结果结构与文案不变
+Private Sub SetResultTestEndDates(ByVal result As Object, ByVal testEnds As Collection)
+    result("TestEndDate") = LatestTestEndDate(testEnds)
+    If testEnds.Count > 1 Then
+        result("TestEndDateText") = JoinTestEndDateList(testEnds)
+        result("TestEndDateMin") = EarliestTestEndDate(testEnds)
+    End If
+End Sub
+
 ' 主入口：对记录单中指定区段执行设备有效期自动更新
 ' 包括编号读取、查询、写回、重新校验及结果记录
 ' 返回是否至少有一个设备需要阻断（仍过期或失败）
 ' recordFormCategory 为该区段对应报告的记录单类别（GetRecordFormCategory 的返回值）：
 ' 只有 "RDE" 会启用按出厂编号前缀归组查询的规则，其余类别出厂编号原样送查。
-' An omitted date collection retains the legacy single-date behavior.
+' perVehicleTestEnds 为各样车的试验结束日期；省略时按 reportTestEnd 单一日期判定，与单车口径一致。
 Public Function ExecuteDeviceExpiryRefresh( _
     ByVal recordWs As Worksheet, _
     ByVal sectionStartRow As Long, _
@@ -408,14 +421,12 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Dim scanTimedOut As Boolean
     Dim scanWindowDiagnostic As String
     Dim effectiveTestEnds As Collection
-    Dim primaryTestEnd As Date
 
     Set issues = New Collection
     Set ExecuteDeviceExpiryRefresh = issues
 
-    ' The latest date detects any expired device. Later gates check every date.
+    ' 过期扫描按最晚日期找出对任一辆车过期的设备；写回门槛与共享复判再逐个日期判定
     Set effectiveTestEnds = NormalizePerVehicleTestEnds(perVehicleTestEnds, reportTestEnd)
-    primaryTestEnd = LatestTestEndDate(effectiveTestEnds, reportTestEnd)
 
     EnsureRoundState
     ' 提前载入工作簿台账：扫描区段时需检测单元格是否残留旧设备写回的未来有效期
@@ -424,7 +435,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
     ' 第一步：收集本节中所有过期设备及编号
     Set expiredDevices = CollectExpiredDevicesInSection( _
         recordWs, sectionStartRow, sectionEndRow, _
-        reportSheetName, reportNumber, primaryTestEnd, _
+        reportSheetName, reportNumber, LatestTestEndDate(effectiveTestEnds), _
         scanWindowTruncated, scanTimedOut, scanWindowDiagnostic, recordFormCategory)
 
     ' 校对入口会对同一区段另跑一遍有效期校验扫描并自行登记这两条诊断，
@@ -443,7 +454,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
     ' 共享记录单：已被其他报告写回、对本报告已不显示为过期的单元格，
     ' 仍按本报告自身的试验结束日重新判定，不因已写回而跳过
     AppendSharedWrittenCellVerdicts issues, recordWs, sectionStartRow, sectionEndRow, _
-        reportNumber, primaryTestEnd, effectiveTestEnds, expiredDevices, recordFormCategory
+        reportNumber, effectiveTestEnds, expiredDevices, recordFormCategory
 
     If expiredDevices Is Nothing Then Exit Function
     If expiredDevices.Count = 0 Then Exit Function
@@ -487,7 +498,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
 
         ' 第四步：根据查询结果执行写回和重新校验
         Set refreshResult = ApplyDeviceRefreshResult( _
-            recordWs, deviceInfo, queryResult, primaryTestEnd, effectiveTestEnds)
+            recordWs, deviceInfo, queryResult, effectiveTestEnds)
 
         If budgetExhausted Then refreshResult("TimedOut") = True
 
@@ -498,8 +509,9 @@ End Function
 
 ' ============ 共享记录单：本轮写回登记与其他报告的重新判定 ============
 
-' Every test date must fall within the calibration interval before writeback.
-' Keep the legacy text for one date; name the first failing date for several.
+' 检测当日有效性判定（写回门槛）：每个试验结束日期都满足
+' 校准日期 <= 检测结束日期 <= 有效期 才返回 True；否则返回 False 并给出写回状态与原因。
+' 单一日期沿用原文案；多个日期时在原因后注明第一个不满足的日期。
 Private Function EvaluateValidityAtTestDate( _
     ByVal calibrationAvailable As Boolean, _
     ByVal calibrationDate As Variant, _
@@ -524,13 +536,8 @@ Private Function EvaluateValidityAtTestDate( _
 
             failStatus = singleFailStatus
             failDetail = singleFailDetail
-            ' Name the first failing date while preserving single-date text.
-            If testEndDates.Count > 1 Then
-                failDetail = failDetail & _
-                    DecodeU("FF08,672A,6EE1,8DB3,7684,6837,8F66,8BD5,9A8C") & _
-                    DecodeU("7ED3,675F,65E5,671F,FF1A") & _
-                    Format$(CDate(testEnd), "yyyy-mm-dd") & DecodeU("FF09")
-            End If
+            If testEndDates.Count > 1 Then _
+                failDetail = failDetail & FailingTestEndSuffix(CDate(testEnd))
             Exit Function
         End If
     Next testEnd
@@ -538,7 +545,7 @@ Private Function EvaluateValidityAtTestDate( _
     EvaluateValidityAtTestDate = True
 End Function
 
-' Preserve the existing verdict and wording for one test date.
+' 单个试验结束日期的有效性判定：校准日期 <= 检测结束日期 <= 有效期
 Private Function EvaluateValidityAtSingleTestDate( _
     ByVal calibrationAvailable As Boolean, _
     ByVal calibrationDate As Variant, _
@@ -753,11 +760,11 @@ Private Sub AppendSharedWrittenCellVerdicts( _
     ByVal sectionStartRow As Long, _
     ByVal sectionEndRow As Long, _
     ByVal reportNumber As String, _
-    ByVal reportTestEnd As Date, _
-    ByVal perVehicleTestEnds As Collection, _
+    ByVal testEndDates As Collection, _
     ByVal expiredDevices As Collection, _
     ByVal recordFormCategory As String)
 
+    Dim reportTestEnd As Date
     Dim key As Variant
     Dim entry As Object
     Dim processed As Object
@@ -768,6 +775,9 @@ Private Sub AppendSharedWrittenCellVerdicts( _
     Dim i As Long
     Dim sameReport As Boolean
     Dim sharedVerdict As Object
+
+    ' 同一报告与“原日期不早于试验结束日”的判断按最晚日期；逐车判定在 BuildSharedCellVerdict 中完成
+    reportTestEnd = LatestTestEndDate(testEndDates)
 
     EnsureRoundState
     ' 上一轮（或上一次打开工作簿）写回的单元格已经不再显示为过期，
@@ -811,9 +821,9 @@ Private Sub AppendSharedWrittenCellVerdicts( _
                             (StrComp(CStr(entry("ReportNumber")), reportNumber, _
                                 vbTextCompare) = 0) And _
                             (DateDiff("d", CDate(entry("ReportTestEnd")), reportTestEnd) = 0)
-                        If Not sameReport Or perVehicleTestEnds.Count > 1 Then
-                            Set sharedVerdict = BuildSharedCellVerdict( _
-                                entry, reportTestEnd, perVehicleTestEnds)
+                        ' 多个日期时同一报告也要复判：登记时只记了最晚日期
+                        If Not sameReport Or testEndDates.Count > 1 Then
+                            Set sharedVerdict = BuildSharedCellVerdict(entry, testEndDates)
                             If CBool(sharedVerdict("Blocking")) Or _
                                (Not sameReport And _
                                 CDate(entry("OriginalDate")) < reportTestEnd) Then
@@ -922,56 +932,41 @@ End Function
 ' 判定依据取自轮次状态或工作簿台账里登记的原日期与历次校准区间：同一单元格可能先后
 ' 被多份报告自动更新，按本报告自身的试验结束日挑出当时真正生效的那一段，
 ' 而不是一律用最新一次查询的结果。
-' Each vehicle date uses the historical calibration interval that applied
-' on that date. A later writeback must not erase an earlier valid interval.
+' testEndDates 为各样车的试验结束日期（已去重）：每个日期各自挑出当日生效的那一段历史区间，
+' 后一次写回不能抹掉前一段仍然有效的依据；全部有效才算有效。
 Private Function BuildSharedCellVerdict( _
     ByVal entry As Object, _
-    ByVal reportTestEnd As Date, _
-    ByVal perVehicleTestEnds As Collection) As Object
+    ByVal testEndDates As Collection) As Object
 
     Dim result As Object
     Dim interval As Object
+    Dim dateInterval As Object
+    Dim testEnd As Variant
+    Dim latestTestEnd As Date
     Dim failStatus As String
     Dim failDetail As String
-    Dim testEndDates As Collection
-    Dim testEnd As Variant
-    Dim dateInterval As Object
     Dim allDatesValid As Boolean
 
-    Set testEndDates = NormalizePerVehicleTestEnds(perVehicleTestEnds, reportTestEnd)
+    latestTestEnd = LatestTestEndDate(testEndDates)
     allDatesValid = True
 
-    ' 覆盖本报告试验结束日的那一段校准区间；都不覆盖时给出最有说明力的一段作阻断依据
-    If Not SelectIntervalForTestEnd(entry, reportTestEnd, interval) Then
-        ' 只在区间表为空时才可能取不到：按顶层字段兜底，结论与旧版一致
-        If interval Is Nothing Then Set interval = _
-            BuildCalibrationInterval(entry("CalibrationDate"), _
-                CBool(entry("CalibrationDateAvailable")), _
-                CDate(entry("SystemExpiryDate")), CDate(entry("WrittenDate")), _
-                CStr(entry("ReportNumber")), entry("OriginalDate"), _
-                entry("QueryTime"), LedgerOptionalText(entry, "AdapterSource"), _
-                LedgerOptionalText(entry, "DeviceName"), _
-                LedgerOptionalText(entry, "ManagementNumber"), _
-                LedgerOptionalText(entry, "MatchedFactoryNumber"))
-    End If
-
+    ' 覆盖该试验结束日的那一段校准区间；都不覆盖时给出最有说明力的一段作阻断依据。
+    ' 全部有效时展示最晚日期所依据的区间，否则展示第一个不满足日期的区间。
     For Each testEnd In testEndDates
         If Not SelectIntervalForTestEnd(entry, CDate(testEnd), dateInterval) Then
-            allDatesValid = False
+            ' 只在区间表为空时才可能取不到：按顶层字段兜底，结论与旧版一致
+            If dateInterval Is Nothing Then Set dateInterval = LedgerTopLevelInterval(entry)
         End If
-        If dateInterval Is Nothing Then Set dateInterval = interval
+        If DateDiff("d", CDate(testEnd), latestTestEnd) = 0 Then Set interval = dateInterval
         If Not EvaluateValidityAtSingleTestDate( _
             CBool(dateInterval("CalibrationDateAvailable")), _
             dateInterval("CalibrationDate"), CDate(dateInterval("SystemExpiryDate")), _
             CDate(testEnd), failStatus, failDetail) Then
+
             allDatesValid = False
-        End If
-        If Not allDatesValid Then
             Set interval = dateInterval
-            If testEndDates.Count > 1 Then
-                failDetail = failDetail & " (test end: " & _
-                    Format$(CDate(testEnd), "yyyy-mm-dd") & ")"
-            End If
+            If testEndDates.Count > 1 Then _
+                failDetail = failDetail & FailingTestEndSuffix(CDate(testEnd))
             Exit For
         End If
     Next testEnd
@@ -1016,12 +1011,7 @@ Private Function BuildSharedCellVerdict( _
     ElseIf entry.Exists("MatchedFactoryNumber") Then
         result("MatchedFactoryNumber") = entry("MatchedFactoryNumber")
     End If
-    result("TestEndDate") = reportTestEnd
-    ' Keep all dates in the update record and label calibration by the earliest.
-    If testEndDates.Count > 1 Then
-        result("TestEndDateText") = JoinTestEndDateList(testEndDates)
-        result("TestEndDateMin") = EarliestTestEndDate(testEndDates, reportTestEnd)
-    End If
+    SetResultTestEndDates result, testEndDates
     result("SystemExpiryDate") = interval("SystemExpiryDate")
     result("CalibrationDate") = interval("CalibrationDate")
     result("CalibrationDateAvailable") = interval("CalibrationDateAvailable")
@@ -1036,6 +1026,18 @@ Private Function BuildSharedCellVerdict( _
         result("Blocking") = True
     End If
     Set BuildSharedCellVerdict = result
+End Function
+
+' 按台账顶层字段拼出当前这一段校准区间：区间表为空时的兜底依据
+Private Function LedgerTopLevelInterval(ByVal entry As Object) As Object
+    Set LedgerTopLevelInterval = BuildCalibrationInterval(entry("CalibrationDate"), _
+        CBool(entry("CalibrationDateAvailable")), _
+        CDate(entry("SystemExpiryDate")), CDate(entry("WrittenDate")), _
+        CStr(entry("ReportNumber")), entry("OriginalDate"), _
+        entry("QueryTime"), LedgerOptionalText(entry, "AdapterSource"), _
+        LedgerOptionalText(entry, "DeviceName"), _
+        LedgerOptionalText(entry, "ManagementNumber"), _
+        LedgerOptionalText(entry, "MatchedFactoryNumber"))
 End Function
 
 ' ============ 共享单元格的历次校准区间 ============
@@ -3031,7 +3033,7 @@ Private Function ControlledQuery(ByVal deviceNumber As String) As Object
 
     mControlledQueryCount = mControlledQueryCount + 1
 
-    ' A two-vehicle fixture with calibration between their test end dates.
+    ' 两车夹具：最近校准日期落在两辆车的试验结束日期之间
     If InStr(1, deviceNumber, "PER-VEHICLE-CAL", vbTextCompare) > 0 Then
         Set ControlledQuery = CreateQueryResult( _
             deviceNumber, QS_SUCCESS, DateSerial(2025, 12, 31), True, vbNullString, _
@@ -3340,12 +3342,12 @@ Private Sub PrefetchDeviceQueries( _
     Next key
 End Sub
 
-' Apply a refresh only after every vehicle date passes the validity gate.
+' 应用设备刷新结果：每个样车试验结束日期都通过检测当日有效性门槛才写回，
+' 写回后按单元格实际值重新校验。testEndDates 为已去重的试验结束日期集合。
 Private Function ApplyDeviceRefreshResult( _
     ByVal ws As Worksheet, _
     ByVal deviceInfo As Object, _
     ByVal queryResult As Object, _
-    ByVal reportTestEnd As Date, _
     ByVal testEndDates As Collection) As Object
 
     Dim result As Object
@@ -3360,9 +3362,10 @@ Private Function ApplyDeviceRefreshResult( _
     Dim gateStatus As String
     Dim gateDetail As String
     Dim isReplacedWithOldDate As Boolean
-    Dim effectiveTestEnds As Collection
+    Dim reportTestEnd As Date
 
-    Set effectiveTestEnds = NormalizePerVehicleTestEnds(testEndDates, reportTestEnd)
+    ' 仍过期与写回后复核按最晚日期判定：对最晚日期有效即对全部日期不过期
+    reportTestEnd = LatestTestEndDate(testEndDates)
 
     Set result = CreateObject("Scripting.Dictionary")
     result.CompareMode = vbTextCompare
@@ -3381,12 +3384,7 @@ Private Function ApplyDeviceRefreshResult( _
     result("TimedOut") = False
     result("QueryTime") = Empty
     ' 更新记录要能追溯判定依据：检测结束日、计量系统有效期、最近校准日期
-    result("TestEndDate") = reportTestEnd
-    ' Additional fields retain all dates without changing single-date text.
-    If effectiveTestEnds.Count > 1 Then
-        result("TestEndDateText") = JoinTestEndDateList(effectiveTestEnds)
-        result("TestEndDateMin") = EarliestTestEndDate(effectiveTestEnds, reportTestEnd)
-    End If
+    SetResultTestEndDates result, testEndDates
     result("SystemExpiryDate") = Empty
     result("CalibrationDate") = Empty
     result("CalibrationDateAvailable") = False
@@ -3472,7 +3470,7 @@ Private Function ApplyDeviceRefreshResult( _
                 If isReplacedWithOldDate Then
                     If Not EvaluateValidityAtTestDate( _
                         CBool(result("CalibrationDateAvailable")), result("CalibrationDate"), _
-                        newExpiryDate, effectiveTestEnds, gateStatus, gateDetail) Then
+                        newExpiryDate, testEndDates, gateStatus, gateDetail) Then
                         result("WriteStatus") = gateStatus
                         result("StatusDetail") = gateDetail
                         result("Blocking") = True
@@ -3515,7 +3513,7 @@ Private Function ApplyDeviceRefreshResult( _
             ' 计量系统没有返回校准日期的，无法确认，同样不替换。三种情况都保留原值并阻断。
             If Not EvaluateValidityAtTestDate( _
                 CBool(result("CalibrationDateAvailable")), result("CalibrationDate"), _
-                newExpiryDate, effectiveTestEnds, gateStatus, gateDetail) Then
+                newExpiryDate, testEndDates, gateStatus, gateDetail) Then
                 result("WriteStatus") = gateStatus
                 result("StatusDetail") = gateDetail
                 result("Blocking") = True

@@ -2070,14 +2070,21 @@ Private Sub CheckImportedResultData( _
         CheckRequiredRange wb, U("6392,6C14"), "K109:W109", U("0043,004F,0032,5206,9636,6BB5,53CA,7EFC,5408,7ED3,679C"), issueLog
     End If
 End Sub
+
+' 扫描各工作表可见输出区内的公式错误，返回错误个数。
+' formulaErrors 省略时，逐条错误写入 issueLog（每表最多列 20 条，其余只报个数）；
+' 传入时全部逐条收进该集合、不写 issueLog，元素为
+' Array(工作表名, 锚点地址, 显示区域地址, 显示文本)。
 Private Function CheckFormulaErrors( _
     ByVal wb As Workbook, _
-    ByRef issueLog As String) As Long
+    ByRef issueLog As String, _
+    Optional ByVal formulaErrors As Collection = Nothing) As Long
 
     Dim ws As Worksheet
     Dim validationRange As Range
     Dim errorCells As Range
     Dim cell As Range
+    Dim displayArea As Range
     Dim shown As Long
     Dim countAll As Long
     Dim errorCellCount As Long
@@ -2111,20 +2118,33 @@ Private Function CheckFormulaErrors( _
                 shown = 0
 
                 For Each cell In errorCells.Cells
+                    ' SpecialCells 可能返回合并区域里的每个单元格；公式与错误只属于左上角
+                    ' 的锚点。输出资格按整块合并区域判定，因此只看锚点不会漏掉错误。
+                    If cell.MergeCells Then
+                        Set displayArea = cell.MergeArea
+                        If cell.Address <> displayArea.Cells(1, 1).Address Then _
+                            GoTo NextFormulaErrorCell
+                    Else
+                        Set displayArea = cell
+                    End If
+
                     If IsRangeEligibleForReportOutput(ws, cell) Then
                         errorCellCount = errorCellCount + 1
-                        If shown < 20 Then
+                        If Not formulaErrors Is Nothing Then
+                            formulaErrors.Add Array(ws.Name, cell.Address(False, False), _
+                                displayArea.Address(False, False), CStr(cell.Text))
+                        ElseIf shown < 20 Then
                             AppendLog issueLog, _
-                                U("516C,5F0F,9519,8BEF,FF1A") & ws.Name & "!" & _
-                                cell.Address(False, False) & " = " & _
-                                CStr(cell.Text)
+                                FormulaErrorLogText(ws.Name, cell.Address(False, False), _
+                                    CStr(cell.Text))
                             shown = shown + 1
                         End If
                     End If
+NextFormulaErrorCell:
                 Next cell
 
                 countAll = countAll + errorCellCount
-                If errorCellCount > 20 Then
+                If formulaErrors Is Nothing And errorCellCount > 20 Then
                     AppendLog issueLog, _
                         U("5DE5,4F5C,8868,201C") & ws.Name & U("201D,8FD8,6709") & _
                         (errorCellCount - 20) & U("4E2A,516C,5F0F,9519,8BEF,672A,9010,9879,5217,51FA,3002")
@@ -2134,6 +2154,29 @@ Private Function CheckFormulaErrors( _
     Next ws
 
     CheckFormulaErrors = countAll
+End Function
+
+' 一条公式错误的日志文案：“公式错误：表名!地址 = 显示文本”
+Private Function FormulaErrorLogText( _
+    ByVal sheetName As String, _
+    ByVal cellAddress As String, _
+    ByVal displayText As String) As String
+
+    FormulaErrorLogText = U("516C,5F0F,9519,8BEF,FF1A") & sheetName & "!" & _
+        cellAddress & " = " & displayText
+End Function
+
+' 出具前检查：填充记录单道路阻力、核对必填参数并扫描可见输出区的公式错误。
+' 返回公式错误个数；其余问题写入 validationLog。formulaErrors 的含义同 CheckFormulaErrors。
+' 调用方需处于自动计算模式：写入道路阻力后，引用记录单的公式才会随之重算。
+Private Function RunPreExportValidation( _
+    ByVal wb As Workbook, _
+    ByRef validationLog As String, _
+    Optional ByVal formulaErrors As Collection = Nothing) As Long
+
+    PrepareRecordFormForOutput wb, validationLog
+    CheckCoreParameters wb, validationLog
+    RunPreExportValidation = CheckFormulaErrors(wb, validationLog, formulaErrors)
 End Function
 
 Private Function ShouldCheckFormulaSheet( _
@@ -2887,9 +2930,7 @@ Public Sub ExportNumberedPdfReports()
         End If
     End If
 
-    PrepareRecordFormForOutput ThisWorkbook, validationLog
-    CheckCoreParameters ThisWorkbook, validationLog
-    formulaIssueCount = CheckFormulaErrors(ThisWorkbook, validationLog)
+    formulaIssueCount = RunPreExportValidation(ThisWorkbook, validationLog)
 
     If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
         Err.Raise vbObjectError + 1220, , _
@@ -3927,6 +3968,7 @@ Public Sub ProofreadReports()
     Dim currentStage As String
     Dim failureNumber As Long
     Dim failureText As String
+    Dim outputValidationRows As Collection
 
     On Error GoTo ErrorHandler
 
@@ -3945,12 +3987,18 @@ Public Sub ProofreadReports()
     RunFullRecalculation
     WaitForCalculationComplete
 
+    ' 出具前检查要在自动计算模式下执行：写入道路阻力后引用记录单的公式随即重算，
+    ' 公式错误扫描与随后的记录单校对读到的都是新值。
+    currentStage = "Run output validation"
+    Set outputValidationRows = CollectOutputValidationRows(ThisWorkbook)
+
     ' PERF: every value is current after the full rebuild above. Writing the
     ' proofreading rows in manual mode avoids a dependency pass per cell; the
     ' caller's original mode is restored below, which recalculates as before.
     currentStage = "Run report proofreading"
     Application.Calculation = xlCalculationManual
-    RunReportProofreading ThisWorkbook, proofLog, issueCount
+    RunReportProofreading ThisWorkbook, proofLog, issueCount, vbNullString, _
+        outputValidationRows
     MarkReportProofreadingCompleted ThisWorkbook, vbNullString
     Application.Calculation = xlCalculationAutomatic
 
@@ -5886,6 +5934,7 @@ Public Function RunMultiVehicleDeviceExpirySelfTests() As String
     Dim stepName As String
     Dim resultText As String
     Dim slotRows As Long
+    Dim calibrationTestEnd As Date
     Dim reopenPath As String
 
     On Error GoTo TestFailed
@@ -5933,9 +5982,29 @@ Public Function RunMultiVehicleDeviceExpirySelfTests() As String
         "An invalid vehicle date must block writeback while valid dates still scan: " & _
         ProofreadingResultLevelAtLocation(fixture, recordWs.Name, "C4") & "; " & _
         CStr(recordWs.Range("C4").Value2) & "; slots=" & CStr(slotRows)
+    AssertMultiVehicleCondition _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "H", PartialReportTestEndCalibrationDetail()) = 1, _
+        "An unparseable vehicle date must add one blocking calibration result."
+
+    stepName = "invalid-date-blocks-valid-device"
+    recordWs.Range("C4").Value = DateSerial(2025, 12, 31)
+    slotRows = RunMultiVehicleSlotRound(fixture, reportName)
+    AssertMultiVehicleCondition _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "H", PartialReportTestEndCalibrationDetail()) = 1 And _
+        CDate(recordWs.Range("C4").Value) = DateSerial(2025, 12, 31), _
+        "A device valid on the readable dates must still be blocked by the unparseable date."
+    AssertMultiVehicleCondition _
+        Not TryGetReportTestEndForCalibration(reportWs, reportName, calibrationTestEnd), _
+        "An unparseable vehicle date must not yield a calibration reference date."
     reportWs.Range("C116").Value2 = U("68C0,6D4B,4E8E") & _
         SlotTestDateText(DateSerial(2025, 4, 2)) & U("3001") & _
         SlotTestDateText(DateSerial(2025, 4, 11))
+    AssertMultiVehicleCondition _
+        TryGetReportTestEndForCalibration(reportWs, reportName, calibrationTestEnd) And _
+        DateDiff("d", calibrationTestEnd, DateSerial(2025, 4, 11)) = 0, _
+        "Readable vehicle dates must yield the latest one as the calibration reference date."
 
     stepName = "second-vehicle-expired"
     recordWs.Range("A4").Value2 = "DEV-NOT-FOUND"
@@ -5957,7 +6026,8 @@ Public Function RunMultiVehicleDeviceExpirySelfTests() As String
             U("9519,8BEF") And _
         CDate(recordWs.Range("C4").Value) = DateSerial(2025, 3, 1) And _
         InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
-        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0 And _
+        InStr(1, resultText, U("672A,6EE1,8DB3,7684,6837,8F66,8BD5,9A8C"), vbBinaryCompare) > 0, _
         "A calibration after vehicle 1's test must block the writeback: " & resultText
 
     stepName = "all-vehicle-dates-valid"
@@ -5970,7 +6040,9 @@ Public Function RunMultiVehicleDeviceExpirySelfTests() As String
             U("901A,8FC7") And _
         CDate(recordWs.Range("C4").Value) = DateAdd("yyyy", 1, Date) And _
         InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
-        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0 And _
+        CountProofreadingResultsWithFieldText( _
+            fixture, "H", PartialReportTestEndCalibrationDetail()) = 0, _
         "A valid writeback must list every vehicle test end: " & resultText
 
     stepName = "same-report-next-round"
@@ -6026,7 +6098,8 @@ Public Function RunMultiVehicleDeviceExpirySelfTests() As String
             U("9519,8BEF") And _
         CDate(recordWs.Range("C4").Value) = DateSerial(2025, 12, 31) And _
         InStr(1, resultText, "2025-04-02", vbTextCompare) > 0 And _
-        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0, _
+        InStr(1, resultText, "2025-04-11", vbTextCompare) > 0 And _
+        InStr(1, resultText, U("672A,6EE1,8DB3,7684,6837,8F66,8BD5,9A8C"), vbBinaryCompare) > 0, _
         "A shared writeback must be checked against both vehicle dates: " & resultText
 
     stepName = "reopened-shared-record"
@@ -6680,11 +6753,14 @@ End Function
 
 ' 工作簿级校对入口：与手动校对、正式出具共用规则，结果写入报告校对表。
 ' 调用者负责重算与界面状态；本入口不弹消息框，也不保存工作簿。
+' outputValidationRows：手动校对预先收集的出具前检查结果（CollectOutputValidationRows），
+' 省略时不登记这一类结果。
 Private Sub RunReportProofreading( _
     ByVal wb As Workbook, _
     ByRef issueLog As String, _
     ByRef issueCount As Long, _
-    Optional ByVal selectedReportSheetName As String = vbNullString)
+    Optional ByVal selectedReportSheetName As String = vbNullString, _
+    Optional ByVal outputValidationRows As Collection = Nothing)
 
     Dim wsResult As Worksheet
     Dim settingsWs As Worksheet
@@ -6871,6 +6947,11 @@ NextConfigRow:
             U("672A,53D1,73B0,6709,6548,62A5,544A,7F16,53F7,FF0C,672C,6B21,6CA1,6709,9700,8981,6821,5BF9,7684,62A5,544A,9879,76EE,3002"), issueLog, issueCount
     End If
 
+    If Not outputValidationRows Is Nothing Then
+        AddOutputValidationToProofreading wb, wsResult, outputRow, _
+            outputValidationRows, issueLog, issueCount
+    End If
+
     FormatProofreadingSheet wsResult, outputRow - 1, issueCount, activeReportCount
  
 CleanExit:
@@ -6887,6 +6968,206 @@ ProofreadingFailed:
     mWritingProofreadingResults = False
     Err.Raise failureNumber, "RunReportProofreading", failureDescription
 End Sub
+
+' 手动校对的出具前检查：与正式出具同一套检查（旧链接残留、道路阻力填充、必填参数、
+' 公式错误），逐条整理成待登记的校对结果。须在自动计算模式下调用。
+' 元素为 Array(检查类型, 位置, 当前内容, 校对结果, 去重表名, 去重地址)；
+' 去重地址为空的结果不参与去重。
+Private Function CollectOutputValidationRows(ByVal wb As Workbook) As Collection
+
+    Dim validationRows As Collection
+    Dim validationLog As String
+    Dim linkResidualLog As String
+    Dim formulaErrors As Collection
+    Dim formulaError As Variant
+    Dim validationLine As Variant
+    Dim lineText As String
+
+    Set validationRows = New Collection
+    Set formulaErrors = New Collection
+
+    If WorksheetExists(wb, LinkMapSheetName()) Then
+        If Not ValidateNoResidualReplacedLinks(wb, linkResidualLog) Then
+            AppendLog validationLog, linkResidualLog
+        End If
+    End If
+    RunPreExportValidation wb, validationLog, formulaErrors
+
+    For Each validationLine In Split(validationLog, vbCrLf)
+        lineText = Trim$(CStr(validationLine))
+        If lineText <> vbNullString Then
+            validationRows.Add Array(U("51FA,5177,524D,68C0,67E5"), vbNullString, _
+                vbNullString, lineText, vbNullString, vbNullString)
+        End If
+    Next validationLine
+
+    ' 位置取显示区域（合并单元格为整块区域），与报告显示检查登记的位置同一口径
+    For Each formulaError In formulaErrors
+        validationRows.Add Array(U("516C,5F0F,9519,8BEF"), _
+            CStr(formulaError(0)) & "!" & CStr(formulaError(2)), CStr(formulaError(3)), _
+            FormulaErrorLogText(CStr(formulaError(0)), CStr(formulaError(1)), _
+                CStr(formulaError(3))), _
+            CStr(formulaError(0)), CStr(formulaError(2)))
+    Next formulaError
+
+    Set CollectOutputValidationRows = validationRows
+End Function
+
+' 登记出具前检查结果（均为阻断）。报告显示检查已按同一位置登记过“错误”的公式错误
+' 不再重复登记，保证同一单元格只有一行结果。
+Private Sub AddOutputValidationToProofreading( _
+    ByVal wb As Workbook, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByVal validationRows As Collection, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim errorLocations As Collection
+    Dim validationRow As Variant
+    Dim errorLocation As Variant
+    Dim isDuplicate As Boolean
+
+    ' 先取已有的错误行位置，再登记本批结果
+    Set errorLocations = ProofreadingErrorLocations(wb)
+
+    For Each validationRow In validationRows
+        isDuplicate = False
+        If CStr(validationRow(5)) <> vbNullString Then
+            For Each errorLocation In errorLocations
+                If ProofreadingLocationCoversCell(CStr(errorLocation), _
+                    CStr(validationRow(4)), CStr(validationRow(5))) Then
+
+                    isDuplicate = True
+                    Exit For
+                End If
+            Next errorLocation
+        End If
+
+        If Not isDuplicate Then
+            AddProofResult wsResult, outputRow, vbNullString, vbNullString, _
+                CStr(validationRow(0)), CStr(validationRow(1)), CStr(validationRow(2)), _
+                2, CStr(validationRow(3)), issueLog, issueCount
+        End If
+    Next validationRow
+End Sub
+
+' 结果表中级别为“错误”的各结果行的「位置」列文本。E:G 一次读入数组，不逐格读取。
+Private Function ProofreadingErrorLocations(ByVal wb As Workbook) As Collection
+
+    Dim ws As Worksheet
+    Dim lastRow As Long
+    Dim resultValues As Variant
+    Dim i As Long
+
+    Set ProofreadingErrorLocations = New Collection
+    If Not TryGetProofreadingScanBounds(wb, ws, lastRow) Then Exit Function
+    If lastRow < 5 Then Exit Function
+
+    ' E = 位置，G = 级别；F 列可能存着错误值，不做文本转换
+    resultValues = ws.Range(ws.Cells(5, "E"), ws.Cells(lastRow, "G")).Value2
+    For i = 1 To UBound(resultValues, 1)
+        If Not IsError(resultValues(i, 3)) Then
+            If Trim$(CStr(resultValues(i, 3))) = U("9519,8BEF") And _
+               Not IsError(resultValues(i, 1)) Then
+
+                ProofreadingErrorLocations.Add Trim$(CStr(resultValues(i, 1)))
+            End If
+        End If
+    Next i
+End Function
+
+Public Function RunOutputFormulaValidationSelfTests() As String
+
+    Dim fixture As Workbook
+    Dim parameterWs As Worksheet
+    Dim resultWs As Worksheet
+    Dim validationLog As String
+    Dim proofLog As String
+    Dim formulaErrors As Collection
+    Dim formulaIssueCount As Long
+    Dim issueCount As Long
+    Dim outputRow As Long
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo TestFailed
+
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set parameterWs = fixture.Worksheets(1)
+    parameterWs.Name = U("53C2,6570")
+    parameterWs.Range("H125:AB125").Merge
+    parameterWs.Range("H125").Formula = "=1/0"
+
+    formulaIssueCount = CheckFormulaErrors(fixture, validationLog)
+    If formulaIssueCount <> 1 Or _
+       InStr(1, validationLog, "H125", vbBinaryCompare) = 0 Or _
+       InStr(1, validationLog, "I125", vbBinaryCompare) > 0 Then
+
+        Err.Raise vbObjectError + 1861, , _
+            "A merged formula error must be reported once at its anchor."
+    End If
+
+    ' 逐条收集时不写日志，位置给出整块合并区域
+    Set formulaErrors = New Collection
+    validationLog = vbNullString
+    formulaIssueCount = CheckFormulaErrors(fixture, validationLog, formulaErrors)
+    If formulaIssueCount <> 1 Or formulaErrors.Count <> 1 Or _
+       validationLog <> vbNullString Then
+
+        Err.Raise vbObjectError + 1864, , _
+            "Collected formula errors must bypass the log: " & validationLog
+    End If
+    If CStr(formulaErrors(1)(1)) <> "H125" Or _
+       CStr(formulaErrors(1)(2)) <> "H125:AB125" Then
+
+        Err.Raise vbObjectError + 1865, , _
+            "A collected formula error must carry its anchor and merged area."
+    End If
+
+    Set resultWs = fixture.Worksheets.Add(After:=parameterWs)
+    resultWs.Name = PROOF_SHEET
+    outputRow = 5
+    AddOutputValidationToProofreading fixture, resultWs, outputRow, _
+        CollectOutputValidationRows(fixture), proofLog, issueCount
+    If ProofreadingResultLevelAtLocation( _
+        fixture, parameterWs.Name, "H125:AB125") <> U("9519,8BEF") Then
+
+        Err.Raise vbObjectError + 1862, , _
+            "Manual proofreading must show the blocking formula error."
+    End If
+
+    ' 结果表已有同一合并区域的错误行（与报告显示检查登记的位置同形）：不得重复登记
+    AddOutputValidationToProofreading fixture, resultWs, outputRow, _
+        CollectOutputValidationRows(fixture), proofLog, issueCount
+    If CountProofreadingResultsWithFieldText( _
+        fixture, "D", U("516C,5F0F,9519,8BEF")) <> 1 Then
+
+        Err.Raise vbObjectError + 1866, , _
+            "A merged formula error already listed must not be registered twice."
+    End If
+
+    parameterWs.Range("H125").Formula = "=1"
+    validationLog = vbNullString
+    formulaIssueCount = CheckFormulaErrors(fixture, validationLog)
+    If formulaIssueCount <> 0 Or validationLog <> vbNullString Then
+        Err.Raise vbObjectError + 1863, , _
+            "A corrected formula must clear the output validation error."
+    End If
+
+    fixture.Close SaveChanges:=False
+    RunOutputFormulaValidationSelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    On Error GoTo 0
+    RunOutputFormulaValidationSelfTests = "FAIL: " & _
+        CStr(failureNumber) & " - " & failureText
+End Function
 
 ' Existing workbooks preserve their automation settings when the workflow opens.
 ' Add the missing E7 row without rebuilding the settings sheet or replacing
@@ -7396,6 +7677,14 @@ Private Sub CheckRecordCalibrationValidityForReport( _
         RefreshRecordDevicesForProofreading recordWs, matchedTitle.Row, sectionEndRow, _
             reportSheetName, reportNumber, testEnd, wsResult, outputRow, issueLog, issueCount, _
             category, testEndDates
+    ElseIf reportTestEndFound Then
+        ' 部分样车试验日期不可解析：不自动更新，下面的有效期检查也只覆盖可解析的日期，
+        ' 未覆盖的样车无从判定，必须单独阻断，不能因其余日期检查通过而放行
+        AddProofResult wsResult, outputRow, reportSheetName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            reportSheetName, vbNullString, 2, _
+            PartialReportTestEndCalibrationDetail(), _
+            issueLog, issueCount
     End If
 
     ' 始终按实际单元格重新检查；缺失试验日期仍由原检查阻断。
@@ -10206,6 +10495,19 @@ Private Function SampleCountFromText(ByVal sourceText As String) As Long
     End If
 End Function
 
+' 部分样车试验结束日期不可解析时，设备有效期检查登记的阻断说明
+Private Function PartialReportTestEndCalibrationDetail() As String
+    PartialReportTestEndCalibrationDetail = _
+        U("90E8,5206,6837,8F66,8BD5,9A8C,7ED3,675F,65E5,671F,7F3A,5931") & _
+        U("6216,4E0D,53EF,89E3,6790,FF0C,672A,6267,884C,8BBE,5907,6709") & _
+        U("6548,671F,81EA,52A8,66F4,65B0,FF0C,8BBE,5907,6821,51C6,6709") & _
+        U("6548,671F,4EC5,6309,53EF,89E3,6790,7684,8BD5,9A8C,7ED3,675F") & _
+        U("65E5,671F,68C0,67E5,FF0C,5DF2,963B,65AD,6B63,5F0F,51FA,5177") & _
+        U("3002")
+End Function
+
+' 收集各样车可解析的试验结束日期（按样车顺序去重）；
+' 有样车日期不可解析时 allTestDatesValid 返回 False
 Private Function CollectReportTestEndsForCalibration( _
     ByVal vehicles As Collection, _
     ByRef allTestDatesValid As Boolean) As Collection
@@ -10226,23 +10528,6 @@ Private Function CollectReportTestEndsForCalibration( _
             modDeviceExpiryRefresh.AddDistinctTestEndDate testEnds, vehicleInfo.TestEnd
         End If
     Next vehicleInfo
-End Function
-
-Private Function TryGetReportTestEndForCalibrationFromVehicles( _
-    ByVal vehicles As Collection, _
-    ByRef reportTestEnd As Date) As Boolean
-
-    Dim vehicleInfo As clsReportVehicleInfo
-
-    If vehicles Is Nothing Then Exit Function
-    If vehicles.Count = 0 Then Exit Function
-
-    ' Issue 06 will check every vehicle end date; this path still uses slot 1.
-    Set vehicleInfo = vehicles(1)
-    If Not vehicleInfo.TestValid Then Exit Function
-
-    reportTestEnd = vehicleInfo.TestEnd
-    TryGetReportTestEndForCalibrationFromVehicles = True
 End Function
 
 Private Sub CheckReportDateReasonableness( _
@@ -10862,6 +11147,8 @@ Public Function TryGetReportTestEndForCalibration( _
     Dim vehicles As Collection
     Dim slotIssues As Collection
     Dim isSlotLayout As Boolean
+    Dim testEndDates As Collection
+    Dim allTestDatesValid As Boolean
 
     If reportWorksheet Is Nothing Then
         Err.Raise vbObjectError + 3410, "TryGetReportTestEndForCalibration", _
@@ -10871,8 +11158,14 @@ Public Function TryGetReportTestEndForCalibration( _
     Set vehicles = CollectReportVehicleSet(reportWorksheet, reportName, _
         vbNullString, isSlotLayout, slotIssues)
 
-    TryGetReportTestEndForCalibration = _
-        TryGetReportTestEndForCalibrationFromVehicles(vehicles, reportTestEnd)
+    ' 与校对入口同一口径：全部样车日期可解析时取最晚的一个；有样车日期不可解析时
+    ' 校对入口会登记阻断，这里同样不给出校准基准日
+    Set testEndDates = CollectReportTestEndsForCalibration(vehicles, allTestDatesValid)
+    If Not allTestDatesValid Then Exit Function
+    If testEndDates.Count = 0 Then Exit Function
+
+    reportTestEnd = modDeviceExpiryRefresh.LatestTestEndDate(testEndDates)
+    TryGetReportTestEndForCalibration = True
 End Function
 
 Private Function GetReportVinAddress( _
@@ -21187,9 +21480,7 @@ Public Sub ExecuteBatchReportPackageCore(ByVal packageResult As Object)
         End If
     End If
 
-    PrepareRecordFormForOutput ThisWorkbook, validationLog
-    CheckCoreParameters ThisWorkbook, validationLog
-    formulaIssueCount = CheckFormulaErrors(ThisWorkbook, validationLog)
+    formulaIssueCount = RunPreExportValidation(ThisWorkbook, validationLog)
 
     If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
         modReportPackage.MarkReportPackageBlocked packageResult, _
@@ -21435,9 +21726,7 @@ Public Sub ExecuteSingleReportPackageCore(ByVal packageResult As Object)
         End If
     End If
 
-    PrepareRecordFormForOutput ThisWorkbook, validationLog
-    CheckCoreParameters ThisWorkbook, validationLog
-    formulaIssueCount = CheckFormulaErrors(ThisWorkbook, validationLog)
+    formulaIssueCount = RunPreExportValidation(ThisWorkbook, validationLog)
 
     If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
         modReportPackage.MarkReportPackageBlocked packageResult, _

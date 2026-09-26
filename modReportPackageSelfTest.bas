@@ -50,6 +50,9 @@ Public Function RunReportPackageSeamSelfTests() As String
     Set fixtureWorkbook = Workbooks.Add(xlWBATWorksheet)
     fixtureWorkbook.Worksheets(1).Name = "Fixture"
 
+    AssertEqual "PASS", RunExternalWorkbookSourceParsingSelfTests(), _
+        "External reference boundaries and escaped apostrophes must be preserved."
+
     AssertTrue Not modEmissionReportCore.IsZeroPdfOutputUnexpected( _
         fixtureWorkbook, 0), _
         "Zero PDFs must be valid when no formal reports are configured."
@@ -900,6 +903,124 @@ TestFailed:
     RunReportPackageSeamSelfTests = "FAIL: " & _
         CStr(failureNumber) & " - " & failureText
     On Error GoTo 0
+End Function
+
+Public Function RunExternalWorkbookSourceParsingSelfTests() As String
+    Dim formulaText As String
+
+    On Error GoTo Failed
+    AssertEqual "C:\O'Brien\a.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "='C:\O''Brien\[a.xlsx]Sheet1'!A1"), _
+        "An escaped directory apostrophe must not truncate the source path."
+    AssertEqual "C:\fixtures\O'Brien.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "='C:\fixtures\[O''Brien.xlsx]Driver''s sheet'!A1"), _
+        "File and sheet apostrophes must be decoded within their own reference."
+    formulaText = "='[a.xlsx]Sheet 1'!A1+[b.xlsx]Sheet1!A1+[b.xlsx]Sheet1!B1"
+    AssertEqual "2", CStr( _
+        modEmissionReportCore.CountFormulaWorkbookSourcesForTest(formulaText)), _
+        "Repeated unquoted sources after a quoted reference must deduplicate."
+    AssertEqual "b.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "='Local sheet'!A1+[b.xlsx]Sheet1!A1"), _
+        "A preceding local reference must not become an external source prefix."
+    AssertEqual "0", CStr( _
+        modEmissionReportCore.CountFormulaWorkbookSourcesForTest( _
+            "=""[fake.xlsx]Sheet1!A1""")), _
+        "Formula string literals must not create external sources."
+    AssertEqual "real.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "=""Text """"[fake.xlsx]Sheet1!A1""""""&[real.xlsx]Sheet1!A1"), _
+        "Escaped double quotes must not expose a literal as an external source."
+    AssertEqual "real.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "=Table1[fake.xlsx]+[real.xlsx]Sheet1!A1"), _
+        "A structured reference must not borrow a later reference's exclamation mark."
+    AssertEqual "2", CStr( _
+        modEmissionReportCore.CountFormulaWorkbookSourcesForTest( _
+            "='C:\one\[a.xlsx]Sheet1'!A1+'C:\two\[a.xlsx]Sheet1'!A1")), _
+        "The same file name in distinct folders must remain distinct."
+
+    ' 结构化引用整体跳过：其中的 ' 转义符、" 字符和嵌套括号不得影响后续外链
+    AssertEqual "C:\fixtures\real.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "=Table1[Qty'#]+'C:\fixtures\[real.xlsx]Sheet1'!A1"), _
+        "An escaped apostrophe in a structured reference must not break a later quoted source."
+    AssertEqual "real.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "=Table1[[#This Row],[A'[1']]]+[real.xlsx]Sheet1!A1"), _
+        "Escaped brackets in a nested structured reference must be skipped as a whole."
+    AssertEqual "real.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "=Table1[a""b]+[real.xlsx]Sheet1!A1"), _
+        "A double quote in a structured reference must not start a string literal."
+    AssertEqual "C:\x\b.xlsx", _
+        modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
+            "=SUM(Table1[[Col1]:[Col2]])+'C:\x\[b.xlsx]S'!A1"), _
+        "A source after a column-range structured reference must be recognized."
+
+    ' 使用次数匹配：有路径按完整路径，无路径仅在文件名唯一时归属，[n] 按语法识别
+    AssertEqual "1", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "='C:\x\[O''Brien.xlsx]Sheet1'!A1", OneBasedLinks("C:\x\O'Brien.xlsx")), _
+        "A file name containing an apostrophe must match its link."
+    AssertEqual "1", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "='C:\one\[a.xlsx]Sheet1'!A1", _
+        OneBasedLinks("C:\one\a.xlsx", "C:\two\a.xlsx")), _
+        "Same-named files in distinct folders must match by full path only."
+    AssertEqual "", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "=""[fake.xlsx]Sheet1!A1""", OneBasedLinks("C:\x\fake.xlsx")), _
+        "A fake source inside a string literal must not count as usage."
+    AssertEqual "", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "=[a.xlsx]Sheet1!A1", OneBasedLinks("C:\one\a.xlsx", "C:\two\a.xlsx")), _
+        "A pathless reference with an ambiguous file name must not match."
+    AssertEqual "1,2", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "=[a.xlsx]Sheet1!A1+[a.xlsx]Sheet1!B1+'C:\x\[b.xlsx]S'!A1", _
+        OneBasedLinks("C:\one\a.xlsx", "C:\x\b.xlsx")), _
+        "A pathless unique file name must match, counted once per location and link."
+    AssertEqual "2", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "=[2]Sheet1!A1+'[2]Sheet 1'!B1", OneBasedLinks("C:\x\a.xlsx", "C:\x\b.xlsx")), _
+        "An [n] index reference must match by index."
+    AssertEqual "", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "=Table1[2]+Table1[[#Headers],[1]]", OneBasedLinks("C:\x\a.xlsx", "C:\x\b.xlsx")), _
+        "Numeric column names in structured references must not be link indexes."
+    AssertEqual "1", modEmissionReportCore.MatchFormulaLinkIndexesForTest( _
+        "='https://host/dir/[c d.xlsx]S'!A1", OneBasedLinks("https://host/dir/c%20d.xlsx")), _
+        "URL sources must match by normalized full path."
+
+    ' 新源校验：候选为当前链接加新源
+    AssertTrue modEmissionReportCore.FormulaReferencesSourceForTest( _
+        "=[selected.xlsx]Sheet1!A1", Empty, "C:\new\selected.xlsx"), _
+        "With no other same-named link, a pathless reference must match the new source."
+    AssertTrue Not modEmissionReportCore.FormulaReferencesSourceForTest( _
+        "=[selected.xlsx]Sheet1!A1", OneBasedLinks("C:\old\selected.xlsx"), _
+        "C:\new\selected.xlsx"), _
+        "With a same-named old link, a pathless reference must not match the new source."
+    AssertTrue modEmissionReportCore.FormulaReferencesSourceForTest( _
+        "='C:\new\[selected.xlsx]Sheet1'!A1", OneBasedLinks("C:\old\selected.xlsx"), _
+        "C:\new\selected.xlsx"), _
+        "A reference with a path must match the new source by full path."
+    AssertTrue Not modEmissionReportCore.FormulaReferencesSourceForTest( _
+        "='C:\old\[selected.xlsx]Sheet1'!A1", OneBasedLinks("C:\old\selected.xlsx"), _
+        "C:\new\selected.xlsx"), _
+        "A same-named reference in the old folder must not count as the new source."
+
+    RunExternalWorkbookSourceParsingSelfTests = "PASS"
+    Exit Function
+Failed:
+    RunExternalWorkbookSourceParsingSelfTests = "FAIL: " & Err.Description
+End Function
+
+' 按 LinkSources 的约定构造从 1 开始的链接数组
+Private Function OneBasedLinks(ParamArray linkItems() As Variant) As Variant
+    Dim links() As String
+    Dim i As Long
+
+    ReDim links(1 To UBound(linkItems) + 1)
+    For i = 0 To UBound(linkItems)
+        links(i + 1) = CStr(linkItems(i))
+    Next i
+    OneBasedLinks = links
 End Function
 
 Private Function CreateEnergyParameterFixture() As Workbook

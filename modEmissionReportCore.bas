@@ -301,6 +301,26 @@ Private Const ANCHOR_HEV_CELL As String = "K96"
 
 Private Const ANCHOR_RAW_TEST_CELL As String = "Z7"
 
+' 外链归属查找表：公式来源按此归属到链接序号（规则见 MatchFormulaLinkIndexes）
+Private Type LinkLookup
+    pathIndex As Object     ' 归一化完整路径 → 链接序号
+    nameIndex As Object     ' 归一化文件名 → 链接序号；文件名不唯一时为 Null
+    indexLow As Long        ' [n] 序号引用的有效范围
+    indexHigh As Long
+End Type
+
+' 外链使用扫描的累计状态：已有链接的引用计数与位置，以及公式中新发现的来源
+Private Type LinkUsageTally
+    lookup As LinkLookup
+    refCounts() As Long
+    locCounts() As Long
+    locText() As String
+    separatorText As String
+    discoveredSources As Object
+    discoveredCounts As Object
+    discoveredLocations As Object
+End Type
+
 ' Locale-independent Unicode string decoder. Source file remains ASCII only.
 Private Function U(ByVal hexUnits As String) As String
     Static cache As Object
@@ -23072,39 +23092,19 @@ Private Sub ScanExcelLinkUsage( _
     Dim c As Long
     Dim workbookName As Name
     Dim formulaText As String
-    Dim normalizedFormula As String
-    Dim cellAddress As String
-    Dim lowIndex As Long
-    Dim highIndex As Long
-    Dim patterns() As String
-    Dim indexTokens() As String
-    Dim refCounts() As Long
-    Dim locCounts() As Long
-    Dim locText() As String
-    Dim separatorText As String
+    Dim tally As LinkUsageTally
     Dim sheetNameText As String
-    Dim matchFound As Boolean
 
     ' PERF: decoded once instead of once per matched reference.
-    separatorText = U("FF1B")
+    tally.separatorText = U("FF1B")
 
-    lowIndex = LBound(links)
-    highIndex = UBound(links)
-
-    ReDim patterns(lowIndex To highIndex)
-    ReDim indexTokens(lowIndex To highIndex)
-    ReDim refCounts(lowIndex To highIndex)
-    ReDim locCounts(lowIndex To highIndex)
-    ReDim locText(lowIndex To highIndex)
-
-    For i = lowIndex To highIndex
-        If LinkSourceFileName(CStr(links(i))) = vbNullString Then
-            patterns(i) = ChrW$(1)   ' unmatchable sentinel for empty file names
-        Else
-            patterns(i) = LCase$("[" & LinkSourceFileName(CStr(links(i))) & "]")
-        End If
-        indexTokens(i) = "[" & CStr(i) & "]"
-    Next i
+    BuildLinkLookups links, tally.lookup
+    ReDim tally.refCounts(tally.lookup.indexLow To tally.lookup.indexHigh)
+    ReDim tally.locCounts(tally.lookup.indexLow To tally.lookup.indexHigh)
+    ReDim tally.locText(tally.lookup.indexLow To tally.lookup.indexHigh)
+    Set tally.discoveredSources = discoveredSources
+    Set tally.discoveredCounts = discoveredCounts
+    Set tally.discoveredLocations = discoveredLocations
 
     ' Single pass over all worksheet formulas, testing every link per cell.
     For Each ws In wb.Worksheets
@@ -23126,62 +23126,17 @@ Private Sub ScanExcelLinkUsage( _
                             For c = 1 To UBound(arr, 2)
                                 formulaText = CStr(arr(r, c))
                                 If InStr(formulaText, "[") > 0 Then
-                                    RecordFormulaWorkbookSources formulaText, _
+                                    RecordFormulaLinkUsage tally, formulaText, _
                                         sheetNameText & "!" & _
-                                        oneArea.Cells(r, c).Address(False, False), _
-                                        discoveredSources, discoveredCounts, _
-                                        discoveredLocations
-                                    normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
-                                    For i = lowIndex To highIndex
-                                        ' PERF: VBA evaluates both operands of Or, so the two
-                                        ' tests are nested. The match rule is unchanged.
-                                        matchFound = (InStr(1, normalizedFormula, patterns(i), vbTextCompare) > 0)
-                                        If Not matchFound Then
-                                            matchFound = (InStr(1, normalizedFormula, indexTokens(i), vbTextCompare) > 0)
-                                        End If
-
-                                        If matchFound Then
-                                            refCounts(i) = refCounts(i) + 1
-                                            If locCounts(i) < 20 Then
-                                                cellAddress = sheetNameText & "!" & _
-                                                    oneArea.Cells(r, c).Address(False, False)
-                                                If locText(i) <> vbNullString Then _
-                                                    locText(i) = locText(i) & separatorText
-                                                locText(i) = locText(i) & cellAddress
-                                                locCounts(i) = locCounts(i) + 1
-                                            End If
-                                        End If
-                                    Next i
+                                        oneArea.Cells(r, c).Address(False, False)
                                 End If
                             Next c
                         Next r
                     Else
                         formulaText = CStr(arr)
                         If InStr(formulaText, "[") > 0 Then
-                            RecordFormulaWorkbookSources formulaText, _
-                                sheetNameText & "!" & _
-                                oneArea.Address(False, False), _
-                                discoveredSources, discoveredCounts, _
-                                discoveredLocations
-                            normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
-                            For i = lowIndex To highIndex
-                                matchFound = (InStr(1, normalizedFormula, patterns(i), vbTextCompare) > 0)
-                                If Not matchFound Then
-                                    matchFound = (InStr(1, normalizedFormula, indexTokens(i), vbTextCompare) > 0)
-                                End If
-
-                                If matchFound Then
-                                    refCounts(i) = refCounts(i) + 1
-                                    If locCounts(i) < 20 Then
-                                        cellAddress = sheetNameText & "!" & _
-                                            oneArea.Address(False, False)
-                                        If locText(i) <> vbNullString Then _
-                                            locText(i) = locText(i) & separatorText
-                                        locText(i) = locText(i) & cellAddress
-                                        locCounts(i) = locCounts(i) + 1
-                                    End If
-                                End If
-                            Next i
+                            RecordFormulaLinkUsage tally, formulaText, _
+                                sheetNameText & "!" & oneArea.Address(False, False)
                         End If
                     End If
                 Next oneArea
@@ -23197,57 +23152,159 @@ Private Sub ScanExcelLinkUsage( _
         On Error GoTo 0
 
         If InStr(formulaText, "[") > 0 Then
-            RecordFormulaWorkbookSources formulaText, _
-                U("540D,79F0,003A") & workbookName.Name, _
-                discoveredSources, discoveredCounts, discoveredLocations
-            normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
-            For i = lowIndex To highIndex
-                matchFound = (InStr(1, normalizedFormula, patterns(i), vbTextCompare) > 0)
-                If Not matchFound Then
-                    matchFound = (InStr(1, normalizedFormula, indexTokens(i), vbTextCompare) > 0)
-                End If
-
-                If matchFound Then
-                    refCounts(i) = refCounts(i) + 1
-                    If locCounts(i) < 20 Then
-                        If locText(i) <> vbNullString Then _
-                            locText(i) = locText(i) & separatorText
-                        locText(i) = locText(i) & U("540D,79F0,003A") & workbookName.Name
-                        locCounts(i) = locCounts(i) + 1
-                    End If
-                End If
-            Next i
+            RecordFormulaLinkUsage tally, formulaText, _
+                U("540D,79F0,003A") & workbookName.Name
         End If
     Next workbookName
 
     ' Finalize per-link outputs to match the original formatting.
-    For i = lowIndex To highIndex
-        If refCounts(i) > locCounts(i) And locCounts(i) >= 20 Then
-            locText(i) = locText(i) & U("FF1B,2026,2026,53E6,6709") & _
-                CStr(refCounts(i) - locCounts(i)) & U("5904")
+    For i = tally.lookup.indexLow To tally.lookup.indexHigh
+        If tally.refCounts(i) > tally.locCounts(i) And tally.locCounts(i) >= 20 Then
+            tally.locText(i) = tally.locText(i) & U("FF1B,2026,2026,53E6,6709") & _
+                CStr(tally.refCounts(i) - tally.locCounts(i)) & U("5904")
         End If
-        If locText(i) = vbNullString Then _
-            locText(i) = U("672A,5728,666E,901A,516C,5F0F,4E2D,5B9A,4F4D")
-        usageCounts(i) = refCounts(i)
-        usageLocations(i) = locText(i)
+        If tally.locText(i) = vbNullString Then _
+            tally.locText(i) = U("672A,5728,666E,901A,516C,5F0F,4E2D,5B9A,4F4D")
+        usageCounts(i) = tally.refCounts(i)
+        usageLocations(i) = tally.locText(i)
     Next i
 End Sub
 
-Private Sub RecordFormulaWorkbookSources( _
+' 每条公式只解析一次：同一份解析结果既登记新发现的来源，也计入已有链接的使用次数。
+' 同一位置对同一链接只计一次。
+Private Sub RecordFormulaLinkUsage( _
+    ByRef tally As LinkUsageTally, _
     ByVal formulaText As String, _
+    ByVal locationText As String)
+
+    Dim sourceItems As Collection
+    Dim linkIndexes As Collection
+    Dim matchedIndex As Variant
+    Dim i As Long
+
+    ParseExternalWorkbookReferences formulaText, sourceItems, linkIndexes
+    RecordWorkbookSourceItems sourceItems, locationText, _
+        tally.discoveredSources, tally.discoveredCounts, tally.discoveredLocations
+
+    For Each matchedIndex In MatchFormulaLinkIndexes(sourceItems, linkIndexes, tally.lookup)
+        i = CLng(matchedIndex)
+        tally.refCounts(i) = tally.refCounts(i) + 1
+        If tally.locCounts(i) < 20 Then
+            If tally.locText(i) <> vbNullString Then _
+                tally.locText(i) = tally.locText(i) & tally.separatorText
+            tally.locText(i) = tally.locText(i) & locationText
+            tally.locCounts(i) = tally.locCounts(i) + 1
+        End If
+    Next matchedIndex
+End Sub
+
+' 链接查找表：pathIndex 按归一化完整路径查链接序号；nameIndex 按归一化文件名查，
+' 文件名在 links 中不唯一时值为 Null，无路径的公式来源不据此归属。
+' [n] 序号引用的有效范围默认取 links 的上下界。
+Private Sub BuildLinkLookups( _
+    ByVal links As Variant, _
+    ByRef lookup As LinkLookup)
+
+    Dim i As Long
+    Dim linkSource As String
+    Dim pathKey As String
+    Dim nameKey As String
+
+    Set lookup.pathIndex = CreateObject("Scripting.Dictionary")
+    Set lookup.nameIndex = CreateObject("Scripting.Dictionary")
+    lookup.indexLow = LBound(links)
+    lookup.indexHigh = UBound(links)
+
+    For i = LBound(links) To UBound(links)
+        linkSource = CStr(links(i))
+        nameKey = NormalizeLinkText(LinkSourceFileName(linkSource))
+        pathKey = NormalizeLinkText(linkSource)
+
+        If nameKey <> vbNullString And Not lookup.pathIndex.Exists(pathKey) Then
+            lookup.pathIndex.Add pathKey, i
+            If lookup.nameIndex.Exists(nameKey) Then
+                lookup.nameIndex(nameKey) = Null
+            Else
+                lookup.nameIndex.Add nameKey, i
+            End If
+        End If
+    Next i
+End Sub
+
+' 返回解析结果引用到的链接序号集合（键为序号文本）：
+'   有路径的来源按归一化完整路径匹配；无路径的来源仅在文件名唯一时归属；
+'   [n] 序号引用只在 lookup.indexLow..indexHigh 范围内有效。
+Private Function MatchFormulaLinkIndexes( _
+    ByVal sourceItems As Collection, _
+    ByVal linkIndexes As Collection, _
+    ByRef lookup As LinkLookup) As Collection
+
+    Dim matchedIndexes As Collection
+    Dim sourceItem As Variant
+    Dim indexItem As Variant
+    Dim sourceKey As String
+    Dim linkIndex As Variant
+
+    Set matchedIndexes = New Collection
+
+    For Each sourceItem In sourceItems
+        sourceKey = NormalizeLinkText(CStr(sourceItem))
+        linkIndex = Empty
+
+        If GetFolderPath(CStr(sourceItem)) <> vbNullString Then
+            If lookup.pathIndex.Exists(sourceKey) Then linkIndex = lookup.pathIndex(sourceKey)
+        ElseIf lookup.nameIndex.Exists(sourceKey) Then
+            linkIndex = lookup.nameIndex(sourceKey)
+        End If
+
+        If Not IsEmpty(linkIndex) And Not IsNull(linkIndex) Then
+            AddUniqueLinkIndex matchedIndexes, CLng(linkIndex)
+        End If
+    Next sourceItem
+
+    For Each indexItem In linkIndexes
+        If CLng(indexItem) >= lookup.indexLow And CLng(indexItem) <= lookup.indexHigh Then
+            AddUniqueLinkIndex matchedIndexes, CLng(indexItem)
+        End If
+    Next indexItem
+
+    Set MatchFormulaLinkIndexes = matchedIndexes
+End Function
+
+Private Sub AddUniqueLinkIndex( _
+    ByVal linkIndexes As Collection, _
+    ByVal linkIndex As Long)
+
+    On Error Resume Next
+    linkIndexes.Add linkIndex, CStr(linkIndex)
+    On Error GoTo 0
+End Sub
+
+Private Function CollectionHasKey( _
+    ByVal items As Collection, _
+    ByVal keyText As String) As Boolean
+
+    Dim itemValue As Variant
+
+    On Error Resume Next
+    itemValue = items(keyText)
+    CollectionHasKey = (Err.Number = 0)
+    On Error GoTo 0
+End Function
+
+Private Sub RecordWorkbookSourceItems( _
+    ByVal sourceItems As Collection, _
     ByVal locationText As String, _
     ByVal discoveredSources As Object, _
     ByVal discoveredCounts As Object, _
     ByVal discoveredLocations As Object)
 
-    Dim sourceItems As Collection
     Dim sourceItem As Variant
     Dim sourceText As String
     Dim sourceKey As String
     Dim locationCount As Long
     Dim separatorText As String
 
-    Set sourceItems = ExtractExternalWorkbookSources(formulaText)
     separatorText = U("FF1B")
 
     For Each sourceItem In sourceItems
@@ -23274,54 +23331,181 @@ Private Sub RecordFormulaWorkbookSources( _
     Next sourceItem
 End Sub
 
-Private Function ExtractExternalWorkbookSources( _
-    ByVal formulaText As String) As Collection
+' 按公式语法解析外部工作簿限定符，跳过字符串常量与结构化引用：
+'   sourceItems：带路径或仅文件名的来源，按归一化文本去重；
+'   linkIndexes：[n] 形式的链接序号引用，按序号去重。
+Private Sub ParseExternalWorkbookReferences( _
+    ByVal formulaText As String, _
+    ByRef sourceItems As Collection, _
+    ByRef linkIndexes As Collection)
 
-    Dim sourceItems As Collection
     Dim openBracket As Long
     Dim closeBracket As Long
+    Dim bracketEnd As Long
     Dim searchPosition As Long
-    Dim workbookFileName As String
-    Dim sourceStart As Long
-    Dim sourceText As String
-    Dim sourceKey As String
+    Dim referenceStart As Long
+    Dim referenceEnd As Long
+    Dim inStringLiteral As Boolean
+    Dim currentCharacter As String
+    Dim qualifierText As String
 
     Set sourceItems = New Collection
+    Set linkIndexes = New Collection
     searchPosition = 1
 
-    Do
-        openBracket = InStr(searchPosition, formulaText, "[")
-        If openBracket = 0 Then Exit Do
+    Do While searchPosition <= Len(formulaText)
+        currentCharacter = Mid$(formulaText, searchPosition, 1)
+        qualifierText = vbNullString
 
-        closeBracket = InStr(openBracket + 1, formulaText, "]")
-        If closeBracket = 0 Then Exit Do
-
-        workbookFileName = Mid$( _
-            formulaText, openBracket + 1, closeBracket - openBracket - 1)
-        If IsExcelWorkbookFileName(workbookFileName) And _
-           InStr(closeBracket + 1, formulaText, "!") > 0 Then
-
-            sourceStart = InStrRev( _
-                Left$(formulaText, openBracket - 1), "'")
-            If sourceStart > 0 Then
-                sourceText = Mid$( _
-                    formulaText, sourceStart + 1, _
-                    openBracket - sourceStart - 1) & workbookFileName
-            Else
-                sourceText = workbookFileName
+        If referenceStart > 0 Then
+            If currentCharacter = "'" Then
+                If Mid$(formulaText, searchPosition + 1, 1) = "'" Then
+                    ' 引号内引用中两个单引号表示一个字符
+                    searchPosition = searchPosition + 1
+                Else
+                    If Mid$(formulaText, searchPosition + 1, 1) = "!" Then
+                        qualifierText = Replace(Mid$(formulaText, referenceStart + 1, _
+                            searchPosition - referenceStart - 1), "''", "'")
+                    End If
+                    referenceStart = 0
+                End If
             End If
+        ElseIf currentCharacter = Chr$(34) Then
+            ' 字符串常量中的双写引号会连续翻转两次，仍留在常量内
+            inStringLiteral = Not inStringLiteral
+        ElseIf Not inStringLiteral Then
+            If currentCharacter = "'" Then
+                referenceStart = searchPosition
+            ElseIf currentCharacter = "[" Then
+                openBracket = searchPosition
+                closeBracket = InStr(openBracket + 1, formulaText, "]")
+                referenceEnd = 0
+                If closeBracket > 0 Then
+                    referenceEnd = UnquotedExternalReferenceEnd(formulaText, closeBracket + 1)
+                End If
 
-            sourceText = Replace(sourceText, "/", "\")
-            sourceKey = NormalizeLinkText(sourceText)
-            On Error Resume Next
-            sourceItems.Add sourceText, sourceKey
-            On Error GoTo 0
+                If referenceEnd > 0 Then
+                    qualifierText = Mid$(formulaText, openBracket, _
+                        referenceEnd - openBracket)
+                    searchPosition = referenceEnd
+                Else
+                    ' 不构成外部引用的方括号是结构化引用（如 Table1[Qty'#]），整体跳过：
+                    ' 其中的 ' 是转义符、" 是普通字符，都不能参与引号配对
+                    bracketEnd = StructuredReferenceEnd(formulaText, openBracket)
+                    If bracketEnd > 0 Then searchPosition = bracketEnd
+                End If
+            End If
         End If
 
-        searchPosition = closeBracket + 1
-    Loop
+        If qualifierText <> vbNullString Then
+            AddExternalQualifier qualifierText, sourceItems, linkIndexes
+        End If
 
-    Set ExtractExternalWorkbookSources = sourceItems
+        searchPosition = searchPosition + 1
+    Loop
+End Sub
+
+' 返回与 openBracket 配对的 "]" 位置；支持嵌套方括号，' 转义其后一个字符。
+' 括号不配对时返回 0。
+Private Function StructuredReferenceEnd( _
+    ByVal formulaText As String, _
+    ByVal openBracket As Long) As Long
+
+    Dim searchPosition As Long
+    Dim depth As Long
+    Dim currentCharacter As String
+
+    searchPosition = openBracket
+    Do While searchPosition <= Len(formulaText)
+        currentCharacter = Mid$(formulaText, searchPosition, 1)
+        If currentCharacter = "'" Then
+            searchPosition = searchPosition + 1
+        ElseIf currentCharacter = "[" Then
+            depth = depth + 1
+        ElseIf currentCharacter = "]" Then
+            depth = depth - 1
+            If depth = 0 Then
+                StructuredReferenceEnd = searchPosition
+                Exit Function
+            End If
+        End If
+        searchPosition = searchPosition + 1
+    Loop
+End Function
+
+Private Sub AddExternalQualifier( _
+    ByVal qualifierText As String, _
+    ByVal sourceItems As Collection, _
+    ByVal linkIndexes As Collection)
+
+    Dim linkIndex As Long
+    Dim sourceText As String
+
+    If TryParseLinkIndexQualifier(qualifierText, linkIndex) Then
+        AddUniqueLinkIndex linkIndexes, linkIndex
+        Exit Sub
+    End If
+
+    sourceText = ExternalWorkbookSourceFromQualifier(qualifierText)
+    If sourceText = vbNullString Then Exit Sub
+
+    On Error Resume Next
+    sourceItems.Add sourceText, NormalizeLinkText(sourceText)
+    On Error GoTo 0
+End Sub
+
+' 限定符以 [n] 开头（n 为正整数）时是链接序号引用，如 [1]Sheet1
+Private Function TryParseLinkIndexQualifier( _
+    ByVal qualifierText As String, _
+    ByRef linkIndex As Long) As Boolean
+
+    Dim closeBracket As Long
+    Dim indexText As String
+
+    If Left$(qualifierText, 1) <> "[" Then Exit Function
+    closeBracket = InStr(2, qualifierText, "]")
+    If closeBracket <= 2 Then Exit Function
+
+    indexText = Mid$(qualifierText, 2, closeBracket - 2)
+    If Len(indexText) > 9 Or indexText Like "*[!0-9]*" Then Exit Function
+
+    linkIndex = CLng(indexText)
+    TryParseLinkIndexQualifier = (linkIndex > 0)
+End Function
+
+Private Function UnquotedExternalReferenceEnd( _
+    ByVal formulaText As String, _
+    ByVal searchPosition As Long) As Long
+
+    Dim currentCharacter As String
+
+    Do While searchPosition <= Len(formulaText)
+        currentCharacter = Mid$(formulaText, searchPosition, 1)
+        If currentCharacter = "!" Then
+            UnquotedExternalReferenceEnd = searchPosition
+            Exit Function
+        End If
+        ' A later operand's exclamation mark cannot terminate this reference.
+        If InStr(1, " +-*/^&=<>(),;{}[]'" & Chr$(34) & vbTab & vbCrLf, _
+            currentCharacter, vbBinaryCompare) > 0 Then Exit Function
+        searchPosition = searchPosition + 1
+    Loop
+End Function
+
+Private Function ExternalWorkbookSourceFromQualifier(ByVal qualifierText As String) As String
+    Dim openBracket As Long
+    Dim closeBracket As Long
+    Dim workbookFileName As String
+
+    openBracket = InStrRev(qualifierText, "[")
+    If openBracket = 0 Then Exit Function
+    closeBracket = InStr(openBracket + 1, qualifierText, "]")
+    If closeBracket = 0 Then Exit Function
+    workbookFileName = Mid$(qualifierText, openBracket + 1, closeBracket - openBracket - 1)
+    If Not IsExcelWorkbookFileName(workbookFileName) Then Exit Function
+
+    ExternalWorkbookSourceFromQualifier = Replace( _
+        Left$(qualifierText, openBracket - 1) & workbookFileName, "/", "\")
 End Function
 
 Private Function IsExcelWorkbookFileName( _
@@ -23378,8 +23562,9 @@ Public Function ExtractFirstExcelWorkbookSourceForTest( _
     ByVal formulaText As String) As String
 
     Dim sourceItems As Collection
+    Dim linkIndexes As Collection
 
-    Set sourceItems = ExtractExternalWorkbookSources(formulaText)
+    ParseExternalWorkbookReferences formulaText, sourceItems, linkIndexes
     If sourceItems.Count > 0 Then _
         ExtractFirstExcelWorkbookSourceForTest = CStr(sourceItems(1))
 End Function
@@ -23387,6 +23572,8 @@ End Function
 Public Function CountFormulaWorkbookSourcesForTest( _
     ByVal formulaText As String) As Long
 
+    Dim sourceItems As Collection
+    Dim linkIndexes As Collection
     Dim discoveredSources As Object
     Dim discoveredCounts As Object
     Dim discoveredLocations As Object
@@ -23394,7 +23581,8 @@ Public Function CountFormulaWorkbookSourcesForTest( _
     Set discoveredSources = CreateObject("Scripting.Dictionary")
     Set discoveredCounts = CreateObject("Scripting.Dictionary")
     Set discoveredLocations = CreateObject("Scripting.Dictionary")
-    RecordFormulaWorkbookSources formulaText, "Test!A1", _
+    ParseExternalWorkbookReferences formulaText, sourceItems, linkIndexes
+    RecordWorkbookSourceItems sourceItems, "Test!A1", _
         discoveredSources, discoveredCounts, discoveredLocations
     CountFormulaWorkbookSourcesForTest = discoveredSources.Count
 End Function
@@ -23422,6 +23610,16 @@ Private Function WorkbookContainsExcelFormulaSource( _
     Dim chartObject As Object
     Dim oneSeries As Object
     Dim formulaText As String
+    Dim currentLinks As Variant
+    Dim lookup As LinkLookup
+    Dim targetIndex As Long
+
+    currentLinks = Empty
+    On Error Resume Next
+    currentLinks = wb.LinkSources(Type:=xlLinkTypeExcelLinks)
+    On Error GoTo 0
+    If Not BuildSourceLinkLookups(currentLinks, sourceText, lookup, targetIndex) Then _
+        Exit Function
 
     For Each ws In wb.Worksheets
         If StrComp(ws.Name, LinkMapSheetName(), vbTextCompare) <> 0 Then
@@ -23432,8 +23630,7 @@ Private Function WorkbookContainsExcelFormulaSource( _
 
             If Not formulaCells Is Nothing Then
                 For Each oneCell In formulaCells.Cells
-                    If FormulaReferencesLink( _
-                        CStr(oneCell.Formula), sourceText, 0) Then
+                    If FormulaReferencesLink(CStr(oneCell.Formula), targetIndex, lookup) Then
 
                         WorkbookContainsExcelFormulaSource = True
                         Exit Function
@@ -23445,7 +23642,8 @@ Private Function WorkbookContainsExcelFormulaSource( _
             For Each chartObject In ws.ChartObjects
                 For Each oneSeries In chartObject.Chart.SeriesCollection
                     formulaText = CStr(oneSeries.Formula)
-                    If FormulaReferencesLink(formulaText, sourceText, 0) Then
+                    If FormulaReferencesLink(formulaText, targetIndex, lookup) Then
+
                         WorkbookContainsExcelFormulaSource = True
                         Exit Function
                     End If
@@ -23460,40 +23658,95 @@ Private Function WorkbookContainsExcelFormulaSource( _
         On Error Resume Next
         formulaText = CStr(workbookName.RefersTo)
         On Error GoTo 0
-        If FormulaReferencesLink(formulaText, sourceText, 0) Then
+        If FormulaReferencesLink(formulaText, targetIndex, lookup) Then
+
             WorkbookContainsExcelFormulaSource = True
             Exit Function
         End If
     Next workbookName
 End Function
 
+' 以"当前链接 + sourceText"为候选建立查找表，targetIndex 为 sourceText 在候选中的序号；
+' [n] 序号引用只对应当前链接（1..当前链接数）。sourceText 没有文件名时返回 False。
+Private Function BuildSourceLinkLookups( _
+    ByVal currentLinks As Variant, _
+    ByVal sourceText As String, _
+    ByRef lookup As LinkLookup, _
+    ByRef targetIndex As Long) As Boolean
+
+    Dim candidateLinks() As String
+    Dim i As Long
+    Dim sourceKey As String
+    Dim indexHigh As Long
+
+    indexHigh = 0
+    If Not IsEmpty(currentLinks) Then indexHigh = UBound(currentLinks) - LBound(currentLinks) + 1
+
+    ReDim candidateLinks(1 To indexHigh + 1)
+    For i = 1 To indexHigh
+        candidateLinks(i) = CStr(currentLinks(LBound(currentLinks) + i - 1))
+    Next i
+    candidateLinks(indexHigh + 1) = sourceText
+
+    BuildLinkLookups candidateLinks, lookup
+    lookup.indexHigh = indexHigh
+    sourceKey = NormalizeLinkText(sourceText)
+    If Not lookup.pathIndex.Exists(sourceKey) Then Exit Function
+
+    targetIndex = CLng(lookup.pathIndex(sourceKey))
+    BuildSourceLinkLookups = True
+End Function
+
+' 公式是否引用了序号为 linkIndex 的候选链接（匹配规则见 MatchFormulaLinkIndexes）
 Private Function FormulaReferencesLink( _
     ByVal formulaText As String, _
-    ByVal linkSource As String, _
-    ByVal linkIndex As Long) As Boolean
+    ByVal linkIndex As Long, _
+    ByRef lookup As LinkLookup) As Boolean
 
-    Dim sourceFileName As String
-    Dim normalizedFormula As String
+    Dim sourceItems As Collection
+    Dim linkIndexes As Collection
 
-    If formulaText = vbNullString Then Exit Function
+    If InStr(formulaText, "[") = 0 Then Exit Function
 
-    sourceFileName = LinkSourceFileName(linkSource)
-    normalizedFormula = LCase$(Replace(formulaText, "'", vbNullString))
+    ParseExternalWorkbookReferences formulaText, sourceItems, linkIndexes
+    FormulaReferencesLink = CollectionHasKey( _
+        MatchFormulaLinkIndexes(sourceItems, linkIndexes, lookup), CStr(linkIndex))
+End Function
 
-    If sourceFileName <> vbNullString Then
-        If InStr(1, normalizedFormula, _
-            LCase$("[" & sourceFileName & "]"), vbTextCompare) > 0 Then
+' 测试用：返回公式在 links 中引用到的链接序号，升序、逗号分隔
+Public Function MatchFormulaLinkIndexesForTest( _
+    ByVal formulaText As String, _
+    ByVal links As Variant) As String
 
-            FormulaReferencesLink = True
-            Exit Function
-        End If
-    End If
+    Dim lookup As LinkLookup
+    Dim sourceItems As Collection
+    Dim linkIndexes As Collection
+    Dim matchedIndexes As Collection
+    Dim i As Long
+    Dim resultText As String
 
-    If InStr(1, normalizedFormula, _
-        "[" & CStr(linkIndex) & "]", vbTextCompare) > 0 Then
+    BuildLinkLookups links, lookup
+    ParseExternalWorkbookReferences formulaText, sourceItems, linkIndexes
+    Set matchedIndexes = MatchFormulaLinkIndexes(sourceItems, linkIndexes, lookup)
 
-        FormulaReferencesLink = True
-    End If
+    For i = LBound(links) To UBound(links)
+        If CollectionHasKey(matchedIndexes, CStr(i)) Then resultText = resultText & "," & CStr(i)
+    Next i
+    If resultText <> vbNullString Then MatchFormulaLinkIndexesForTest = Mid$(resultText, 2)
+End Function
+
+' 测试用：按"当前链接 + sourceText"规则判断公式是否引用 sourceText
+Public Function FormulaReferencesSourceForTest( _
+    ByVal formulaText As String, _
+    ByVal currentLinks As Variant, _
+    ByVal sourceText As String) As Boolean
+
+    Dim lookup As LinkLookup
+    Dim targetIndex As Long
+
+    If Not BuildSourceLinkLookups(currentLinks, sourceText, lookup, targetIndex) Then _
+        Exit Function
+    FormulaReferencesSourceForTest = FormulaReferencesLink(formulaText, targetIndex, lookup)
 End Function
 
 Private Function LinkMappingKey( _

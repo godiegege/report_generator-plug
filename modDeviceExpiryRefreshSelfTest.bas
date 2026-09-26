@@ -122,7 +122,7 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     actualText = RunProtectedExpiryWriteSelfTests()
     AssertTest actualText = "PASS", "受保护单元格写回验证：" & actualText
     actualText = RunRetainedExpiryLedgerSelfTests()
-    AssertTest actualText = "PASS", "Retained expiry ledger: " & actualText
+    AssertTest actualText = "PASS", "保留日期台账验证：" & actualText
     expectedNewDate = DateAdd("yyyy", 1, Date)
     ' E8D2 用例必须独立于共用 expectedNewDate：其后 F/G/H 等多处断言以
     ' expectedNewDate 为基准，E8D2 只能读写自己的期望值变量 e8d2ExpectedDate。
@@ -1842,22 +1842,22 @@ Public Function RunRetainedExpiryLedgerSelfTests() As String
                 blocked = RunRefresh(recordSheet, resultSheet, "R-RETAINED", _
                     DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
                 modDeviceExpiryRefresh.EndForcedExpiryWriteFaultFixture
-                AssertTest blocked, "The failing round must remain blocked: " & scenario
+                AssertTest blocked, "失败轮次必须保持阻断：" & scenario
                 AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
-                    "The fixture must leave the new expiry in the cell: " & scenario
+                    "夹具必须把新有效期留在单元格：" & scenario
 
-                ' A fresh round must reload the calibration evidence from workbook names.
+                ' 新一轮必须从工作簿定义名称重载校准依据。
                 PrepareControlledRound outputRow, issueLog, issueCount
                 blocked = RunRefresh(recordSheet, resultSheet, "R-BEFORE-CAL", _
                     DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
-                AssertTest blocked, "A report before calibration must be blocked: " & scenario
-                AssertTest issueCount > 0, "The earlier report needs a verdict: " & scenario
+                AssertTest blocked, "校准日期之前的报告必须被阻断：" & scenario
+                AssertTest issueCount > 0, "较早的报告必须登记结论：" & scenario
                 AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
-                    "The next round must use persisted calibration evidence: " & scenario
+                    "下一轮必须使用持久化的校准依据：" & scenario
 
                 blocked = RunRefresh(recordSheet, resultSheet, "R-AFTER-CAL", _
                     DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
-                AssertTest Not blocked, "A report within calibration remains valid: " & scenario
+                AssertTest Not blocked, "校准区间内的报告保持有效：" & scenario
                 CloseFixture fixtureWorkbook
             Next date1904
         Next textFormat

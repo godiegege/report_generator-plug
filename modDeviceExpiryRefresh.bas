@@ -121,7 +121,7 @@ Private mControlledQueryCount As Long
 Private mControlledRecalStage As Long
 ' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
 Private mForcedScanBudgetExpired As Boolean
-' 受控夹具：有效期写回注入故障——0 不注入；1 写值后报错；2 写值后报错且回滚也报错
+' Fault modes: 0 none; 1 write; 2 rollback after restore; 3 no restore; 4 readback.
 Private mForcedExpiryWriteFault As Long
 
 ' 扫描预算按"轮"计，不按"趟"计：一轮校对会对每个区段各跑一遍设备刷新扫描和
@@ -165,14 +165,23 @@ Public Sub EndForcedScanBudgetExpiredFixture()
     mForcedScanBudgetExpired = False
 End Sub
 
-' 受控夹具：让有效期写回在写值后报错，rollbackAlsoFails 时回滚同样报错，
-' 供自测复现"写回失败"与"回滚失败"两种登记。跨轮保留，由自测显式关闭。
-Public Sub BeginForcedExpiryWriteFaultFixture(ByVal rollbackAlsoFails As Boolean)
-    If rollbackAlsoFails Then
+' Inject a write failure. Rollback can fail after restoring the original value,
+' or leave the written value in place. Tests must explicitly end the fixture.
+Public Sub BeginForcedExpiryWriteFaultFixture( _
+    ByVal rollbackAlsoFails As Boolean, _
+    Optional ByVal leaveWrittenValue As Boolean = False)
+
+    If leaveWrittenValue Then
+        mForcedExpiryWriteFault = 3
+    ElseIf rollbackAlsoFails Then
         mForcedExpiryWriteFault = 2
     Else
         mForcedExpiryWriteFault = 1
     End If
+End Sub
+
+Public Sub BeginForcedExpiryReadbackFailureFixture()
+    mForcedExpiryWriteFault = 4
 End Sub
 
 Public Sub EndForcedExpiryWriteFaultFixture()
@@ -3554,6 +3563,7 @@ Private Function ApplyDeviceRefreshResult( _
                 If writeStatus = WS_PROTECTED Then
                     result("StatusDetail") = DecodeU("5355,5143,683C,53D7,4FDD,62A4,6216,5DE5,4F5C,7C3F,53EA,8BFB,FF0C,65E0,6CD5,5199,56DE,3002")
                 ElseIf writeStatus = WS_ROLLBACK_FAILED Then
+                    RegisterRetainedExpiryDate ws, valueCell, deviceInfo, result, newExpiryDate
                     ' 写回单元格时出错，且未能恢复原值，请人工核对该单元格。
                     result("StatusDetail") = DecodeU( _
                         "5199,56DE,5355,5143,683C,65F6,51FA,9519,FF0C,4E14,672A,80FD,6062," & _
@@ -3571,11 +3581,13 @@ Private Function ApplyDeviceRefreshResult( _
             result("WriteStatus") = WS_WRITTEN
             result("StatusDetail") = DecodeU("5DF2,66F4,65B0,65E5,671F,3002")
 
-            If Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+            If mForcedExpiryWriteFault = 4 Or _
+               Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
                 ws, headerCell, valueCell, actualExpiryDate) Then
                 result("WriteStatus") = WS_WRITE_FAILED
                 result("StatusDetail") = DecodeU("5199,56DE,540E,5355,5143,683C,65E5,671F,65E0,6CD5,8BC6,522B,FF0C,4FDD,7559,963B,65AD,3002")
                 result("Blocking") = True
+                RegisterRetainedExpiryDate ws, valueCell, deviceInfo, result, newExpiryDate
                 Set ApplyDeviceRefreshResult = result
                 Exit Function
             End If
@@ -3603,6 +3615,24 @@ Private Function ApplyDeviceRefreshResult( _
 
     Set ApplyDeviceRefreshResult = result
 End Function
+
+' The write failed, but a verified date may remain. Keep its calibration evidence
+' for later reports without changing the failure status or this round's block.
+Private Sub RegisterRetainedExpiryDate( _
+    ByVal ws As Worksheet, _
+    ByVal valueCell As Range, _
+    ByVal deviceInfo As Object, _
+    ByVal result As Object, _
+    ByVal newExpiryDate As Date)
+
+    Dim currentSerial As Double
+
+    If Not TryReadCellDateSerial(valueCell, currentSerial) Then Exit Sub
+    If currentSerial <> CDbl(newExpiryDate) Then Exit Sub
+
+    result("NewDate") = newExpiryDate
+    RegisterVerifiedDeviceLedger ws, valueCell, deviceInfo, result
+End Sub
 
 ' ============ 单元格写回（票据 05） ============
 
@@ -3685,7 +3715,11 @@ RollbackChanges:
     On Error Resume Next
     If valueWriteAttempted Then
         If CStr(targetCell.Formula) <> CStr(originalFormula) Then
-            targetCell.Formula = originalFormula
+            If mForcedExpiryWriteFault = 3 Then
+                Err.Raise vbObjectError + 3102
+            Else
+                targetCell.Formula = originalFormula
+            End If
         End If
         If mForcedExpiryWriteFault = 2 Then Err.Raise vbObjectError + 3102
         If Err.Number <> 0 Then failStatus = WS_ROLLBACK_FAILED
@@ -3701,7 +3735,7 @@ RollbackChanges:
 End Function
 
 Private Sub RaiseForcedExpiryWriteFault()
-    If mForcedExpiryWriteFault <> 0 Then _
+    If mForcedExpiryWriteFault >= 1 And mForcedExpiryWriteFault <= 3 Then _
         Err.Raise vbObjectError + 3101, "TryWriteExpiryDate", "forced expiry write fault"
 End Sub
 
@@ -3857,8 +3891,12 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
 
         Case WS_WRITE_FAILED
             sb = sb & BuildDateContextText(result) & _
-                DecodeU("5199,56DE,5931,8D25,FF1A") & CStr(result("StatusDetail")) & _
-                DecodeU("4FDD,7559,539F,503C,5E76,963B,65AD,3002")
+                DecodeU("5199,56DE,5931,8D25,FF1A") & CStr(result("StatusDetail"))
+            If IsEmpty(result("NewDate")) Then
+                sb = sb & DecodeU("4FDD,7559,539F,503C,5E76,963B,65AD,3002")
+            Else
+                sb = sb & DecodeU("963B,65AD,3002")
+            End If
 
         Case WS_ROLLBACK_FAILED
             ' 写回失败：…阻断。（回滚失败时原值未必保留，不写"保留原值"）

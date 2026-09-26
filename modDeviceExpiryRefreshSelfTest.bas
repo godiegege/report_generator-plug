@@ -121,6 +121,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     testEndDate = DateSerial(2024, 6, 15)
     actualText = RunProtectedExpiryWriteSelfTests()
     AssertTest actualText = "PASS", "受保护单元格写回验证：" & actualText
+    actualText = RunRetainedExpiryLedgerSelfTests()
+    AssertTest actualText = "PASS", "Retained expiry ledger: " & actualText
     expectedNewDate = DateAdd("yyyy", 1, Date)
     ' E8D2 用例必须独立于共用 expectedNewDate：其后 F/G/H 等多处断言以
     ' expectedNewDate 为基准，E8D2 只能读写自己的期望值变量 e8d2ExpectedDate。
@@ -1795,6 +1797,86 @@ Failed:
     modQueryAdapter.EnableRealAdapters
     On Error GoTo 0
     RunProtectedExpiryWriteSelfTests = "FAIL: " & _
+        CStr(failureNumber) & " - " & failureText
+End Function
+
+Public Function RunRetainedExpiryLedgerSelfTests() As String
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim expiryCell As Range
+    Dim readbackFailure As Variant
+    Dim textFormat As Variant
+    Dim date1904 As Variant
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim blocked As Boolean
+    Dim scenario As String
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo Failed
+    For Each readbackFailure In Array(False, True)
+        For Each textFormat In Array(False, True)
+            For Each date1904 In Array(False, True)
+                scenario = "readback=" & CStr(readbackFailure) & _
+                    "; text=" & CStr(textFormat) & "; date1904=" & CStr(date1904)
+                Set fixtureWorkbook = CreateProtectedWriteFixture( _
+                    recordSheet, resultSheet, expiryCell)
+                fixtureWorkbook.Date1904 = CBool(date1904)
+                If CBool(textFormat) Then
+                    expiryCell.NumberFormat = "@"
+                    expiryCell.Value2 = "2020-01-01"
+                Else
+                    expiryCell.NumberFormat = "yyyy/mm/dd"
+                    expiryCell.Value = DateSerial(2020, 1, 1)
+                End If
+
+                If CBool(readbackFailure) Then
+                    modDeviceExpiryRefresh.BeginForcedExpiryReadbackFailureFixture
+                Else
+                    modDeviceExpiryRefresh.BeginForcedExpiryWriteFaultFixture True, True
+                End If
+                PrepareControlledRound outputRow, issueLog, issueCount
+                blocked = RunRefresh(recordSheet, resultSheet, "R-RETAINED", _
+                    DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+                modDeviceExpiryRefresh.EndForcedExpiryWriteFaultFixture
+                AssertTest blocked, "The failing round must remain blocked: " & scenario
+                AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+                    "The fixture must leave the new expiry in the cell: " & scenario
+
+                ' A fresh round must reload the calibration evidence from workbook names.
+                PrepareControlledRound outputRow, issueLog, issueCount
+                blocked = RunRefresh(recordSheet, resultSheet, "R-BEFORE-CAL", _
+                    DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+                AssertTest blocked, "A report before calibration must be blocked: " & scenario
+                AssertTest issueCount > 0, "The earlier report needs a verdict: " & scenario
+                AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+                    "The next round must use persisted calibration evidence: " & scenario
+
+                blocked = RunRefresh(recordSheet, resultSheet, "R-AFTER-CAL", _
+                    DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+                AssertTest Not blocked, "A report within calibration remains valid: " & scenario
+                CloseFixture fixtureWorkbook
+            Next date1904
+        Next textFormat
+    Next readbackFailure
+
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    RunRetainedExpiryLedgerSelfTests = "PASS"
+    Exit Function
+Failed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    modDeviceExpiryRefresh.EndForcedExpiryWriteFaultFixture
+    CloseFixture fixtureWorkbook
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunRetainedExpiryLedgerSelfTests = "FAIL: " & _
         CStr(failureNumber) & " - " & failureText
 End Function
 

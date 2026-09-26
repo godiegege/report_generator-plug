@@ -119,6 +119,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     On Error GoTo TestFailed
 
     testEndDate = DateSerial(2024, 6, 15)
+    actualText = RunProtectedExpiryWriteSelfTests()
+    AssertTest actualText = "PASS", "受保护单元格写回验证：" & actualText
     expectedNewDate = DateAdd("yyyy", 1, Date)
     ' E8D2 用例必须独立于共用 expectedNewDate：其后 F/G/H 等多处断言以
     ' expectedNewDate 为基准，E8D2 只能读写自己的期望值变量 e8d2ExpectedDate。
@@ -1661,6 +1663,155 @@ TestFailed:
     On Error GoTo 0
     RunDeviceExpiryRefreshSelfTests = "FAIL: " & _
         CStr(failureNumber) & " - " & failureText
+End Function
+
+' ============ 受保护单元格写回验证 ============
+
+' 工作表保护与写回失败时的有效期写回：原值、原公式和原格式都不得残留半截改动
+Public Function RunProtectedExpiryWriteSelfTests() As String
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim blocked As Boolean
+    Dim useFormula As Variant
+    Dim originalFormula As Variant
+    Dim expiryCell As Range
+    Dim summaryText As String
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo Failed
+
+    ' 场景 1：保护禁止改格式时按"受保护"登记，常量与公式原值都原样保留
+    For Each useFormula In Array(False, True)
+        Set fixtureWorkbook = CreateProtectedWriteFixture(recordSheet, resultSheet, expiryCell)
+        If CBool(useFormula) Then expiryCell.Formula = "=DATE(2020,1,1)"
+        expiryCell.NumberFormat = "yyyy/mm/dd"
+        originalFormula = expiryCell.Formula
+        recordSheet.Protect Password:="test"
+        PrepareControlledRound outputRow, issueLog, issueCount
+        blocked = RunRefresh(recordSheet, resultSheet, "R-WRITE", _
+            DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+        AssertTest blocked, "保护禁止改格式时必须阻断"
+        AssertTest expiryCell.Formula = originalFormula, _
+            "保护禁止改格式时必须保留原值或原公式"
+        AssertTest expiryCell.NumberFormat = "yyyy/mm/dd", "保护禁止改格式时必须保留原格式"
+        summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+        AssertTest InStr(1, summaryText, "单元格受保护", vbBinaryCompare) > 0, _
+            "保护禁止改格式时须登记为受保护，当前=" & summaryText
+        PrepareControlledRound outputRow, issueLog, issueCount
+        blocked = RunRefresh(recordSheet, resultSheet, "R-BEFORE-CAL", _
+            DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+        AssertTest blocked, "写回失败后，校准前的报告仍须阻断"
+        recordSheet.Unprotect Password:="test"
+        PrepareControlledRound outputRow, issueLog, issueCount
+        blocked = RunRefresh(recordSheet, resultSheet, "R-RETRY", _
+            DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+        AssertTest Not blocked, "解除保护后重试必须成功"
+        AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+            "重试必须写入已核验的有效期"
+        PrepareControlledRound outputRow, issueLog, issueCount
+        blocked = RunRefresh(recordSheet, resultSheet, "R-LEDGER", _
+            DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+        AssertTest blocked, "重试成功后须保留校准证据"
+        CloseFixture fixtureWorkbook
+    Next useFormula
+
+    ' 场景 2：格式已是 yyyy-mm-dd 时无需改格式，普通保护下未锁定单元格可直接写值
+    Set fixtureWorkbook = CreateProtectedWriteFixture(recordSheet, resultSheet, expiryCell)
+    expiryCell.NumberFormat = "yyyy-mm-dd"
+    recordSheet.Protect Password:="test"
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-SAME-FORMAT", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "格式已一致时不应因禁止改格式而阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "格式已一致时必须写入已核验的有效期"
+    AssertTest expiryCell.NumberFormat = "yyyy-mm-dd", "格式已一致时显示格式不变"
+    recordSheet.Unprotect Password:="test"
+    CloseFixture fixtureWorkbook
+
+    ' 场景 3：UserInterfaceOnly 保护只限制界面操作，宏可以改格式并写回
+    Set fixtureWorkbook = CreateProtectedWriteFixture(recordSheet, resultSheet, expiryCell)
+    expiryCell.NumberFormat = "yyyy/mm/dd"
+    recordSheet.Protect Password:="test", UserInterfaceOnly:=True
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-UI-ONLY", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "UserInterfaceOnly 保护下宏写回不应阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "UserInterfaceOnly 保护下必须写入已核验的有效期"
+    AssertTest expiryCell.NumberFormat = "yyyy-mm-dd", _
+        "UserInterfaceOnly 保护下显示格式须统一为 yyyy-mm-dd"
+    recordSheet.Unprotect Password:="test"
+    CloseFixture fixtureWorkbook
+
+    ' 场景 4：写值后出错，回滚恢复原值与原格式，登记"保留原值"
+    Set fixtureWorkbook = CreateProtectedWriteFixture(recordSheet, resultSheet, expiryCell)
+    expiryCell.NumberFormat = "yyyy/mm/dd"
+    modDeviceExpiryRefresh.BeginForcedExpiryWriteFaultFixture False
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-WRITE-FAULT", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    modDeviceExpiryRefresh.EndForcedExpiryWriteFaultFixture
+    AssertTest blocked, "写回出错时必须阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2020, 1, 1), "写回出错时必须恢复原值"
+    AssertTest expiryCell.NumberFormat = "yyyy/mm/dd", "写回出错时必须恢复原格式"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "保留原值", vbBinaryCompare) > 0, _
+        "回滚成功时须登记保留原值，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    ' 场景 5：回滚也出错时只归这台设备，登记"未能恢复原值"，不误报保留原值，也不抛出中断区段
+    Set fixtureWorkbook = CreateProtectedWriteFixture(recordSheet, resultSheet, expiryCell)
+    expiryCell.NumberFormat = "yyyy/mm/dd"
+    modDeviceExpiryRefresh.BeginForcedExpiryWriteFaultFixture True
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-ROLLBACK-FAULT", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    modDeviceExpiryRefresh.EndForcedExpiryWriteFaultFixture
+    AssertTest blocked, "回滚出错时必须阻断"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "未能恢复原值", vbBinaryCompare) > 0, _
+        "回滚出错须按设备登记未能恢复原值，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "保留原值", vbBinaryCompare) = 0, _
+        "回滚出错时不得登记保留原值，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    RunProtectedExpiryWriteSelfTests = "PASS"
+    Exit Function
+Failed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    modDeviceExpiryRefresh.EndForcedExpiryWriteFaultFixture
+    CloseFixture fixtureWorkbook
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunProtectedExpiryWriteSelfTests = "FAIL: " & _
+        CStr(failureNumber) & " - " & failureText
+End Function
+
+' 受保护写回夹具：第 2 行有效期单元格解锁，其余保持默认锁定
+Private Function CreateProtectedWriteFixture( _
+    ByRef recordSheet As Worksheet, _
+    ByRef resultSheet As Worksheet, _
+    ByRef expiryCell As Range) As Workbook
+
+    Dim wb As Workbook
+
+    Set wb = CreateDeviceFixture("PER-VEHICLE-CAL", "Review device", DateSerial(2020, 1, 1))
+    Set recordSheet = wb.Worksheets(1)
+    Set resultSheet = CreateResultSheet(wb)
+    Set expiryCell = recordSheet.Range(FIXTURE_EXPIRY_COL & "2")
+    expiryCell.Locked = False
+    Set CreateProtectedWriteFixture = wb
 End Function
 
 ' ============ 票据 07 适配器与时间预算验证 ============

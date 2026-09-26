@@ -41,7 +41,11 @@ Private Const WS_WRITTEN As String = "DATE_WRITTEN"            ' 已覆盖新日
 Private Const WS_SAME_DATE As String = "SAME_DATE_SKIPPED"     ' 相同日期跳过
 Private Const WS_PROTECTED As String = "CELL_PROTECTED"        ' 受保护/只读
 Private Const WS_WRITE_FAILED As String = "WRITE_FAILED"       ' 写回出错
+' 写回出错且回滚也出错：单元格可能已被改动，不能登记为"保留原值"
+Private Const WS_ROLLBACK_FAILED As String = "WRITE_ROLLBACK_FAILED"
 Private Const WS_NO_WRITE_NEEDED As String = "NO_WRITE_NEEDED" ' 无需写回
+' 写回有效期的统一显示格式（年-月-日）
+Private Const EXPIRY_NUMBER_FORMAT As String = "yyyy-mm-dd"
 Private Const WS_CONTROLLED_REJECTED As String = "CONTROLLED_WRITEBACK_REJECTED"
 ' 检测当日实际已过期（校准晚于检测结束日，或最新有效期仍早于检测结束日）：不替换
 Private Const WS_EXPIRED_AT_TEST As String = "EXPIRED_AT_TEST_DATE"
@@ -117,6 +121,8 @@ Private mControlledQueryCount As Long
 Private mControlledRecalStage As Long
 ' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
 Private mForcedScanBudgetExpired As Boolean
+' 受控夹具：有效期写回注入故障——0 不注入；1 写值后报错；2 写值后报错且回滚也报错
+Private mForcedExpiryWriteFault As Long
 
 ' 扫描预算按"轮"计，不按"趟"计：一轮校对会对每个区段各跑一遍设备刷新扫描和
 ' 有效期校验扫描，各自重新计时会让总扫描时间随区段数线性放大，预算就形同虚设。
@@ -157,6 +163,20 @@ End Sub
 
 Public Sub EndForcedScanBudgetExpiredFixture()
     mForcedScanBudgetExpired = False
+End Sub
+
+' 受控夹具：让有效期写回在写值后报错，rollbackAlsoFails 时回滚同样报错，
+' 供自测复现"写回失败"与"回滚失败"两种登记。跨轮保留，由自测显式关闭。
+Public Sub BeginForcedExpiryWriteFaultFixture(ByVal rollbackAlsoFails As Boolean)
+    If rollbackAlsoFails Then
+        mForcedExpiryWriteFault = 2
+    Else
+        mForcedExpiryWriteFault = 1
+    End If
+End Sub
+
+Public Sub EndForcedExpiryWriteFaultFixture()
+    mForcedExpiryWriteFault = 0
 End Sub
 
 Private Sub EnsureScanRoundClock()
@@ -3533,6 +3553,11 @@ Private Function ApplyDeviceRefreshResult( _
                 result("WriteStatus") = writeStatus
                 If writeStatus = WS_PROTECTED Then
                     result("StatusDetail") = DecodeU("5355,5143,683C,53D7,4FDD,62A4,6216,5DE5,4F5C,7C3F,53EA,8BFB,FF0C,65E0,6CD5,5199,56DE,3002")
+                ElseIf writeStatus = WS_ROLLBACK_FAILED Then
+                    ' 写回单元格时出错，且未能恢复原值，请人工核对该单元格。
+                    result("StatusDetail") = DecodeU( _
+                        "5199,56DE,5355,5143,683C,65F6,51FA,9519,FF0C,4E14,672A,80FD,6062," & _
+                        "590D,539F,503C,FF0C,8BF7,4EBA,5DE5,6838,5BF9,8BE5,5355,5143,683C,3002")
                 Else
                     result("StatusDetail") = DecodeU("5199,56DE,5355,5143,683C,65F6,51FA,9519,FF0C,4FDD,7559,539F,503C,3002")
                 End If
@@ -3588,6 +3613,12 @@ Private Function TryWriteExpiryDate( _
     ByVal newExpiryDate As Date, _
     ByRef failStatus As String) As Boolean
 
+    Dim originalFormula As Variant
+    Dim originalNumberFormat As String
+    Dim needsFormatChange As Boolean
+    Dim formatChanged As Boolean
+    Dim valueWriteAttempted As Boolean
+
     On Error GoTo WriteFailed
 
     failStatus = vbNullString
@@ -3610,11 +3641,34 @@ Private Function TryWriteExpiryDate( _
     '   文本格式单元格写标准 yyyy-mm-dd 字符串，避免受区域设置影响产生非标准日期格式；
     '   其余单元格写日期值后把 NumberFormat 统一为 yyyy-mm-dd，不随单元格既有格式
     '   （如 yyyy/m/d）产生第二种显示。日期值本身不变，只改显示格式。
-    If CStr(targetCell.NumberFormat) = "@" Then
-        targetCell.Value = Format$(newExpiryDate, "yyyy-mm-dd")
+    originalFormula = targetCell.Formula
+    originalNumberFormat = CStr(targetCell.NumberFormat)
+    needsFormatChange = (originalNumberFormat <> "@" And _
+        originalNumberFormat <> EXPIRY_NUMBER_FORMAT)
+
+    ' 单元格未锁定时，工作表保护仍可能禁止改格式；此时按受保护处理，不进入写入。
+    ' UserInterfaceOnly 保护（ProtectionMode）只限制界面操作，宏仍可改格式。
+    If needsFormatChange And targetCell.Worksheet.ProtectContents Then
+        If Not targetCell.Worksheet.ProtectionMode And _
+           Not targetCell.Worksheet.Protection.AllowFormattingCells Then
+            failStatus = WS_PROTECTED
+            Exit Function
+        End If
+    End If
+
+    If originalNumberFormat = "@" Then
+        valueWriteAttempted = True
+        targetCell.Value = Format$(newExpiryDate, EXPIRY_NUMBER_FORMAT)
+        RaiseForcedExpiryWriteFault
     Else
+        ' 先改格式再写值：改格式失败时旧值或旧公式仍原样保留
+        If needsFormatChange Then
+            targetCell.NumberFormat = EXPIRY_NUMBER_FORMAT
+            formatChanged = True
+        End If
+        valueWriteAttempted = True
         targetCell.Value = newExpiryDate
-        targetCell.NumberFormat = "yyyy-mm-dd"
+        RaiseForcedExpiryWriteFault
     End If
 
     TryWriteExpiryDate = True
@@ -3622,8 +3676,34 @@ Private Function TryWriteExpiryDate( _
 
 WriteFailed:
     failStatus = WS_WRITE_FAILED
+    ' 先退出错误处理状态再回滚：处理状态中再出错会直接抛给调用方，中断整个区段的设备刷新
+    Resume RollbackChanges
+
+RollbackChanges:
+    ' 只回滚已生效的改动；回滚本身出错时登记为独立状态，只归这一台设备，
+    ' 不能误报"原值已保留"
+    On Error Resume Next
+    If valueWriteAttempted Then
+        If CStr(targetCell.Formula) <> CStr(originalFormula) Then
+            targetCell.Formula = originalFormula
+        End If
+        If mForcedExpiryWriteFault = 2 Then Err.Raise vbObjectError + 3102
+        If Err.Number <> 0 Then failStatus = WS_ROLLBACK_FAILED
+        Err.Clear
+    End If
+    If formatChanged Then
+        targetCell.NumberFormat = originalNumberFormat
+        If Err.Number <> 0 Then failStatus = WS_ROLLBACK_FAILED
+        Err.Clear
+    End If
+    On Error GoTo 0
     TryWriteExpiryDate = False
 End Function
+
+Private Sub RaiseForcedExpiryWriteFault()
+    If mForcedExpiryWriteFault <> 0 Then _
+        Err.Raise vbObjectError + 3101, "TryWriteExpiryDate", "forced expiry write fault"
+End Sub
 
 ' ============ 结果记录（票据 05） ============
 
@@ -3779,6 +3859,12 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
             sb = sb & BuildDateContextText(result) & _
                 DecodeU("5199,56DE,5931,8D25,FF1A") & CStr(result("StatusDetail")) & _
                 DecodeU("4FDD,7559,539F,503C,5E76,963B,65AD,3002")
+
+        Case WS_ROLLBACK_FAILED
+            ' 写回失败：…阻断。（回滚失败时原值未必保留，不写"保留原值"）
+            sb = sb & BuildDateContextText(result) & _
+                DecodeU("5199,56DE,5931,8D25,FF1A") & CStr(result("StatusDetail")) & _
+                DecodeU("963B,65AD,3002")
 
         Case Else
             ' 查询阶段即失败

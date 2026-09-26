@@ -1,6 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$tempDir = Join-Path $env:TEMP ("link-source-probe-" + [guid]::NewGuid().ToString('N'))
+$tempDir = Join-Path $env:TEMP ("link-source-O'Brien-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tempDir | Out-Null
 $oldPath = Join-Path $tempDir 'old.xlsx'
 $newPath = Join-Path $tempDir 'selected.xlsx'
@@ -38,7 +38,9 @@ try {
         $sourceBook.Close($false)
     }
     $book = $excel.Workbooks.Add()
-    $book.Worksheets.Item(1).Range('A1').Formula = "='$tempDir\[old.xlsx]Sheet1'!" + '$A$1'
+    $book.Worksheets.Item(1).Name = 'ReportFixture'
+    $formulaFolder = $tempDir.Replace("'", "''")
+    $book.Worksheets.Item(1).Range('A1').Formula = "='$formulaFolder\[old.xlsx]Sheet1'!" + '$A$1'
 
     $files = Get-ChildItem -LiteralPath $root -File | Where-Object {
         $_.Extension -in '.bas', '.cls' -and $_.Name -ne 'modQueryCredentialLocal.bas'
@@ -192,6 +194,7 @@ Public Function RunLinkSourceDisplayProbe( _
         FailProbe "rescan validation"
     End If
 
+    VerifyMixedExternalReferences oldSource, newSource
     RunLinkSourceDisplayProbe = "PASS"
     Exit Function
 Failed:
@@ -201,6 +204,45 @@ End Function
 
 Private Sub FailProbe(ByVal message As String)
     Err.Raise vbObjectError + 2900, "RunLinkSourceDisplayProbe", message
+End Sub
+
+Private Sub VerifyMixedExternalReferences( _
+    ByVal closedSource As String, ByVal openSource As String)
+    Dim sourceBook As Workbook
+    Dim formulaText As String
+    Dim validationLog As String
+    Dim mapSheet As Worksheet
+    Dim failureNumber As Long
+    Dim failureText As String
+    Dim rowIndex As Long
+
+    On Error GoTo Failed
+    Set sourceBook = modOfficeSafety.OpenWorkbookSafely(openSource)
+    formulaText = "='" & Replace(GetFolderPath(closedSource) & "\[" & _
+        GetFileName(closedSource) & "]Sheet1", "'", "''") & "'!$A$1+" & _
+        "[" & sourceBook.Name & "]Sheet1!$A$1"
+    ThisWorkbook.Worksheets("ReportFixture").Range("A2").Formula = formulaText
+    RefreshAllExternalLinks
+    Set mapSheet = ThisWorkbook.Worksheets(LinkMapSheetName())
+    If mapSheet.Cells(mapSheet.Rows.Count, "C").End(xlUp).Row <> FirstLinkMapRow() + 1 Then
+        For rowIndex = FirstLinkMapRow() To mapSheet.Cells(mapSheet.Rows.Count, "C").End(xlUp).Row
+            validationLog = validationLog & " [" & CStr(mapSheet.Cells(rowIndex, "C").Value2) & "]"
+        Next rowIndex
+        FailProbe "mixed reference sources:" & validationLog & "; formula=" & _
+            CStr(ThisWorkbook.Worksheets("ReportFixture").Range("A2").Formula)
+    End If
+    If Not LinkInventoryMatchesWorkbook(ThisWorkbook, validationLog) Then
+        FailProbe "mixed reference inventory: " & validationLog
+    End If
+    sourceBook.Close SaveChanges:=False
+    Exit Sub
+Failed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    If Not sourceBook Is Nothing Then sourceBook.Close SaveChanges:=False
+    On Error GoTo 0
+    Err.Raise failureNumber, "VerifyMixedExternalReferences", failureText
 End Sub
 '@
     $core = $book.VBProject.VBComponents.Item('modEmissionReportCore').CodeModule

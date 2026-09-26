@@ -1,0 +1,176 @@
+# Run isolated Excel tests without importing local credentials.
+param([ValidateSet('Focused', 'Full', 'Mutation')][string]$Mode = 'Focused')
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$runDir = Join-Path ([IO.Path]::GetTempPath()) ('issue02-' + [guid]::NewGuid())
+$null = New-Item -ItemType Directory -Path $runDir
+$pidFile = Join-Path $runDir 'excel-pid.txt'
+$stopFile = Join-Path $runDir 'watchdog-stop.txt'
+$dialogLog = Join-Path $runDir 'dialogs.log'
+$watchdogScript = Join-Path $root 'tests/dismiss_excel_dialogs.ps1'
+$results = [Collections.Generic.List[object]]::new()
+$excel = $null
+$book = $null
+$watchdog = $null
+
+# Existing bridge self-tests temporarily replace these values. Restore outside Excel too.
+$bridgeKey = 'HKCU:\Software\VB and VBA Program Settings\EmissionReport\CalibrationBridge'
+$bridgeNames = @('Script', 'Host', 'Port')
+$bridgeSaved = @{}
+foreach ($name in $bridgeNames) {
+    $bridgeSaved[$name] = (Get-ItemProperty -LiteralPath $bridgeKey -Name $name `
+        -ErrorAction SilentlyContinue).$name
+}
+
+function Invoke-Test([string]$entry) {
+    try { return [string]$excel.Run("'$($book.Name)'!$entry") }
+    catch { return "RUN-ERROR: $($_.Exception.Message)" }
+}
+
+function Add-Result([string]$name, [bool]$passed, [string]$detail) {
+    $results.Add([pscustomobject]@{ test = $name; passed = $passed; detail = $detail })
+    Write-Host "$name : $(if ($passed) { 'PASS' } else { 'FAIL' })"
+    if (-not $passed -or $Mode -eq 'Mutation') { Write-Host $detail }
+}
+
+function Find-Line([object]$code, [string]$anchor) {
+    $lines = $code.Lines(1, $code.CountOfLines) -split '\r?\n'
+    $matches = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Contains($anchor)) { $i + 1 }
+    })
+    if ($matches.Count -ne 1) { throw "Expected one mutation anchor: $anchor" }
+    return $matches[0]
+}
+
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class Issue02Window {
+    [DllImport("user32.dll")]
+    public static extern int GetWindowThreadProcessId(IntPtr hwnd, out int processId);
+}
+"@
+    $excel = New-Object -ComObject Excel.Application
+    $excelPid = 0
+    [void][Issue02Window]::GetWindowThreadProcessId([IntPtr]$excel.Hwnd, [ref]$excelPid)
+    Set-Content -LiteralPath $pidFile -Value $excelPid -Encoding ascii
+    $quotedArguments = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $watchdogScript,
+        '-PidFile', $pidFile, '-StopFile', $stopFile, '-LogFile', $dialogLog
+    ) | ForEach-Object { '"' + $_ + '"' }
+    $watchdog = Start-Process powershell -PassThru -WindowStyle Hidden `
+        -ArgumentList $quotedArguments
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    $excel.AutomationSecurity = 1
+    $book = $excel.Workbooks.Add()
+    $files = Get-ChildItem -LiteralPath $root -File | Where-Object {
+        $_.Extension -in '.bas', '.cls' -and $_.Name -ne 'modQueryCredentialLocal.bas'
+    }
+    foreach ($file in $files) {
+        $source = [IO.File]::ReadAllText($file.FullName)
+        $type = 1
+        if ($file.Extension -eq '.cls') {
+            $type = 2
+            $source = $source.Substring($source.IndexOf('Option Explicit'))
+        }
+        $source = [regex]::Replace($source, '(?m)^Attribute[^\r\n]*\r?\n', '')
+        $component = $book.VBProject.VBComponents.Add($type)
+        $component.Name = $file.BaseName
+        $component.CodeModule.AddFromString($source)
+    }
+    Write-Host "Imported $($files.Count) modules into isolated Excel process $excelPid."
+    $tests = @('RunCalibrationValidityBaselineSelfTests', 'RunCalibrationValidityParitySelfTests')
+    if ($Mode -eq 'Full') {
+        $tests = @(
+            'RunAllDeviceExpiryTests',
+            'RunMultiVehicleDeviceExpirySelfTests',
+            'RunMultiVehicleReportSelfTests',
+            'RunReportProofreadingCacheSelfTests',
+            'RunQueryCredentialSecuritySelfTests',
+            'RunEmbeddedBridgeScriptSelfTests',
+            'RunCalibrationBridgeProcessSelfTests',
+            'RunReportPackageSeamSelfTests',
+            'RunExternalWorkbookSourceParsingSelfTests',
+            'RunOutputFormulaValidationSelfTests'
+        )
+    }
+    foreach ($test in $tests) {
+        $value = Invoke-Test $test
+        $passed = $value -match 'PASS' -and $value -notmatch 'FAIL|ERROR'
+        Add-Result $test $passed $value
+        if (-not $passed) { throw "Test failed: $test" }
+    }
+
+    if ($Mode -eq 'Mutation') {
+        $mutations = @(
+            @{
+                name = 'validation-header'; module = 'modEmissionReportCore'
+                anchor = '    normalizedText = NormalizeRecordTitleText(headerText)'
+                insert = "    Exit Function 'ISSUE02_MUTATION"
+                entry = 'RunCalibrationValidityBaselineSelfTests'
+                failure = '^FAIL:.*case 1'
+            },
+            @{
+                name = 'refresh-header'; module = 'modDeviceExpiryRefresh'
+                anchor = 'DecodeU("6709,6548,5230,671F"))'
+                insert = '    CalibrationHeaderLabels = Array("unused") ''ISSUE02_MUTATION'
+                entry = 'RunCalibrationValidityParitySelfTests'
+                failure = '^FAIL:.*single table'
+            }
+        )
+        foreach ($mutation in $mutations) {
+            $code = $book.VBProject.VBComponents.Item($mutation.module).CodeModule
+            $line = (Find-Line $code $mutation.anchor) + 1
+            $code.InsertLines($line, $mutation.insert)
+            try {
+                $value = Invoke-Test $mutation.entry
+                # Compilation/runtime errors are harness failures, never killed mutants.
+                $killed = $value -match $mutation.failure -and $value -notmatch 'RUN-ERROR'
+                Add-Result $mutation.name $killed $value
+            } finally {
+                if ($code.Lines($line, 1) -ne $mutation.insert) {
+                    throw 'Mutation line moved; refusing to delete a different line.'
+                }
+                $code.DeleteLines($line, 1)
+            }
+            $value = Invoke-Test $mutation.entry
+            Add-Result ($mutation.name + '-restored') ($value -eq 'PASS') $value
+        }
+    }
+} catch {
+    Add-Result 'harness' $false $_.Exception.Message
+} finally {
+    foreach ($name in $bridgeNames) {
+        if ($null -eq $bridgeSaved[$name]) {
+            Remove-ItemProperty -LiteralPath $bridgeKey -Name $name -ErrorAction SilentlyContinue
+        } else {
+            Set-ItemProperty -LiteralPath $bridgeKey -Name $name -Value $bridgeSaved[$name]
+        }
+    }
+    if ($null -ne $book) {
+        try { $book.Close($false) } catch { Add-Result 'close' $false $_.Exception.Message }
+    }
+    if ($null -ne $excel) {
+        try { $excel.Quit() } catch { Add-Result 'quit' $false $_.Exception.Message }
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel)
+    }
+    Set-Content -LiteralPath $stopFile -Value 'stop' -Encoding ascii
+    if ($null -ne $watchdog -and -not $watchdog.WaitForExit(3000)) {
+        Stop-Process -Id $watchdog.Id -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $dialogLog) {
+        Add-Result 'unexpected-dialog' $false (Get-Content -LiteralPath $dialogLog -Raw)
+    }
+    # Only remove this run's known temporary files; never recurse over computed paths.
+    foreach ($path in @($pidFile, $stopFile, $dialogLog)) {
+        Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    }
+    Remove-Item -LiteralPath $runDir -ErrorAction SilentlyContinue
+}
+if ($results.Count -eq 0 -or @($results | Where-Object { -not $_.passed }).Count -gt 0) {
+    exit 1
+}
+Write-Host 'ALL PASS'

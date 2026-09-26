@@ -50,17 +50,23 @@ Public Function RunAllDeviceExpiryTests() As String
     Dim ticketResult As String
     Dim workflowResult As String
     Dim boundaryResult As String
+    Dim baselineResult As String
+    Dim parityResult As String
 
     workflowResult = modEmissionReportCore.RunDeviceRefreshWorkflowSelfTests()
     workbookResult = RunDeviceExpiryRefreshSelfTests()
     ticketResult = RunTicket07Tests()
     boundaryResult = modEmissionReportCore.RunCalibrationScanBoundarySelfTests()
+    baselineResult = modEmissionReportCore.RunCalibrationValidityBaselineSelfTests()
+    parityResult = modEmissionReportCore.RunCalibrationValidityParitySelfTests()
 
     RunAllDeviceExpiryTests = _
         "工作簿级校对验证: " & workbookResult & vbCrLf & vbCrLf & _
         "适配器与预算验证: " & ticketResult & vbCrLf & vbCrLf & _
         "正式校对流程验证: " & workflowResult & vbCrLf & vbCrLf & _
-        "扫描窗口边界验证: " & boundaryResult
+        "扫描窗口边界验证: " & boundaryResult & vbCrLf & vbCrLf & _
+        "Calibration validity baseline: " & baselineResult & vbCrLf & vbCrLf & _
+        "Calibration scan parity: " & parityResult
 End Function
 
 ' 票据 07 测试统一入口

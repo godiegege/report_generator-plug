@@ -23,8 +23,8 @@ Option Private Module
 '     而单元格里已是新有效期，只靠进程内缓存会在下一轮和重开工作簿后丢掉阻断。
 '   - 同一单元格先后多次自动更新时，每次的校准区间都要留存：复判按报告自身的试验
 '     结束日挑覆盖它的那一段，只保留最新一次会把更早的报告误判为检测时已过期。
-'   - 出厂编号原样进入更新记录；只有 RDE 记录单区段按 ResolveDeviceQueryNumber 的
-'     主机前缀规则得出查询编号并归组，且记录里同时写明出厂编号与查询编号。
+'   - 出厂编号原样进入更新记录；查询编号由 ResolveDeviceQueryNumber 得出：微粒计数分析仪
+'     取括号前的主体，RDE 记录单区段按主机前缀归组，其余原样；两者不同时记录里同时写明。
 '==========================================================================
 
 ' ---- 查询结果状态代码 ----
@@ -424,13 +424,14 @@ Public Function ExecuteDeviceExpiryRefresh( _
     PrefetchDeviceQueries expiredDevices, recordFormCategory
 
     ' 第三步：按查询编号去重，逐台应用（受整轮预算控制）
-    ' 查询编号通常就是出厂编号；RDE 区段按主机前缀归组（见 ResolveDeviceQueryNumber），
-    ' 同前缀的各行共用一次查询，因此拿到同一有效期。
+    ' 查询编号通常就是出厂编号；微粒计数分析仪取括号前主体，RDE 区段按主机前缀归组
+    ' （见 ResolveDeviceQueryNumber），同一查询编号的各行共用一次查询，因此拿到同一有效期。
     ' 预取没能覆盖到的编号（预算已耗尽、或适配器逐台失败）仍走单台路径，不静默跳过。
     For deviceIndex = 1 To expiredDevices.Count
         Set deviceInfo = expiredDevices(deviceIndex)
         deviceNumber = CStr(deviceInfo("DeviceNumber"))
-        queryNumber = ResolveDeviceQueryNumber(deviceNumber, recordFormCategory)
+        queryNumber = ResolveDeviceQueryNumber(deviceNumber, recordFormCategory, _
+            LedgerOptionalText(deviceInfo, "DeviceName"))
         deviceInfo("QueryNumber") = queryNumber
 
         budgetExhausted = False
@@ -816,9 +817,10 @@ End Function
 '   - 该行必须仍是需校验的设备行（日期语义 + 同行设备名称）；
 '   - 该行现在会用的查询编号必须与登记那次一致，否则旧依据不再代表这一行。
 ' 比的是查询编号而不是整串出厂编号：台账那条记录的校准依据来自 QueryNumber 那一次查询，
-' 同样的查询编号今天查还是同一份结果。非 RDE 区段查询编号就是出厂编号本身，仍是整串比对；
+' 同样的查询编号今天查还是同一份结果。一般设备查询编号就是出厂编号本身，仍是整串比对；
 ' RDE 区段同一套 PEMS 的各部件行（VMJ9GFUB-GS、VMJ9GFUB-PN…）解析出同一个主机前缀，
-' 记录单把某一行改填同套的另一个部件编号时，校准依据不变，阻断不能就此丢掉。
+' 记录单把某一行改填同套的另一个部件编号时，校准依据不变，阻断不能就此丢掉；
+' 微粒计数分析仪只改括号里的 CPC 附注时同理。
 ' 记录本身不删：换回原设备时，同一台设备的历史依据仍然成立。
 ' 刻意不重判 HeaderRef 是否仍被区段扫描认作有效期表头（议题 06 评估后保留）：旧口径下
 ' （如“有效到期”、缺设备上下文的裸“有效期”）写回过的记录，其校准依据来自对该设备的
@@ -850,7 +852,9 @@ Private Function IsLedgerEntryDeviceUnchanged( _
         sectionStartRow, sectionEndRow, headerCell.Row, headerCell.Column)
     If currentNumber = vbNullString Then Exit Function
 
-    currentQueryNumber = ResolveDeviceQueryNumber(currentNumber, recordFormCategory)
+    currentQueryNumber = ResolveDeviceQueryNumber(currentNumber, recordFormCategory, _
+        ReadDeviceNameAtRow(ws, valueCell.Row, sectionStartRow, sectionEndRow, _
+            headerCell.Row, headerCell.Column))
     ' 早期台账记录没有单独登记查询编号，那时查询编号就等于出厂编号
     ledgerQueryNumber = LedgerOptionalText(entry, "QueryNumber")
     If ledgerQueryNumber = vbNullString Then _
@@ -2330,8 +2334,9 @@ End Function
 
 ' 出厂编号只做首尾去空白，不剥离部件后缀、不截取前缀、不转数字：
 '   "51527065/0221" 斜杠是编号的一部分；"12100051-2" 是独立设备。
-' 读到的出厂编号原样进入更新记录。RDE 车载排放设备按主机前缀查询是独立的业务规则，
-' 由 ResolveDeviceQueryNumber 另行得出查询编号并在记录中留痕，不在这里改写出厂编号。
+' 读到的出厂编号原样进入更新记录。RDE 车载排放设备按主机前缀、微粒计数分析仪按括号前主体
+' 查询是独立的业务规则，由 ResolveDeviceQueryNumber 另行得出查询编号并在记录中留痕，
+' 不在这里改写出厂编号。
 Private Function NormalizeDeviceNumberText(ByVal rawText As String) As String
     NormalizeDeviceNumberText = TrimDeviceNumberText(rawText)
 End Function
@@ -2347,9 +2352,15 @@ End Function
 '     部件代码为 2 到 3 个英文字母（GS 气体分析、PN 颗粒计数、FA 碳氢分析、EFM 流量计…）；
 '   - "12100051-2"（数字后缀）、"JDHM241010-4-2" 之类不是部件编号，原样送查；
 '   - 更新记录同时登记原出厂编号与查询编号，不做无痕替换。
+'
+' 微粒计数分析仪（用户 2026-09-27 给定的业务规则）：记录单“编号”列在出厂编号后用括号附注
+' CPC 编号，如 "S2101234094000060(CPC编号：C100184611）"，计量系统登记的出厂编号只是括号前的
+' 主体。设备名称含“微粒计数分析仪”时，不分记录单区段，一律取第一个半角或全角左括号之前的部分
+' 作为查询编号；没有括号、或括号前为空时原样送查。该规则优先于 RDE 前缀规则。
 Private Function ResolveDeviceQueryNumber( _
     ByVal deviceNumber As String, _
-    ByVal recordFormCategory As String) As String
+    ByVal recordFormCategory As String, _
+    ByVal deviceName As String) As String
 
     Dim firstSegment As String
     Dim dashPos As Long
@@ -2357,6 +2368,10 @@ Private Function ResolveDeviceQueryNumber( _
 
     ResolveDeviceQueryNumber = deviceNumber
     If deviceNumber = vbNullString Then Exit Function
+    If IsParticleCounterDeviceName(deviceName) Then
+        ResolveDeviceQueryNumber = ParticleCounterQueryNumber(deviceNumber)
+        Exit Function
+    End If
     If StrComp(Trim$(recordFormCategory), RDE_RECORD_FORM_CATEGORY, vbTextCompare) <> 0 Then
         Exit Function
     End If
@@ -2369,6 +2384,39 @@ Private Function ResolveDeviceQueryNumber( _
     prefixText = TrimDeviceNumberText(Left$(firstSegment, dashPos - 1))
     If prefixText = vbNullString Then Exit Function
     ResolveDeviceQueryNumber = prefixText
+End Function
+
+' 设备名称含“微粒计数分析仪”（忽略名称中的空白）
+Private Function IsParticleCounterDeviceName(ByVal deviceName As String) As Boolean
+    Dim normalizedName As String
+
+    normalizedName = Replace(deviceName, " ", vbNullString)
+    normalizedName = Replace(normalizedName, ChrW$(&H3000), vbNullString)
+    normalizedName = Replace(normalizedName, ChrW$(&HA0), vbNullString)
+    normalizedName = Replace(normalizedName, vbTab, vbNullString)
+    normalizedName = Replace(normalizedName, vbCr, vbNullString)
+    normalizedName = Replace(normalizedName, vbLf, vbNullString)
+    IsParticleCounterDeviceName = InStr(1, normalizedName, _
+        DecodeU("5FAE,7C92,8BA1,6570,5206,6790,4EEA"), vbTextCompare) > 0
+End Function
+
+' 微粒计数分析仪的查询编号：第一个半角或全角左括号之前的部分；没有括号或括号前为空时原样
+Private Function ParticleCounterQueryNumber(ByVal deviceNumber As String) As String
+    Dim bracketPos As Long
+    Dim fullWidthPos As Long
+    Dim bodyText As String
+
+    ParticleCounterQueryNumber = deviceNumber
+    bracketPos = InStr(1, deviceNumber, "(")
+    fullWidthPos = InStr(1, deviceNumber, ChrW$(&HFF08))
+    If fullWidthPos > 0 And (bracketPos = 0 Or fullWidthPos < bracketPos) Then
+        bracketPos = fullWidthPos
+    End If
+    If bracketPos <= 1 Then Exit Function
+
+    bodyText = TrimDeviceNumberText(Left$(deviceNumber, bracketPos - 1))
+    If bodyText = vbNullString Then Exit Function
+    ParticleCounterQueryNumber = bodyText
 End Function
 
 ' 取换行或斜杠（含全角斜杠）分隔的第一段，只供 RDE 前缀规则使用
@@ -2663,7 +2711,9 @@ Private Function IsCellHoldingReplacedDeviceOldDate( _
         expiryHeaderCell.Row, expiryHeaderCell.Column)
     If currentDeviceNumber = vbNullString Then Exit Function
 
-    currentQueryNumber = ResolveDeviceQueryNumber(currentDeviceNumber, recordFormCategory)
+    currentQueryNumber = ResolveDeviceQueryNumber(currentDeviceNumber, recordFormCategory, _
+        ReadDeviceNameAtRow(ws, valueCell.Row, sectionStartRow, sectionEndRow, _
+            expiryHeaderCell.Row, expiryHeaderCell.Column))
     ledgerQueryNumber = LedgerOptionalText(ledgerEntry, "QueryNumber")
     If ledgerQueryNumber = vbNullString And ledgerEntry.Exists("DeviceNumber") Then
         ledgerQueryNumber = CStr(ledgerEntry("DeviceNumber"))
@@ -3035,7 +3085,7 @@ QueryRaised:
 End Function
 
 ' 批量预取：把本区段待查的编号一次交给查询适配器，结果填进本轮缓存。
-' 去重按查询编号（RDE 同一套设备共用一次查询），已在缓存里的不再查；
+' 去重按查询编号（RDE 同一套设备、同一主体编号的微粒计数分析仪共用一次查询），已在缓存里的不再查；
 ' 编号为空的设备行不参与批量，由逐台路径按"未识别到设备编号"处理。
 ' 预算已经耗尽时不发起批量：逐台循环里的预算检查点会按原口径登记并保留阻断。
 Private Sub PrefetchDeviceQueries( _
@@ -3059,7 +3109,8 @@ Private Sub PrefetchDeviceQueries( _
     For deviceIndex = 1 To expiredDevices.Count
         Set deviceInfo = expiredDevices(deviceIndex)
         queryNumber = ResolveDeviceQueryNumber( _
-            CStr(deviceInfo("DeviceNumber")), recordFormCategory)
+            CStr(deviceInfo("DeviceNumber")), recordFormCategory, _
+            LedgerOptionalText(deviceInfo, "DeviceName"))
         If queryNumber <> vbNullString Then
             If Not mRoundDeviceCache.Exists(queryNumber) Then
                 If Not pending.Exists(queryNumber) Then pending.Add queryNumber, deviceInfo
@@ -3538,7 +3589,7 @@ Private Function BuildRefreshSummaryText(ByVal result As Object) As String
         deviceNum = DecodeU("FF08,672A,77E5,7F16,53F7,FF09")
     End If
 
-    ' 记录顺序：设备、查询编号（仅 RDE 前缀规则生效时）、计量系统记录（管理编号、仪器名称）、
+    ' 记录顺序：设备、查询编号（仅前缀规则生效时）、计量系统记录（管理编号、仪器名称）、
     ' 数据来源，再按处理结果登记各项日期
     sb = DecodeU("8BBE,5907,FF1A") & deviceNum & "; " & _
         BuildQueryNumberText(result) & _
@@ -3689,8 +3740,10 @@ Private Function BuildDateContextText(ByVal result As Object) As String
     BuildDateContextText = text
 End Function
 
-' "查询编号：VMJ9GFUB（RDE 车载排放设备，按出厂编号前缀归为同一套）; "：
-' 只在查询编号与出厂编号不同（即 RDE 前缀规则生效）时出现，留痕说明这次查的不是原编号
+' "查询编号：VMJ9GFUB（RDE 车载排放设备，按出厂编号前缀归为同一套）; " 或
+' "查询编号：S2101234094000060（微粒计数分析仪，按出厂编号括号前部分查询）; "：
+' 只在查询编号与出厂编号不同（前缀规则生效）时出现，留痕说明这次查的不是原编号。
+' 说明按两串的关系重新判定，不另存规则标记，台账回放的旧结果也能写出正确说明。
 Private Function BuildQueryNumberText(ByVal result As Object) As String
     Dim queryNumber As String
 
@@ -3698,6 +3751,14 @@ Private Function BuildQueryNumberText(ByVal result As Object) As String
     queryNumber = CStr(result("QueryNumber"))
     If queryNumber = vbNullString Then Exit Function
     If StrComp(queryNumber, CStr(result("DeviceNumber")), vbBinaryCompare) = 0 Then Exit Function
+
+    If StrComp(ParticleCounterQueryNumber(CStr(result("DeviceNumber"))), queryNumber, _
+        vbBinaryCompare) = 0 Then
+        BuildQueryNumberText = DecodeU("67E5,8BE2,7F16,53F7,FF1A") & queryNumber & _
+            DecodeU("FF08,5FAE,7C92,8BA1,6570,5206,6790,4EEA,FF0C,6309,51FA,5382") & _
+            DecodeU("7F16,53F7,62EC,53F7,524D,90E8,5206,67E5,8BE2,FF09") & "; "
+        Exit Function
+    End If
 
     BuildQueryNumberText = DecodeU("67E5,8BE2,7F16,53F7,FF1A") & queryNumber & _
         DecodeU("FF08,0052,0044,0045,0020,8F66,8F7D,6392,653E,8BBE,5907,FF0C,6309,51FA,5382") & _

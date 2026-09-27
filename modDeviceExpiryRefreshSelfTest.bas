@@ -1662,6 +1662,57 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         "RDE 归组失败：记录须写明出厂编号、查询编号与失败原因，当前=" & summaryText
     CloseFixture fixtureWorkbook
 
+    ' ------- 测试 J：微粒计数分析仪只按出厂编号括号前的主体查询 ----------------
+    ' 现场记录单（2026-09-27）：“编号”列在出厂编号后用括号附注 CPC 编号，半角左括号配全角右括号
+    ' 的写法也有；计量系统登记的出厂编号只是括号前的主体。规则按设备名称生效、不限区段，
+    ' 其他设备即便带括号也原样送查。
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "S2101234094000060(CPC编号：C100184611）", "微粒计数分析仪", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "S2100772706000050（CPC编号：C100174904）", _
+        "微粒计数分析仪", DateSerial(2020, 2, 1)
+    AppendDeviceRow recordSheet, 4, "DEV-BALANCE(备注)", "电子天平", DateSerial(2020, 3, 1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-PN-CPC", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 3, _
+        "微粒计数分析仪：三台设备各查一次，当前 = " & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    AssertTest Not deviceRefreshResult, "微粒计数分析仪：全部更新有效后不应阻断"
+    AssertTest ExpiryValue(recordSheet, 2) = expectedNewDate And _
+        ExpiryValue(recordSheet, 3) = expectedNewDate, _
+        "微粒计数分析仪：两台都应写回查询到的有效期"
+    summaryText = CStr(resultSheet.Cells(5, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：S2101234094000060(CPC编号：C100184611）;", _
+        vbTextCompare) > 0, _
+        "微粒计数分析仪：记录须保留原出厂编号，当前=" & summaryText
+    AssertTest InStr(1, summaryText, "查询编号：S2101234094000060（微粒计数分析仪", _
+        vbTextCompare) > 0, _
+        "微粒计数分析仪：记录须写明按括号前主体查询，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "查询编号：S2100772706000050（微粒计数分析仪", _
+        vbTextCompare) > 0, _
+        "微粒计数分析仪：全角括号同样截取，当前=" & summaryText
+    summaryText = CStr(resultSheet.Cells(7, "H").Value2)
+    AssertTest InStr(1, summaryText, "设备：DEV-BALANCE(备注);", vbTextCompare) > 0 And _
+        InStr(1, summaryText, "查询编号", vbTextCompare) = 0, _
+        "非微粒计数分析仪带括号不得截取、不得出现查询编号，当前=" & summaryText
+
+    ' 只改括号里的 CPC 附注：查询编号不变，写回依据仍归同一台设备，不重新查询
+    recordSheet.Range("A2").Value2 = "S2101234094000060(CPC编号：C999999999）"
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-PN-CPC-2", _
+        testEndDate, outputRow, issueLog, issueCount)
+    AssertTest Not deviceRefreshResult, "微粒计数分析仪：只改 CPC 附注不应阻断"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "微粒计数分析仪：只改 CPC 附注不被误判为换设备，不应发起查询，当前=" & _
+        CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
+    CloseFixture fixtureWorkbook
+
     ' ------- 全部通过 ----------------
     modQueryAdapter.EnableRealAdapters
     RunDeviceExpiryRefreshSelfTests = "PASS"

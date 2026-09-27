@@ -5,8 +5,11 @@ Option Private Module
 ' 设备表扫描：记录单区段中“哪些单元格是有效期填写、扫描是否完整”的共享规则。
 ' 设备有效期自动更新（modDeviceExpiryRefresh）与记录单设备校准有效期检查
 ' （modEmissionReportCore）都调用本模块，二者之间不再互相调用校准规则。
-' 本模块对报告核心的依赖仅限通用工具：Unicode 解码、单元格显示文本、记录单标题
-' 归一化，以及日期词元抽取（ExtractDatesFromText / TryParseYearMonth）。
+' 本模块对报告核心的依赖仅限与校准无关的通用工具：Unicode 解码、单元格显示文本，
+' 以及日期词元抽取（ExtractDatesFromText / TryParseYearMonth）。记录单标题/表头
+' 文本归一化（NormalizeRecordTitleText）自议题 04 起由本模块独占——表头文本归一化
+' 归扫描模块所有，报告核心的记录单标题匹配改为调用本模块，扫描侧不再回调报告核心
+' 判定校准规则。
 ' Option Private Module：Public 过程只在本工程内可见，不出现在“宏”对话框里，
 ' 也不会成为工作表公式可调用的函数——强制预算耗尽夹具尤其不能被用户误运行。
 
@@ -36,6 +39,11 @@ Public Const EXPIRY_REJECT_NO_DATE_SEMANTIC As Long = 2   ' 没有命中任何�
 Public Const EXPIRY_REJECT_NO_EQUIPMENT_NAME As Long = 3  ' 行内无设备名，本就不参与判断
 Public Const EXPIRY_REJECT_PARSE_FAILED As Long = 4       ' 命中日期形态但月/日/整体非法
 Public Const EXPIRY_REJECT_YEAR_OUT_OF_WINDOW As Long = 5 ' 解析成功但年份超出判定窗
+
+' 区段扫描结果的事件类型（议题 04）。供有效期检查按事件分流登记；
+' 事件语义见 ScanRecordSectionValidityCandidates 的说明。
+Public Const SCAN_EVENT_CANDIDATE As String = "Candidate"
+Public Const SCAN_EVENT_WINDOW_TRUNCATED As String = "WindowTruncated"
 
 ' datePrecision 的取值：2=只精确到年月（有效期取当月最后一天），3=精确到日。
 Private Const EXPIRY_DATE_PRECISION_MONTH As Long = 2
@@ -173,8 +181,9 @@ Private Function CalibrationHeaderLabels() As Variant
 End Function
 
 ' 有效期表头的文本判定，供自动更新的区段扫描与设备表边界判定共用同一口径。
-' 本票是纯搬迁，沿用自动更新侧的现有口径（裸“有效期”无条件认作表头、认“有效到期”）；
-' 与有效期检查侧口径（报告核心 IsCalibrationValidityHeaderCell）的对齐属于议题 04/05。
+' 议题 03 是纯搬迁，沿用自动更新侧的现有口径（裸“有效期”无条件认作表头、认
+' “有效到期”）；有效期检查侧的识别（IsCalibrationValidityHeaderCell，见下文）
+' 议题 04 已一并迁入本模块，两套口径的统一归议题 05。
 Public Function IsCalibrationHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
@@ -201,8 +210,8 @@ Public Function IsCalibrationHeaderText( _
 End Function
 
 ' 表头文本归一化：去空白、全角冒号与逗号转半角，保留换行、不转小写。
-' 与报告核心 NormalizeRecordTitleText（去换行、去冒号、转小写）口径不同，
-' 本票沿用自动更新侧的现有口径，统一归议题 04/05。
+' 与有效期检查侧的 NormalizeRecordTitleText（去换行、去冒号、转小写）口径不同，
+' 本函数沿用自动更新侧的现有口径，统一归议题 05。
 Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
     Dim result As String
     result = Trim$(sourceText)
@@ -216,7 +225,8 @@ Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
 End Function
 
 ' 隐藏判定：合并区内任一行或列隐藏即视为隐藏（看整个合并区）。
-' 报告核心的同类判定只看锚点单元格，口径不同，名字也刻意区分；统一归议题 04/05。
+' 有效期检查侧的同类判定（ValidityAnchorHasHiddenRowsOrColumns，见下文）只看锚点
+' 单元格，口径不同，名字也刻意区分；自动更新侧的口径统一归议题 05。
 Public Function MergedAreaHasHiddenRowsOrColumns(ByVal target As Range) As Boolean
     Dim cell As Range
 
@@ -538,7 +548,7 @@ Private Function FindEquipmentNameHeaderColumn( _
     For c = searchFromColumn To 1 Step -1
         Set headerCell = ws.Cells(headerRow, c)
         If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-        If IsEquipmentNameHeaderText(modEmissionReportCore.NormalizeRecordTitleText( _
+        If IsEquipmentNameHeaderText(NormalizeRecordTitleText( _
             modEmissionReportCore.ReadCellDisplayText(headerCell))) Then
             FindEquipmentNameHeaderColumn = c
             Exit Function
@@ -605,12 +615,12 @@ Private Function IsEquipmentNameHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
     IsEquipmentNameHeaderText = _
-        (normalizedHeaderText = modEmissionReportCore.NormalizeRecordTitleText(U("540D,79F0"))) Or _
+        (normalizedHeaderText = NormalizeRecordTitleText(U("540D,79F0"))) Or _
         (InStr(1, normalizedHeaderText, _
-            modEmissionReportCore.NormalizeRecordTitleText(U("8BBE,5907,540D,79F0")), _
+            NormalizeRecordTitleText(U("8BBE,5907,540D,79F0")), _
             vbTextCompare) > 0) Or _
         (InStr(1, normalizedHeaderText, _
-            modEmissionReportCore.NormalizeRecordTitleText(U("4EEA,5668,540D,79F0")), _
+            NormalizeRecordTitleText(U("4EEA,5668,540D,79F0")), _
             vbTextCompare) > 0)
 End Function
 
@@ -836,4 +846,404 @@ End Function
 
 Private Function U(ByVal hexUnits As String) As String
     U = modEmissionReportCore.DecodeUnicodeText(hexUnits)
+End Function
+
+' 记录单标题/表头文本归一化（议题 04 自报告核心迁入，本模块独占）：去掉大小写、
+' 空白与冒号差异，供记录单标题匹配与有效期表头识别共用同一份实现。
+Public Function NormalizeRecordTitleText( _
+    ByVal valueText As String) As String
+
+    valueText = LCase$(Trim$(valueText))
+    valueText = Replace(valueText, " ", vbNullString)
+    valueText = Replace(valueText, ChrW$(&H3000), vbNullString)
+    valueText = Replace(valueText, ChrW$(&HA0), vbNullString)
+    valueText = Replace(valueText, vbCr, vbNullString)
+    valueText = Replace(valueText, vbLf, vbNullString)
+    valueText = Replace(valueText, vbTab, vbNullString)
+    valueText = Replace(valueText, ":", vbNullString)
+    valueText = Replace(valueText, U("FF1A"), vbNullString)
+
+    NormalizeRecordTitleText = valueText
+End Function
+
+' ---- 区段扫描结果（议题 04）----
+'
+' 有效期检查不再自己遍历区段：本模块回答“这个区段里有哪些有效期候选、各自判定结果、
+' 扫描是否完整、窗口是否截断”，调用方只保留自己的业务动作（按试验结束日期的过期
+' 判定与校对结果登记）。
+' 输入：记录单工作表、区段起止行。返回一个字典：
+'   "Complete"    扫描是否完整。扫描预算在任一环节耗尽即为 False，否则为 True；
+'   "HeaderCount" 识别到的有效期表头数（含因预算耗尽而中断遍历的那一个）；
+'   "Events"      按遍历顺序（表头本身、向右、向下，表头按区段遍历顺序）排列的事件：
+'     · SCAN_EVENT_CANDIDATE——一个有效期候选。ValueCell=值单元格（合并区锚点），
+'       HeaderCell=所属有效期表头（锚点），RejectReason=EXPIRY_REJECT_* 常量，
+'       ExpiryDate 只在 NONE / YEAR_OUT_OF_WINDOW 下有效（与
+'       TryGetCalibrationExpiryDateForValidation 的出参口径一致）；
+'     · SCAN_EVENT_WINDOW_TRUNCATED——首个扫描窗口截断的诊断。HeaderCell=截断表头
+'       （锚点），WindowLastRow=该表头解析出的窗口末行。每区段至多一条，出现时机与
+'       既有“窗口截断警告”的登记点一致（该表头右扫之后、下扫之前）。
+' 表头本身与向右的填写行号不大于表头行，本就不参与校准判断，不产出候选；窗口内其余
+' 候选只包含通过隐藏判定、落在区段与可打印范围内、属于某张设备表窗口的单元格。同一
+' 锚点的同一判定结果只产出一次，跨表头窗口重叠不再重复计数——每个判定原因每锚点至
+' 多一条，与登记侧的按格去重一致。四种拒绝原因照实产出候选：其中无日期语义与无设备
+' 名称两类按 CONTEXT.md 记录单设备校准有效期检查本就不参与校准判断，是否登记由
+' 消费方按口径决定；无效输入（错误值）在过滤阶段已排除，不产出候选。
+' 区段遍历、有效期表头识别（含设备上下文判定）、隐藏行列判定与可打印范围都按有效期
+' 检查侧的现有语义实现；表头识别原样迁自报告核心 IsCalibrationValidityHeaderCell，
+' 出具门槛判定在现有夹具上逐条不变。自动更新与共享窗口边界
+' （ResolveCalibrationScanWindow）仍用 IsCalibrationHeaderText 的自动更新侧口径，
+' 口径统一归议题 05。
+' 本过程只读：不写校对结果表、不弹窗、不修改记录单、不发起查询。
+' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），调用方静默跳过。
+
+Public Function ScanRecordSectionValidityCandidates( _
+    ByVal ws As Worksheet, _
+    ByVal startRow As Long, _
+    ByVal endRow As Long) As Object
+
+    Dim printableRange As Range
+    Dim sectionRange As Range
+    Dim currentCell As Range
+    Dim headerCell As Range
+    Dim seenHeaders As Object
+    Dim scanEvents As Collection
+    Dim reportedCandidates As Object
+    Dim parsedExpiryCache As Object
+    Dim result As Object
+    Dim headerCount As Long
+    Dim scanComplete As Boolean
+    Dim sectionLastCol As Long
+    Dim truncationReported As Boolean
+
+    Set printableRange = GetValiditySectionPrintableRange(ws)
+    If printableRange Is Nothing Then Exit Function
+
+    On Error Resume Next
+    Set sectionRange = Intersect( _
+        printableRange, ws.Rows(CStr(startRow) & ":" & CStr(endRow)))
+    On Error GoTo 0
+    If sectionRange Is Nothing Then Exit Function
+    sectionLastCol = sectionRange.Column + sectionRange.Columns.Count - 1
+
+    Set scanEvents = New Collection
+    Set seenHeaders = CreateObject("Scripting.Dictionary")
+    seenHeaders.CompareMode = vbTextCompare
+    Set reportedCandidates = CreateObject("Scripting.Dictionary")
+    reportedCandidates.CompareMode = vbTextCompare
+    Set parsedExpiryCache = CreateObject("Scripting.Dictionary")
+    parsedExpiryCache.CompareMode = vbTextCompare
+
+    ' seenHeaders 已经按合并锚点去重：未合并单元格的 key 与自身地址相同，
+    ' 合并区更是收敛到同一个锚点，再按单元格地址去重一次不会改变任何结果。
+    scanComplete = True
+    For Each currentCell In sectionRange.Cells
+        If IsCalibrationScanBudgetExpired() Then
+            scanComplete = False
+            Exit For
+        End If
+
+        Set headerCell = currentCell
+        If currentCell.MergeCells Then _
+            Set headerCell = currentCell.MergeArea.Cells(1, 1)
+
+        If Not seenHeaders.Exists(headerCell.Address(False, False)) Then
+            seenHeaders.Add headerCell.Address(False, False), True
+
+            If Not ValidityAnchorHasHiddenRowsOrColumns(headerCell) Then
+                If IsCalibrationValidityHeaderCell( _
+                    ws, headerCell, startRow, endRow) Then
+
+                    headerCount = headerCount + 1
+                    WalkValiditySectionHeader ws, headerCell, endRow, sectionLastCol, _
+                        scanEvents, reportedCandidates, parsedExpiryCache, _
+                        truncationReported, scanComplete
+                    If Not scanComplete Then Exit For
+                End If
+            End If
+        End If
+    Next currentCell
+
+    Set result = CreateObject("Scripting.Dictionary")
+    result.Add "Complete", scanComplete
+    result.Add "HeaderCount", headerCount
+    result.Add "Events", scanEvents
+    Set ScanRecordSectionValidityCandidates = result
+End Function
+
+' 单个有效期表头的窗口内遍历（议题 04 前身为报告核心 ScanCalibrationDatesFromHeader）：
+' 表头本身与向右的填写行号不大于表头行，本就不参与校准判断，只保留逐格预算检查，使
+' 扫描截断时机与现有实现一致；窗口截断诊断的产出点也保持在右扫之后、下扫之前。
+' 窗口解析沿用共享实现 ResolveCalibrationScanWindow，语义不变。
+Private Sub WalkValiditySectionHeader( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal sectionEndRow As Long, _
+    ByVal sectionLastCol As Long, _
+    ByVal scanEvents As Collection, _
+    ByVal reportedCandidates As Object, _
+    ByVal parsedExpiryCache As Object, _
+    ByRef truncationReported As Boolean, _
+    ByRef scanComplete As Boolean)
+
+    Dim firstCol As Long
+    Dim lastCol As Long
+    Dim scanLastRow As Long
+    Dim scanLastCol As Long
+    Dim headerWindowTruncated As Boolean
+    Dim windowTimedOut As Boolean
+    Dim r As Long
+    Dim c As Long
+
+    firstCol = expiryHeaderCell.Column
+    lastCol = expiryHeaderCell.Column
+    If expiryHeaderCell.MergeCells Then
+        firstCol = expiryHeaderCell.MergeArea.Column
+        lastCol = expiryHeaderCell.MergeArea.Column + _
+            expiryHeaderCell.MergeArea.Columns.Count - 1
+    End If
+
+    If IsCalibrationScanBudgetExpired() Then
+        scanComplete = False
+        Exit Sub
+    End If
+
+    ResolveCalibrationScanWindow ws, expiryHeaderCell, sectionEndRow, sectionLastCol, _
+        scanLastRow, scanLastCol, headerWindowTruncated, windowTimedOut
+    If windowTimedOut Then
+        scanComplete = False
+        Exit Sub
+    End If
+
+    ' 右扫：表头行右侧窗口内的填写行号不大于表头行，本就不参与校准判断，
+    ' 只保留逐格预算检查，维持截断时机与现有实现一致。
+    For c = lastCol + 1 To scanLastCol
+        If IsCalibrationScanBudgetExpired() Then
+            scanComplete = False
+            Exit Sub
+        End If
+    Next c
+
+    If headerWindowTruncated And Not truncationReported Then
+        scanEvents.Add BuildValidityTruncationEvent(expiryHeaderCell, scanLastRow)
+        truncationReported = True
+    End If
+
+    For r = expiryHeaderCell.Row + 1 To scanLastRow
+        For c = firstCol To lastCol
+            If IsCalibrationScanBudgetExpired() Then
+                scanComplete = False
+                Exit Sub
+            End If
+            AppendValiditySectionCandidate ws, expiryHeaderCell, ws.Cells(r, c), _
+                scanEvents, reportedCandidates, parsedExpiryCache
+        Next c
+    Next r
+End Sub
+
+' 窗口内的一个单元格：按有效期检查侧的现有过滤顺序（隐藏→错误值→行号不大于表头行）
+' 过滤后交给共享的单元格判定，按（锚点，判定结果）去重产出候选。
+Private Sub AppendValiditySectionCandidate( _
+    ByVal ws As Worksheet, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal candidateCell As Range, _
+    ByVal scanEvents As Collection, _
+    ByVal reportedCandidates As Object, _
+    ByVal parsedExpiryCache As Object)
+
+    Dim valueCell As Range
+    Dim expiryDate As Date
+    Dim rejectReason As Long
+    Dim candidateKey As String
+
+    Set valueCell = candidateCell
+    If candidateCell.MergeCells Then _
+        Set valueCell = candidateCell.MergeArea.Cells(1, 1)
+
+    If ValidityAnchorHasHiddenRowsOrColumns(valueCell) Then Exit Sub
+    If IsError(valueCell.Value) Then Exit Sub
+    If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
+
+    If Not TryGetCalibrationExpiryDateForValidationCached( _
+        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache) Then
+
+        ' 四种拒绝原因照实产出候选；是否登记、如何提示由消费方按口径决定
+        ' （无日期语义与无设备名称两类不参与校准判断，登记侧应维持静默）。
+        TryAddValidityCandidate scanEvents, reportedCandidates, _
+            valueCell, expiryHeaderCell, rejectReason, expiryDate
+        Exit Sub
+    End If
+
+    ' 成功候选跨表头去重：同一锚点只由第一个认出它的表头产出一次。
+    TryAddValidityCandidate scanEvents, reportedCandidates, _
+        valueCell, expiryHeaderCell, EXPIRY_REJECT_NONE, expiryDate
+End Sub
+
+' 按（锚点，判定结果）去重产出候选：同一值单元格在同一原因下只产出一次，
+' 跨表头窗口重叠不再重复。
+Private Sub TryAddValidityCandidate( _
+    ByVal scanEvents As Collection, _
+    ByVal reportedCandidates As Object, _
+    ByVal valueCell As Range, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal rejectReason As Long, _
+    ByVal expiryDate As Date)
+
+    Dim candidateKey As String
+    candidateKey = valueCell.Address(False, False) & "|" & CStr(rejectReason)
+    If reportedCandidates.Exists(candidateKey) Then Exit Sub
+    reportedCandidates.Add candidateKey, True
+    scanEvents.Add BuildValidityCandidateEvent( _
+        valueCell, expiryHeaderCell, rejectReason, expiryDate)
+End Sub
+
+Private Function BuildValidityCandidateEvent( _
+    ByVal valueCell As Range, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal rejectReason As Long, _
+    ByVal expiryDate As Date) As Object
+
+    Dim item As Object
+    Set item = CreateObject("Scripting.Dictionary")
+    item.Add "Event", SCAN_EVENT_CANDIDATE
+    item.Add "ValueCell", valueCell
+    item.Add "HeaderCell", expiryHeaderCell
+    item.Add "RejectReason", rejectReason
+    item.Add "ExpiryDate", expiryDate
+    Set BuildValidityCandidateEvent = item
+End Function
+
+Private Function BuildValidityTruncationEvent( _
+    ByVal expiryHeaderCell As Range, _
+    ByVal windowLastRow As Long) As Object
+
+    Dim item As Object
+    Set item = CreateObject("Scripting.Dictionary")
+    item.Add "Event", SCAN_EVENT_WINDOW_TRUNCATED
+    item.Add "HeaderCell", expiryHeaderCell
+    item.Add "WindowLastRow", windowLastRow
+    Set BuildValidityTruncationEvent = item
+End Function
+
+' 有效期检查侧的隐藏判定口径（原报告核心 AreaHasHiddenRowsOrColumns 在校准路径上的
+' 用法）：只看单元格（合并区锚点）所在行列是否隐藏。与 MergedAreaHasHiddenRowsOrColumns
+' （自动更新侧，看整个合并区）刻意区分；自动更新侧的口径统一归议题 05。
+Private Function ValidityAnchorHasHiddenRowsOrColumns( _
+    ByVal anchorCell As Range) As Boolean
+
+    ValidityAnchorHasHiddenRowsOrColumns = _
+        anchorCell.EntireRow.Hidden Or anchorCell.EntireColumn.Hidden
+End Function
+
+' 有效期检查侧的可打印范围口径（原报告核心 GetPrintableSearchRange →
+' GetEffectiveReportOutputRange）：PageSetup.PrintArea，未设置时用 UsedRange；
+' 工作表不可见时返回 Nothing，调用方对整个区段静默跳过。
+Private Function GetValiditySectionPrintableRange(ByVal ws As Worksheet) As Range
+
+    Dim printAreaText As String
+    Dim outputRange As Range
+
+    If ws Is Nothing Then Exit Function
+    If ws.Visible <> xlSheetVisible Then Exit Function
+
+    On Error GoTo InvalidOutputRange
+
+    printAreaText = Trim$(ws.PageSetup.PrintArea)
+    If printAreaText <> vbNullString Then
+        Set outputRange = ws.Range(printAreaText)
+    End If
+
+    ' When no explicit PrintArea is configured, Excel prints the used range.
+    ' Treat that as the effective Page Layout output area.
+    If outputRange Is Nothing Then Set outputRange = ws.UsedRange
+    If outputRange Is Nothing Then Exit Function
+    Set GetValiditySectionPrintableRange = outputRange
+    Exit Function
+
+InvalidOutputRange:
+    Set GetValiditySectionPrintableRange = Nothing
+End Function
+
+' 有效期检查侧的表头识别（议题 04 原样迁自报告核心 IsCalibrationValidityHeaderCell）：
+' 归一化用本模块 NormalizeRecordTitleText（去换行、去冒号、转小写）；裸“有效期 /
+' 有效日期 / 到期日期”必须周边有设备上下文才认作表头。自动更新侧与共享窗口边界用的
+' IsCalibrationHeaderText 是另一套口径，统一归议题 05。
+Public Function IsCalibrationValidityHeaderCell( _
+    ByVal ws As Worksheet, _
+    ByVal headerCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long) As Boolean
+
+    Dim headerText As String
+    Dim normalizedText As String
+
+    If IsError(headerCell.Value2) Then Exit Function
+    headerText = CStr(headerCell.Value2)
+    normalizedText = NormalizeRecordTitleText(headerText)
+    If normalizedText = vbNullString Then Exit Function
+
+    If (InStr(1, normalizedText, U("6821,51C6"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("6548,51C6"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("68C0,5B9A"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("8BA1,91CF"), vbTextCompare) > 0) And _
+       (InStr(1, normalizedText, U("6709,6548"), vbTextCompare) > 0 Or _
+        InStr(1, normalizedText, U("5230,671F"), vbTextCompare) > 0) Then
+
+        IsCalibrationValidityHeaderCell = True
+        Exit Function
+    End If
+
+    If InStr(1, normalizedText, U("6709,6548,671F"), vbTextCompare) > 0 Or _
+       InStr(1, normalizedText, U("6709,6548,65E5,671F"), vbTextCompare) > 0 Or _
+       InStr(1, normalizedText, U("5230,671F,65E5,671F"), vbTextCompare) > 0 Then
+
+        IsCalibrationValidityHeaderCell = _
+            CalibrationHeaderHasEquipmentContext( _
+                ws, headerCell, sectionStartRow, sectionEndRow)
+    End If
+End Function
+
+Private Function CalibrationHeaderHasEquipmentContext( _
+    ByVal ws As Worksheet, _
+    ByVal headerCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long) As Boolean
+
+    Dim firstRow As Long
+    Dim lastRow As Long
+    Dim firstCol As Long
+    Dim lastCol As Long
+    Dim r As Long
+    Dim c As Long
+    Dim contextText As String
+
+    firstRow = headerCell.Row - 2
+    If firstRow < sectionStartRow Then firstRow = sectionStartRow
+    lastRow = headerCell.Row + 2
+    If lastRow > sectionEndRow Then lastRow = sectionEndRow
+
+    firstCol = headerCell.Column - 8
+    If firstCol < 1 Then firstCol = 1
+    lastCol = headerCell.Column + 8
+    If lastCol > ws.Columns.Count Then lastCol = ws.Columns.Count
+
+    For r = firstRow To lastRow
+        For c = firstCol To lastCol
+            If Not IsError(ws.Cells(r, c).Value2) Then
+                contextText = NormalizeRecordTitleText( _
+                    CStr(ws.Cells(r, c).Value2))
+
+                If InStr(1, contextText, U("8BBE,5907"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("4EEA,5668"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("8BA1,91CF,5668,5177"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("6D4B,91CF,8BBE,5907"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("8BD5,9A8C,8BBE,5907"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("6821,51C6"), vbTextCompare) > 0 Or _
+                   InStr(1, contextText, U("68C0,5B9A"), vbTextCompare) > 0 Then
+
+                    CalibrationHeaderHasEquipmentContext = True
+                    Exit Function
+                End If
+            End If
+        Next c
+    Next r
 End Function

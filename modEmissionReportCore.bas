@@ -7853,9 +7853,8 @@ Public Sub ScanCalibrationValidityInRecordSection( _
                     "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
                     recordWs.Name & "!" & _
                         scanEvent("HeaderCell").Address(False, False), _
-                    "DOWN_ROWS=" & CStr( _
-                        modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-                        "; SCAN_LAST_ROW=" & CStr(scanEvent("WindowLastRow")), 1, _
+                    modEquipmentTableScan.FormatScanWindowDiagnostic( _
+                        CLng(scanEvent("WindowLastRow"))), 1, _
                     U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
                     issueLog, issueCount
             Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE

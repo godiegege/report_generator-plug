@@ -4,7 +4,8 @@
 
 对报告校对人员可见的变化（均与有效期检查的既有判定对齐）：
 - 表头在单元格内换行（如“有效↵期”）的设备表，过期设备现在会被自动更新；
-- 带冒号的有效期表头（如“校准有效期：”）现在会被自动更新识别；
+- 带冒号的有效期表头（如“校准有效期：”）现在会被自动更新识别；（实施更正：“校准有效期：”
+  在 04 上自动更新本就识别，真正分叉的是冒号断开关键词的写法，如“有效：期”，见评论）
 - 缺少设备上下文的裸“有效期”类文本（如附注）不再触发查询或写回；
 - 不含“校准/检定”的单独“有效到期”表头不再触发自动更新。
 
@@ -37,9 +38,9 @@
 - 连带对齐（同一口径的其余消费点，否则会出现新的分叉）：
   - 设备列定位 `ResolveSectionHeaders`：可打印范围改用扫描模块；有效期表头（并排设备表的
     切分标记）改用 `IsCalibrationValidityHeaderCell` + 锚点隐藏判定，名称列改用扫描模块的
-    名称列口径 `IsEquipmentNameHeaderCellText`。编号列仍用原归一化与整合并区隐藏判定，
-    设备编号读取不变。不对齐切分标记时，换行表头在左、并排右表的过期设备会越界读到左表
-    编号——新增回归用例 `AssertNewlineHeaderSideBySideRefresh`，已用“切分改回旧口径”的
+    名称列口径 `IsEquipmentNameHeaderRawText`。编号列表头本身仍用原归一化与整合并区隐藏
+    判定；但并排表的列界随切分标记变化，取哪一列编号会随之改变（修正，见下方审查修复）。
+    不对齐切分标记时，换行表头在左、并排右表的过期设备会越界读到左表编号——新增回归用例 `AssertNewlineHeaderSideBySideRefresh`，已用“切分改回旧口径”的
     临时副本实测：该用例失败（右表未按本表编号写回），恢复后通过。
   - 台账复判 `IsCellInProofreadScope` / `AppendSharedWrittenCellVerdicts`：范围与隐藏判定
     改用扫描模块（锚点口径），与扫描结果的取舍一致。
@@ -59,3 +60,29 @@
   （自动更新消费扫描结果时重新套用旧表头口径，一致性 11 失败）；Full 14/14 PASS
   （含 `RunAllDeviceExpiryTests`、多车设备有效期、多车报告、校对缓存、凭据、桥接脚本与
   进程、报告包、外部数据源、公式输出），无意外弹窗。待 Codex Review。
+- 2026-09-27 审查修复（Standards / Spec 两轴审查，基点 eaa8a10）：
+  - 截断诊断串抽到扫描模块 `FormatScanWindowDiagnostic`，有效期检查与自动更新共用
+    （原先两处各拼一次）；基线 08 的字面期望未变。
+  - `IsEquipmentNameHeaderCellText` 改名 `IsEquipmentNameHeaderRawText`（入参是未归一化
+    文本，不是单元格）。
+  - 注释更正：`ResolveSectionHeaders` 不再声称“设备编号读取不变”——编号列表头口径不变，
+    但并排表列界随切分标记对齐而变，取哪列编号、名称列认不认换行写法都会随之改变（修正）；
+    扫描模块注释去掉夹具地址与中英混写；运行器变异体注释改为如实说明“只模拟收窄一侧”，
+    放宽一侧由一致性 14、15 的改造前红灯证明；运行器里过时的“保持 ASCII”注释改掉。
+  - 票据正文“校准有效期：”一条加了实施更正注记。
+  - 审查提出、经核实后不改（记录在此）：
+    - 台账复判范围改用 `GetSectionPrintableRange` 后，工作表隐藏或打印区无效时返回
+      Nothing、复判整段不做。生产流程定位记录单标题（`CollectRecordFormTitleCells`）用的是
+      同口径的 `GetEffectiveReportOutputRange`，这两种情况下根本不会进入自动更新，因此不存在
+      丢阻断的生产路径。
+    - 台账复判 `IsLedgerEntryDeviceUnchanged` 不重新判断 `HeaderRef` 是否仍被扫描认作有效期
+      表头：旧口径（“有效到期”、缺上下文的裸“有效期”）下写回过的单元格仍会按台账复判、可能
+      阻断。方向是多判不漏判，且台账逻辑按 spec 不在本票范围，交议题 06 评估。
+    - 截断诊断的产出点现为该表头右扫之后（与有效期检查一致）；预算恰在右扫中耗尽时自动更新
+      只报“扫描未完成”、不再同时报截断，影响可忽略。
+    - `IsCalibrationHeaderText` / `NormalizeScanHeaderText` 名称易误导、事件字典用字符串键、
+      `CollectExpiredFromCandidate` 参数多：前者交议题 06 收口改名，后两者为既有设计。
+  - 修复后 Excel 实际执行：编译探针 COMPILE OK；Mutation 两个变异体均被杀死、恢复后 PASS
+    （含 Focused 4/4）；Full 第一次 13/14，`RunEmbeddedBridgeScriptSelfTests` 失败（“批量请求
+    未返回 results 根节点”，与议题 04 记录的桥进程偶发同一现象，本票未改桥接代码），重跑
+    Full 14/14 PASS。待 Codex Review。

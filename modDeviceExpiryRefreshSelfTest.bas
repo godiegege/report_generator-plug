@@ -2004,7 +2004,8 @@ Private Sub AssertNewlineHeaderSideBySideRefresh()
     AssertTest queryCount = 1, "换行表头并排表：应只查询右表设备一次，实际 " & CStr(queryCount)
     AssertTest rightExpiry = DateAdd("yyyy", 1, Date), _
         "换行表头并排表：右表设备应按本表编号写回，实际 " & Format$(rightExpiry, "yyyy-mm-dd")
-    AssertTest leftExpiry = DateSerial(2027, 1, 1), "换行表头并排表：左表未过期设备不应改动"
+    AssertTest leftExpiry = DateSerial(2027, 1, 1), _
+        "换行表头并排表：左表未过期设备不应改动，实际 " & Format$(leftExpiry, "yyyy-mm-dd")
 End Sub
 
 ' 受保护写回夹具：第 2 行有效期单元格解锁，其余保持默认锁定

@@ -147,12 +147,14 @@ public class Issue05Window {
                 anchor = '    normalizedText = NormalizeValidityHeaderText(headerText)'
                 insert = "    Exit Function 'ISSUE05_MUTATION"
                 entry = 'RunCalibrationValidityBaselineSelfTests'
-                # Chinese case-name prefix of baseline case 01, escaped to keep this file ASCII.
+                # 基线 01 的中文用例名前缀，以 \u 转义写出，正则不依赖本文件的编码。
                 failure = '^FAIL:.*\u57FA\u7EBF 01\uFF1A'
             },
             @{
-                # 自动更新在消费扫描结果时重新套用旧的表头口径（保留换行的归一化 +
-                # 无条件认裸“有效期”），两条路径的识别集合随之分叉。
+                # 自动更新在消费扫描结果时重新套用旧的表头口径（保留换行的归一化），
+                # 过滤掉旧口径不认的表头下的候选。插入行只能收窄、不能新增候选，所以只
+                # 模拟收窄一侧的分叉（换行表头被漏认）；放宽一侧（裸“有效期”、“有效到期”）
+                # 由一致性 14、15 在 04 代码上的红灯证明。
                 name = 'refresh-header-divergence'; module = 'modDeviceExpiryRefresh'
                 anchor = 'Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE'
                 insert = '                If Not modEquipmentTableScan.IsCalibrationHeaderText(' +
@@ -160,7 +162,7 @@ public class Issue05Window {
                     'CStr(scanEvent("HeaderCell").Value2))) Then ' +
                     'scanEvent("RejectReason") = -1 ''ISSUE05_MUTATION'
                 entry = 'RunCalibrationValidityParitySelfTests'
-                # Chinese case-name prefix of parity case 11, escaped to keep this file ASCII.
+                # 一致性 11 的中文用例名前缀，以 \u 转义写出，正则不依赖本文件的编码。
                 failure = '^FAIL:.*\u4E00\u81F4\u6027 11\uFF1A'
             }
         )

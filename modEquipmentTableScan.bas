@@ -184,7 +184,8 @@ End Function
 ' 设备表边界的“下一张表”文本判定，只由 ResolveCalibrationScanWindow 使用，且须配合
 ' 同行左侧名称列（CalibrationHeaderHasNameColumn）才开新表。它不是有效期表头识别：
 ' 区段扫描认哪些表头，唯一口径是 IsCalibrationValidityHeaderCell（议题 05 起自动更新
-' 也不再用本函数认表头）。窗口是两条路径共用的实现，按 spec 语义不变，因此保留原口径。
+' 也不再用本函数认表头）。窗口是两条路径共用的实现，规格说明要求其语义不变，因此保留
+' 原口径。名称易与有效期表头识别混淆，改名留给收口议题 06。
 Public Function IsCalibrationHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
@@ -611,10 +612,10 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
 End Function
 
 ' 名称列表头口径（归一化用本模块 NormalizeValidityHeaderText，去换行、去冒号）。
-' 自动更新读取设备名称、切分并排设备表时经 IsEquipmentNameHeaderCellText 共用本口径
-' （议题 05），不再保留一份保留换行的私有副本。
-Public Function IsEquipmentNameHeaderCellText(ByVal headerText As String) As Boolean
-    IsEquipmentNameHeaderCellText = _
+' 自动更新读取设备名称、切分并排设备表时经 IsEquipmentNameHeaderRawText（入参为未归一化
+' 的单元格文本）共用本口径（议题 05），不再保留一份保留换行的私有副本。
+Public Function IsEquipmentNameHeaderRawText(ByVal headerText As String) As Boolean
+    IsEquipmentNameHeaderRawText = _
         IsEquipmentNameHeaderText(NormalizeValidityHeaderText(headerText))
 End Function
 
@@ -1145,9 +1146,17 @@ Private Function BuildValidityTruncationEvent( _
     Set BuildValidityTruncationEvent = item
 End Function
 
+' 窗口截断诊断串（DOWN_ROWS 常量 + 截断表头的实际窗口末行）。有效期检查与自动更新登记
+' 同一串，文案只在这里改；截断只由下行上限触发，因此不输出 RIGHT_COLS。
+Public Function FormatScanWindowDiagnostic(ByVal windowLastRow As Long) As String
+    FormatScanWindowDiagnostic = _
+        "DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+        "; SCAN_LAST_ROW=" & CStr(windowLastRow)
+End Function
+
 ' 区段扫描的隐藏判定（取有效期检查侧口径，原报告核心 AreaHasHiddenRowsOrColumns 在
-' 校准路径上的用法）：只看单元格（合并区锚点）所在行列是否隐藏。合并表头 C3:D3 只隐藏
-' D 列时照常识别。议题 05 起自动更新同样消费区段扫描结果，台账复判与并排设备表切分
+' 校准路径上的用法）：只看单元格（合并区锚点）所在行列是否隐藏，合并表头只隐藏非锚点列
+' 时照常识别。议题 05 起自动更新同样消费区段扫描结果，台账复判与并排设备表切分
 ' 也用这一判定，与扫描结果的取舍一致。与 MergedAreaHasHiddenRowsOrColumns（看整个
 ' 合并区，只剩窗口边界与设备编号/名称列定位在用）刻意区分。
 Public Function AnchorHasHiddenRowsOrColumns( _

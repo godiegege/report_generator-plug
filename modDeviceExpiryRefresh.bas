@@ -2097,9 +2097,10 @@ Private Function ResolveSectionHeaders( _
         On Error GoTo 0
     End If
 
-    ' 编号列沿用原有的归一化与隐藏口径（设备编号读取不变）。名称列与有效期表头改用
-    ' 扫描模块的口径（议题 05）：有效期表头是并排设备表的切分标记，必须与区段扫描
-    ' 认出的表头是同一批——否则换行表头下的设备会越过表界读到隔壁表的编号列。
+    ' 编号列表头本身沿用原有的归一化与隐藏口径。名称列与有效期表头改用扫描模块的口径
+    ' （议题 05）：有效期表头是并排设备表的切分标记，必须与区段扫描认出的表头是同一批——
+    ' 否则换行表头所在表的旁边那张表会失去表界，其设备越界读到隔壁表的编号列。因此并排表
+    ' 里取哪一列编号会随之变化（这是修正），名称列新认换行写法也会改变记录里的设备名称。
     If Not sectionRange Is Nothing Then
         For Each currentCell In sectionRange.Cells
             If Not IsError(currentCell.Value2) Then
@@ -2113,7 +2114,7 @@ Private Function ResolveSectionHeaders( _
                             numberHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, rank)
                         End If
-                    ElseIf modEquipmentTableScan.IsEquipmentNameHeaderCellText(headerText) Then
+                    ElseIf modEquipmentTableScan.IsEquipmentNameHeaderRawText(headerText) Then
                         If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
                             currentCell) Then
                             nameHeaders.Add Array( _
@@ -2614,10 +2615,9 @@ Private Function CollectExpiredDevicesInSection( _
                 ' 末行，光有 DOWN_ROWS 这个常量定位不到是哪张表被截断。
                 scanWindowTruncated = True
                 scanWindowDiagnostic = "HEADER=" & _
-                    scanEvent("HeaderCell").Address(False, False) & _
-                    "; DOWN_ROWS=" & _
-                    CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-                    "; SCAN_LAST_ROW=" & CStr(scanEvent("WindowLastRow"))
+                    scanEvent("HeaderCell").Address(False, False) & "; " & _
+                    modEquipmentTableScan.FormatScanWindowDiagnostic( _
+                        CLng(scanEvent("WindowLastRow")))
             Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE
                 If CLng(scanEvent("RejectReason")) = _
                    modEquipmentTableScan.EXPIRY_REJECT_NONE Then

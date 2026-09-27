@@ -156,8 +156,8 @@ Public Sub ResolveCalibrationScanWindow( _
                     If IsCalibrationExpiryScanCandidate( _
                         ws, headerCell, valueCell) Then
                         lastEquipmentRow = valueCell.Row
-                    ElseIf IsCalibrationHeaderText( _
-                        NormalizeScanHeaderText(SafeReadCellText(valueCell))) Then
+                    ElseIf IsNextTableHeaderText( _
+                        NormalizeLayoutHeaderText(SafeReadCellText(valueCell))) Then
                         If CalibrationHeaderHasNameColumn( _
                             ws, valueCell) Then GoTo BoundaryFound
                     End If
@@ -171,9 +171,9 @@ BoundaryFound:
     If lastEquipmentRow < scanLastRow Then scanLastRow = lastEquipmentRow
 End Sub
 
-' ---- 有效期表头标签 ----
-Private Function CalibrationHeaderLabels() As Variant
-    CalibrationHeaderLabels = Array( _
+' ---- 设备表边界的“下一张表”标签（不是有效期表头识别口径）----
+Private Function NextTableHeaderLabels() As Variant
+    NextTableHeaderLabels = Array( _
         U("6709,6548,671F"), _
         U("6709,6548,65E5,671F"), _
         U("6821,51C6,6709,6548,671F"), _
@@ -185,8 +185,8 @@ End Function
 ' 同行左侧名称列（CalibrationHeaderHasNameColumn）才开新表。它不是有效期表头识别：
 ' 区段扫描认哪些表头，唯一口径是 IsCalibrationValidityHeaderCell（议题 05 起自动更新
 ' 也不再用本函数认表头）。窗口是两条路径共用的实现，规格说明要求其语义不变，因此保留
-' 原口径。名称易与有效期表头识别混淆，改名留给收口议题 06。
-Public Function IsCalibrationHeaderText( _
+' 原口径。议题 06 起以“下一张表”命名，免得与有效期表头识别混淆。
+Public Function IsNextTableHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
     Dim labels As Variant
@@ -194,10 +194,10 @@ Public Function IsCalibrationHeaderText( _
 
     If normalizedHeaderText = vbNullString Then Exit Function
 
-    labels = CalibrationHeaderLabels()
+    labels = NextTableHeaderLabels()
     For i = LBound(labels) To UBound(labels)
         If InStr(1, normalizedHeaderText, CStr(labels(i)), vbTextCompare) > 0 Then
-            IsCalibrationHeaderText = True
+            IsNextTableHeaderText = True
             Exit Function
         End If
     Next i
@@ -207,14 +207,15 @@ Public Function IsCalibrationHeaderText( _
         InStr(1, normalizedHeaderText, U("68C0,5B9A"), vbTextCompare) > 0) And _
        (InStr(1, normalizedHeaderText, U("6709,6548"), vbTextCompare) > 0 Or _
         InStr(1, normalizedHeaderText, U("5230,671F"), vbTextCompare) > 0) Then
-        IsCalibrationHeaderText = True
+        IsNextTableHeaderText = True
     End If
 End Function
 
 ' 表头文本归一化：去空白、全角冒号与逗号转半角，保留换行、不转小写。
 ' 只服务窗口边界的“下一张表”判定与自动更新的设备编号列定位（编号读取口径不变）；
 ' 有效期表头与名称列的识别一律用 NormalizeValidityHeaderText（去换行、去冒号、转小写）。
-Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
+' 议题 06 起以“版式”命名：它服务的是设备表版式定位，不是区段扫描口径。
+Public Function NormalizeLayoutHeaderText(ByVal sourceText As String) As String
     Dim result As String
     result = Trim$(sourceText)
     result = Replace(result, " ", vbNullString)
@@ -223,7 +224,7 @@ Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
     result = Replace(result, ChrW$(&H3000), vbNullString)
     result = Replace(result, ChrW$(&HFF1A), ":")
     result = Replace(result, ChrW$(&HFF0C), ",")
-    NormalizeScanHeaderText = result
+    NormalizeLayoutHeaderText = result
 End Function
 
 ' 隐藏判定：合并区内任一行或列隐藏即视为隐藏（看整个合并区）。
@@ -857,8 +858,9 @@ Private Function U(ByVal hexUnits As String) As String
 End Function
 
 ' 有效期检查侧的表头文本归一化（议题 04）：去掉大小写、空白、换行与冒号差异，
-' 语义与报告核心 NormalizeRecordTitleText 逐字一致。报告核心那份只服务记录单标题匹配
-' 等非校准用途，按议题 04 保持原样；有效期表头识别由本模块私有实现，不再回调报告核心。
+' 语义与报告核心 NormalizeRecordTitleText 逐字一致。两份刻意各自保留（议题 06 定）：
+' 报告核心那份只服务记录单标题匹配等非校准用途，本份是有效期表头识别口径的一部分。
+' 任一侧因自身用途调整时不得牵动另一侧，校准代码也不得改回调用报告核心那份。
 Private Function NormalizeValidityHeaderText( _
     ByVal valueText As String) As String
 
@@ -903,7 +905,7 @@ End Function
 ' 检查侧的现有语义实现；表头识别原样迁自报告核心 IsCalibrationValidityHeaderCell，
 ' 出具门槛判定在现有夹具上逐条不变。议题 05 起自动更新也消费本结果，两条路径对同一
 ' 区段认出同一批有效期单元格。共享窗口边界（ResolveCalibrationScanWindow）的“下一张
-' 表”判定仍用 IsCalibrationHeaderText + 名称列，窗口语义不变。
+' 表”判定仍用 IsNextTableHeaderText + 名称列，窗口语义不变。
 ' 本过程只读：不写校对结果表、不弹窗、不修改记录单、不发起查询。
 ' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），调用方静默跳过。
 
@@ -981,7 +983,7 @@ Public Function ScanRecordSectionValidityCandidates( _
     Set ScanRecordSectionValidityCandidates = result
 End Function
 
-' 单个有效期表头的窗口内遍历（议题 04 前身为报告核心 ScanCalibrationDatesFromHeader）：
+' 单个有效期表头的窗口内遍历（议题 04 迁自报告核心原有的逐表头遍历）：
 ' 表头本身与向右的填写行号不大于表头行，本就不参与校准判断，只保留逐格预算检查，使
 ' 扫描截断时机与现有实现一致；窗口截断诊断的产出点也保持在右扫之后、下扫之前。
 ' 窗口解析沿用共享实现 ResolveCalibrationScanWindow，语义不变。
@@ -1158,7 +1160,9 @@ End Function
 ' 校准路径上的用法）：只看单元格（合并区锚点）所在行列是否隐藏，合并表头只隐藏非锚点列
 ' 时照常识别。议题 05 起自动更新同样消费区段扫描结果，台账复判与并排设备表切分
 ' 也用这一判定，与扫描结果的取舍一致。与 MergedAreaHasHiddenRowsOrColumns（看整个
-' 合并区，只剩窗口边界与设备编号/名称列定位在用）刻意区分。
+' 合并区，只剩窗口边界与设备编号/名称列定位在用）刻意区分。报告核心的
+' AreaHasHiddenRowsOrColumns 只服务报告编号、VIN、记录单标题等非校准定位，两份各自
+' 保留（议题 06 定）。
 Public Function AnchorHasHiddenRowsOrColumns( _
     ByVal anchorCell As Range) As Boolean
 
@@ -1169,7 +1173,9 @@ End Function
 ' 区段扫描的可打印范围（取有效期检查侧口径，原报告核心 GetPrintableSearchRange →
 ' GetEffectiveReportOutputRange）：PageSetup.PrintArea，未设置时用 UsedRange；
 ' 工作表不可见或打印区无效时返回 Nothing，调用方对整个区段静默跳过。
-' 自动更新的设备列定位与台账复判取同一范围，不另留私有实现（议题 05）。
+' 自动更新的设备列定位与台账复判取同一范围，不另留私有实现（议题 05）。报告核心的
+' GetEffectiveReportOutputRange 服务报告输出、记录单标题与区段边界定位等非校准用途，
+' 口径相同但两份各自保留（议题 06 定），校准扫描不得改回调用它。
 Public Function GetSectionPrintableRange(ByVal ws As Worksheet) As Range
 
     Dim printAreaText As String
@@ -1199,7 +1205,7 @@ End Function
 ' 归一化用本模块 NormalizeValidityHeaderText（去换行、去冒号、转小写）；裸“有效期 /
 ' 有效日期 / 到期日期”必须周边有设备上下文才认作表头。议题 05 起这是有效期表头的唯一
 ' 识别口径：区段扫描、自动更新切分并排设备表都用它。窗口边界的“下一张表”判定
-' （IsCalibrationHeaderText + 名称列）是另一回事，见 ResolveCalibrationScanWindow。
+' （IsNextTableHeaderText + 名称列）是另一回事，见 ResolveCalibrationScanWindow。
 Public Function IsCalibrationValidityHeaderCell( _
     ByVal ws As Worksheet, _
     ByVal headerCell As Range, _

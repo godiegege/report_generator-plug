@@ -726,7 +726,8 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A dash-joined range must still take the last date."
 
     ' 2026-09-19 收尾（议题 03）：无设备名的行无论填的是非法日期还是越窗日期，
-    ' 都按 CONTEXT.md L22 不参与校准判断，拒绝原因必须是同一个 NO_EQUIPMENT_NAME。
+    ' 都按 CONTEXT.md「记录单设备校准有效期检查」不参与校准判断，拒绝原因必须是
+    ' 同一个 NO_EQUIPMENT_NAME。
     ' 修复前 R20 因「解析失败先返回」走成 PARSE_FAILED，扫描侧据此为它出一行提示。
     AssertEqual "NO_EQUIPMENT_NAME", _
         modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
@@ -1237,10 +1238,11 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
     recordSheet.Range("R19").NumberFormat = "@"
     recordSheet.Range("R19").Value2 = "2026-08-19-2029-08-18"
 
-    ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md L22 的独立条件，判定顺序必须在
-    ' 「在写日期但写错了」之前。R20、R21 都不填设备名（D 列留空），一个填非法日期、
-    ' 一个填年份越窗的日期：修复前 R20 走成 PARSE_FAILED（扫描侧据此出提示行）、
-    ' R21 走成 NO_EQUIPMENT_NAME（静默），同一类行两种可见性。
+    ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md「记录单设备校准有效期检查」的
+    ' 独立条件，判定顺序必须在「在写日期但写错了」之前。R20、R21 都不填设备名
+    ' （D 列留空），一个填非法日期、一个填年份越窗的日期：修复前 R20 走成
+    ' PARSE_FAILED（扫描侧据此出提示行）、R21 走成 NO_EQUIPMENT_NAME（静默），
+    ' 同一类行两种可见性。
     recordSheet.Range("R20").NumberFormat = "@"
     recordSheet.Range("R20").Value2 = "2026-13-45"
     recordSheet.Range("R21").NumberFormat = "@"

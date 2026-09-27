@@ -139,7 +139,7 @@ public class Issue04Window {
         $mutations = @(
             @{
                 name = 'validation-header'; module = 'modEquipmentTableScan'
-                anchor = '    normalizedText = NormalizeRecordTitleText(headerText)'
+                anchor = '    normalizedText = NormalizeValidityHeaderText(headerText)'
                 insert = "    Exit Function 'ISSUE04_MUTATION"
                 entry = 'RunCalibrationValidityBaselineSelfTests'
                 # Chinese case-name prefix of baseline case 01, escaped to keep this file ASCII.

@@ -24,12 +24,12 @@
   疑似分桶、截断警告与五条结论。报告核心删除了自有的
   `ScanCalibrationDatesFromHeader` / `EvaluateCalibrationExpiryCell` /
   `IsCalibrationValidityHeaderCell` / `CalibrationHeaderHasEquipmentContext`。
-- 表头文本归一化 `NormalizeRecordTitleText` 议题 04 起迁入扫描模块独占（spec 模块清单
-  “表头文本归一化”条目 + 依赖方向“扫描模块不得回调报告核心判定校准规则”）；报告核心的
-  记录单标题匹配等 18 处调用改为 `modEquipmentTableScan.NormalizeRecordTitleText`，
-  实现逐字未改，标题匹配相关自测（校对缓存、多车报告等）全部通过。
+- 表头文本归一化：有效期表头识别改用扫描模块私有的 `NormalizeValidityHeaderText`
+  （语义与报告核心 `NormalizeRecordTitleText` 逐字一致），扫描模块不再回调报告核心做
+  归一化；报告核心的 `NormalizeRecordTitleText` 及其记录单标题匹配调用保持原样（见下方
+  审查修复）。
 - 候选判定结果按 spec 产出全部四种拒绝原因（解析失败 / 年份越窗 / 无日期语义 / 无设备
-  名称），同一（锚点, 原因）至多一条；无日期语义与无设备名称两类本就不参与校准判断
+  名称），同一锚点至多一条（跨表头去重）；无日期语义与无设备名称两类本就不参与校准判断
   （CONTEXT.md 记录单设备校准有效期检查），登记侧对这两类维持静默。登记侧
   `RegisterCalibrationValidityCandidate` 对未知原因改为显式静默，堵住“未知原因落穿成
   已识别日期”的潜在通道（代码审查发现）。
@@ -39,3 +39,19 @@
   Full 13/13（含多车设备有效期、校对缓存、桥进程等全部自测）在 Excel 中实际执行通过。
   运行器见 `run-issue04-tests.ps1`；诊断脚本 `run-issue04-compile-probe.ps1`
   （动态装载后定位编译错误行）一并保留供后续议题复用。
+- 2026-09-27 审查修复（Standards / Spec 两轴审查）：
+  - 撤回 `NormalizeRecordTitleText` 迁移：初版把它迁入扫描模块，并把报告核心 18 处
+    标题匹配改成跨模块调用，违反“非校准用途的文本归一化保持原样，不受本票影响”，也
+    造成报告核心非校准路径反向依赖扫描模块。现在报告核心与 `main` 一致；扫描模块改用
+    私有的 `NormalizeValidityHeaderText`，Mutation 运行器的锚点同步更名。
+  - 跨表头去重改为按锚点：初版按（锚点, 原因）去重，同一合并区会以“无设备名称”和
+    “已识别日期”各出现一次，不满足“同一合并区只出现一次”。设备名判定依赖表头，
+    “无设备名称”只是暂定结论，后续表头得出最终判定时撤下暂定候选、在当前位置重新产出；
+    已有最终判定的锚点直接跳过。登记侧结果与原实现逐条一致。新增契约自测
+    `AssertValidityScanAnchorUnique`（挂在扫描边界自测下），已用两只去重变异体确认它能
+    杀死（“不升级暂定候选”被最终判定断言杀死，“按原因重复产出”被运行时错误杀死）。
+  - 其他：删除未使用变量；删除消费侧冗余的 `scanWindowWarningAdded`（扫描模块保证每区段
+    至多一条截断诊断）；英文注释改为中文；修正过时注释。
+  - 修复后 Focused 3/3、Mutation 2/2、Full 13/13 在 Excel 中实际执行通过。其中 Full 第
+    一次运行时 `RunEmbeddedBridgeScriptSelfTests` 失败一次（批量请求未返回 results
+    根节点，属桥进程偶发），重跑通过，最终一轮也通过。

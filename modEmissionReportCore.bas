@@ -7831,7 +7831,6 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' 原因不再增加参数。
     Dim suspectRegistry As Object
     Dim scanComplete As Boolean
-    Dim scanWindowWarningAdded As Boolean
 
     ' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），静默跳过。
     Set scanResult = modEquipmentTableScan.ScanRecordSectionValidityCandidates( _
@@ -7844,24 +7843,21 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     Set suspectRegistry = CreateObject("Scripting.Dictionary")
     suspectRegistry.CompareMode = vbTextCompare
 
-    ' 事件顺序即登记顺序：候选按遍历顺序（表头本身、向右、向下，表头按区段遍历顺序）
-    ' 产出，截断诊断插在截断表头右扫之后、下扫之前，与原实现的登记点一致。
+    ' 事件顺序即登记顺序：每个锚点只有一条候选，位于它首次得出最终判定的遍历位置；
+    ' 截断诊断插在截断表头右扫之后、下扫之前，与原实现的登记点一致。
     For Each scanEvent In scanResult("Events")
         Select Case CStr(scanEvent("Event"))
             Case modEquipmentTableScan.SCAN_EVENT_WINDOW_TRUNCATED
-                ' 扫描模块已保证每区段至多一条；这里保留防御性的单次登记。
-                If Not scanWindowWarningAdded Then
-                    AddProofResult wsResult, outputRow, reportName, reportNumber, _
-                        "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
-                        recordWs.Name & "!" & _
-                            scanEvent("HeaderCell").Address(False, False), _
-                        "DOWN_ROWS=" & CStr( _
-                            modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-                            "; SCAN_LAST_ROW=" & CStr(scanEvent("WindowLastRow")), 1, _
-                        U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
-                        issueLog, issueCount
-                    scanWindowWarningAdded = True
-                End If
+                ' 扫描模块保证每区段至多一条截断诊断，这里照单登记。
+                AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                    "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
+                    recordWs.Name & "!" & _
+                        scanEvent("HeaderCell").Address(False, False), _
+                    "DOWN_ROWS=" & CStr( _
+                        modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+                        "; SCAN_LAST_ROW=" & CStr(scanEvent("WindowLastRow")), 1, _
+                    U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+                    issueLog, issueCount
             Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE
                 RegisterCalibrationValidityCandidate recordWs, scanEvent, _
                     reportTestEndFound, reportTestEnd, reportName, reportNumber, _
@@ -8205,6 +8201,8 @@ Public Function RunCalibrationScanBoundarySelfTests() As String
     recordWs.Range("C88").Value = DateSerial(2024, 6, 1)
     AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
 
+    AssertValidityScanAnchorUnique fixture
+
     fixture.Close SaveChanges:=False
     RunCalibrationScanBoundarySelfTests = "PASS"
     Exit Function
@@ -8284,6 +8282,51 @@ Private Sub AssertCalibrationScanBoundaryCase( _
             "零阻断用例缺少“已核查有效期”通过行：有效期表头可能被漏识，" & _
             "日期未实际参与核查。"
     End If
+End Sub
+
+' 议题 04 扫描结果契约：同一合并区在扫描结果中只出现一次，跨表头去重。合并值 B4:D4
+' 同时落在 B3、D3 两个有效期表头的窗口里（第 5 行的设备让 B3 的窗口覆盖第 4 行）：
+' B3 的名称列 A 在第 4 行为空，先得出暂定的“无设备名称”；D3 的名称列 C 落在合并区内、
+' 取到锚点 B4 的文本，得出最终的“已识别日期”。锚点必须只出现一次，且取最终判定。
+Private Sub AssertValidityScanAnchorUnique(ByVal fixture As Workbook)
+    Dim ws As Worksheet
+    Dim scanResult As Object
+    Dim scanEvent As Object
+    Dim anchorCount As Long
+    Dim anchorReason As Long
+
+    Set ws = fixture.Worksheets.Add(After:=fixture.Worksheets(fixture.Worksheets.Count))
+    ws.PageSetup.PrintArea = "$A$1:$F$20"
+    ws.Range("A3:D3").Value = Array("设备名称", "校准有效期", "设备名称", "校准有效期")
+    ws.Range("B4:D4").Merge
+    ws.Range("B4").NumberFormat = "@"
+    ws.Range("B4").Value2 = "2027-01-01"
+    ws.Range("A5").Value2 = "电子天平"
+    ws.Range("B5").NumberFormat = "@"
+    ws.Range("B5").Value2 = "2027-01-01"
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    Set scanResult = modEquipmentTableScan.ScanRecordSectionValidityCandidates(ws, 1, 20)
+    AssertProofreadingCacheCondition Not scanResult Is Nothing, _
+        "扫描结果契约夹具应可扫描。"
+    AssertProofreadingCacheCondition CBool(scanResult("Complete")), _
+        "扫描结果契约夹具不应扫描超时。"
+    AssertProofreadingCacheCondition CLng(scanResult("HeaderCount")) = 2, _
+        "扫描结果契约夹具表头数错误：" & CStr(scanResult("HeaderCount"))
+
+    For Each scanEvent In scanResult("Events")
+        If CStr(scanEvent("Event")) = modEquipmentTableScan.SCAN_EVENT_CANDIDATE Then
+            If scanEvent("ValueCell").Address(False, False) = "B4" Then
+                anchorCount = anchorCount + 1
+                anchorReason = CLng(scanEvent("RejectReason"))
+            End If
+        End If
+    Next scanEvent
+    AssertProofreadingCacheCondition anchorCount = 1, _
+        "同一合并区应只出现一次，实际：" & CStr(anchorCount)
+    AssertProofreadingCacheCondition _
+        anchorReason = modEquipmentTableScan.EXPIRY_REJECT_NONE, _
+        "跨表头去重应取最终判定（已识别日期），实际原因：" & CStr(anchorReason)
 End Sub
 
 ' 议题 02：在现有区段级入口上固定有效期检查写入校对结果表 D:H 列的登记行。
@@ -9167,7 +9210,7 @@ Private Function IsEquipmentSpecificUseDateLabel( _
 
     Dim normalizedText As String
 
-    normalizedText = modEquipmentTableScan.NormalizeRecordTitleText(sourceText)
+    normalizedText = NormalizeRecordTitleText(sourceText)
     If normalizedText = vbNullString Then Exit Function
     If IsExcludedCalibrationReferenceDateLabel(normalizedText) Then Exit Function
 
@@ -9187,7 +9230,7 @@ Private Function IsRecordSectionTestDateLabel( _
 
     Dim normalizedText As String
 
-    normalizedText = modEquipmentTableScan.NormalizeRecordTitleText(sourceText)
+    normalizedText = NormalizeRecordTitleText(sourceText)
     If normalizedText = vbNullString Then Exit Function
     If IsExcludedCalibrationReferenceDateLabel(normalizedText) Then Exit Function
 
@@ -9309,7 +9352,7 @@ Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
         If checkCell.MergeCells Then _
             Set checkCell = checkCell.MergeArea.Cells(1, 1)
 
-        checkText = modEquipmentTableScan.NormalizeRecordTitleText( _
+        checkText = NormalizeRecordTitleText( _
             ReadCellDisplayText(checkCell))
         If checkText <> vbNullString Then
             If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
@@ -9333,7 +9376,7 @@ Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
         If checkCell.MergeCells Then _
             Set checkCell = checkCell.MergeArea.Cells(1, 1)
 
-        checkText = modEquipmentTableScan.NormalizeRecordTitleText( _
+        checkText = NormalizeRecordTitleText( _
             ReadCellDisplayText(checkCell))
         If checkText <> vbNullString Then
             If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
@@ -14191,8 +14234,8 @@ Private Function GetRecordFormTitleCandidates( _
 
     rawName = Trim$(reportName)
     If rawName <> vbNullString Then
-        If InStr(1, modEquipmentTableScan.NormalizeRecordTitleText(rawName), _
-            modEquipmentTableScan.NormalizeRecordTitleText(U("8BB0,5F55,5355")), vbTextCompare) > 0 Then
+        If InStr(1, NormalizeRecordTitleText(rawName), _
+            NormalizeRecordTitleText(U("8BB0,5F55,5355")), vbTextCompare) > 0 Then
             AddRecordTitleCandidate results, seen, rawName
         Else
             AddRecordTitleCandidate results, seen, rawName & U("8BB0,5F55,5355")
@@ -14212,7 +14255,7 @@ Private Sub AddRecordTitleCandidate( _
     candidateText = Trim$(candidateText)
     If candidateText = vbNullString Then Exit Sub
 
-    keyText = modEquipmentTableScan.NormalizeRecordTitleText(candidateText)
+    keyText = NormalizeRecordTitleText(candidateText)
     If keyText = vbNullString Then Exit Sub
 
     If Not seen.Exists(keyText) Then
@@ -14226,7 +14269,7 @@ Private Function GetRecordFormCategory( _
 
     Dim normalizedName As String
 
-    normalizedName = modEquipmentTableScan.NormalizeRecordTitleText(reportName)
+    normalizedName = NormalizeRecordTitleText(reportName)
 
     If InStr(1, normalizedName, "obd", vbTextCompare) > 0 Or _
        InStr(1, normalizedName, U("8F66,8F7D,8BCA,65AD"), vbTextCompare) > 0 Then
@@ -14301,12 +14344,12 @@ Private Function CollectRecordFormTitleCells( _
 
             If Not AreaHasHiddenRowsOrColumns(titleCell) Then
                 If Not IsError(titleCell.Value2) Then
-                normalizedText = modEquipmentTableScan.NormalizeRecordTitleText( _
+                normalizedText = NormalizeRecordTitleText( _
                     CStr(titleCell.Value2))
 
                 If normalizedText <> vbNullString Then
                     If InStr(1, normalizedText, _
-                        modEquipmentTableScan.NormalizeRecordTitleText(U("8BB0,5F55,5355")), _
+                        NormalizeRecordTitleText(U("8BB0,5F55,5355")), _
                         vbTextCompare) > 0 Then
 
                         results.Add titleCell
@@ -14334,12 +14377,12 @@ Private Function TakeNextRecordFormTitleCell( _
 
     ' Pass 1: exact title match. Candidate priority separates exhaust and energy.
     For Each candidate In candidates
-        candidateText = modEquipmentTableScan.NormalizeRecordTitleText(CStr(candidate))
+        candidateText = NormalizeRecordTitleText(CStr(candidate))
 
         For Each titleCell In titleCells
             addressKey = titleCell.Address(False, False)
             If Not usedCells.Exists(addressKey) Then
-                titleText = modEquipmentTableScan.NormalizeRecordTitleText(CStr(titleCell.Value2))
+                titleText = NormalizeRecordTitleText(CStr(titleCell.Value2))
 
                 If StrComp(titleText, candidateText, vbTextCompare) = 0 Then
                     usedCells.Add addressKey, True
@@ -14352,13 +14395,13 @@ Private Function TakeNextRecordFormTitleCell( _
 
     ' Pass 2: tolerate a prefix/suffix around a known title.
     For Each candidate In candidates
-        candidateText = modEquipmentTableScan.NormalizeRecordTitleText(CStr(candidate))
+        candidateText = NormalizeRecordTitleText(CStr(candidate))
 
         If Len(candidateText) >= 4 Then
             For Each titleCell In titleCells
                 addressKey = titleCell.Address(False, False)
                 If Not usedCells.Exists(addressKey) Then
-                    titleText = modEquipmentTableScan.NormalizeRecordTitleText(CStr(titleCell.Value2))
+                    titleText = NormalizeRecordTitleText(CStr(titleCell.Value2))
 
                     If InStr(1, titleText, candidateText, vbTextCompare) > 0 Then
                         usedCells.Add addressKey, True
@@ -14374,7 +14417,7 @@ Private Function TakeNextRecordFormTitleCell( _
     For Each titleCell In titleCells
         addressKey = titleCell.Address(False, False)
         If Not usedCells.Exists(addressKey) Then
-            titleText = modEquipmentTableScan.NormalizeRecordTitleText(CStr(titleCell.Value2))
+            titleText = NormalizeRecordTitleText(CStr(titleCell.Value2))
 
             If IsRecordTitleTextForReport(titleText, reportName) Then
                 usedCells.Add addressKey, True
@@ -14390,7 +14433,7 @@ Private Function IsSharedExhaustRecordFormReport( _
 
     Dim normalizedName As String
 
-    normalizedName = modEquipmentTableScan.NormalizeRecordTitleText(reportName)
+    normalizedName = NormalizeRecordTitleText(reportName)
     IsSharedExhaustRecordFormReport = _
         InStr(1, normalizedName, "wltc", vbTextCompare) > 0 Or _
         InStr(1, normalizedName, "nedc", vbTextCompare) > 0
@@ -14517,7 +14560,7 @@ Private Function FindRecordFormPageByKeywords( _
 
         If Not IsError(cellValue) Then
             If Len(CStr(cellValue)) > 0 Then
-                normalizedText = modEquipmentTableScan.NormalizeRecordTitleText(CStr(cellValue))
+                normalizedText = NormalizeRecordTitleText(CStr(cellValue))
 
                 If IsRecordTitleTextForReport( _
                     normalizedText, reportName) Then
@@ -14538,7 +14581,7 @@ Private Function IsRecordTitleTextForReport( _
     Dim category As String
 
     If InStr(1, normalizedTitleText, _
-        modEquipmentTableScan.NormalizeRecordTitleText(U("8BB0,5F55,5355")), _
+        NormalizeRecordTitleText(U("8BB0,5F55,5355")), _
         vbTextCompare) = 0 Then Exit Function
 
     category = GetRecordFormCategory(reportName)
@@ -14595,9 +14638,24 @@ Private Function IsRecordTitleTextForReport( _
         Case Else
             IsRecordTitleTextForReport = _
                 InStr(1, normalizedTitleText, _
-                    modEquipmentTableScan.NormalizeRecordTitleText(reportName), _
+                    NormalizeRecordTitleText(reportName), _
                     vbTextCompare) > 0
     End Select
+End Function
+Public Function NormalizeRecordTitleText( _
+    ByVal valueText As String) As String
+
+    valueText = LCase$(Trim$(valueText))
+    valueText = Replace(valueText, " ", vbNullString)
+    valueText = Replace(valueText, ChrW$(&H3000), vbNullString)
+    valueText = Replace(valueText, ChrW$(&HA0), vbNullString)
+    valueText = Replace(valueText, vbCr, vbNullString)
+    valueText = Replace(valueText, vbLf, vbNullString)
+    valueText = Replace(valueText, vbTab, vbNullString)
+    valueText = Replace(valueText, ":", vbNullString)
+    valueText = Replace(valueText, U("FF1A"), vbNullString)
+
+    NormalizeRecordTitleText = valueText
 End Function
 
 Private Function GetEffectiveReportOutputRange( _

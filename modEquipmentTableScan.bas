@@ -6,10 +6,9 @@ Option Private Module
 ' 设备有效期自动更新（modDeviceExpiryRefresh）与记录单设备校准有效期检查
 ' （modEmissionReportCore）都调用本模块，二者之间不再互相调用校准规则。
 ' 本模块对报告核心的依赖仅限与校准无关的通用工具：Unicode 解码、单元格显示文本，
-' 以及日期词元抽取（ExtractDatesFromText / TryParseYearMonth）。记录单标题/表头
-' 文本归一化（NormalizeRecordTitleText）自议题 04 起由本模块独占——表头文本归一化
-' 归扫描模块所有，报告核心的记录单标题匹配改为调用本模块，扫描侧不再回调报告核心
-' 判定校准规则。
+' 以及日期词元抽取（ExtractDatesFromText / TryParseYearMonth）。有效期检查侧的表头
+' 文本归一化（NormalizeValidityHeaderText）自议题 04 起由本模块私有实现，不再回调
+' 报告核心；报告核心的 NormalizeRecordTitleText 只服务记录单标题匹配等非校准用途。
 ' Option Private Module：Public 过程只在本工程内可见，不出现在“宏”对话框里，
 ' 也不会成为工作表公式可调用的函数——强制预算耗尽夹具尤其不能被用户误运行。
 
@@ -210,7 +209,7 @@ Public Function IsCalibrationHeaderText( _
 End Function
 
 ' 表头文本归一化：去空白、全角冒号与逗号转半角，保留换行、不转小写。
-' 与有效期检查侧的 NormalizeRecordTitleText（去换行、去冒号、转小写）口径不同，
+' 与有效期检查侧的 NormalizeValidityHeaderText（去换行、去冒号、转小写）口径不同，
 ' 本函数沿用自动更新侧的现有口径，统一归议题 05。
 Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
     Dim result As String
@@ -548,7 +547,7 @@ Private Function FindEquipmentNameHeaderColumn( _
     For c = searchFromColumn To 1 Step -1
         Set headerCell = ws.Cells(headerRow, c)
         If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-        If IsEquipmentNameHeaderText(NormalizeRecordTitleText( _
+        If IsEquipmentNameHeaderText(NormalizeValidityHeaderText( _
             modEmissionReportCore.ReadCellDisplayText(headerCell))) Then
             FindEquipmentNameHeaderColumn = c
             Exit Function
@@ -609,18 +608,18 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
     Loop
 End Function
 
-' 有效期检查侧的名称列表头口径（归一化用报告核心 NormalizeRecordTitleText，去换行、
+' 有效期检查侧的名称列表头口径（归一化用本模块 NormalizeValidityHeaderText，去换行、
 ' 去冒号）。自动更新模块 IsDeviceNameHeaderText 标签相同但保留换行，口径对齐归议题 05。
 Private Function IsEquipmentNameHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
     IsEquipmentNameHeaderText = _
-        (normalizedHeaderText = NormalizeRecordTitleText(U("540D,79F0"))) Or _
+        (normalizedHeaderText = NormalizeValidityHeaderText(U("540D,79F0"))) Or _
         (InStr(1, normalizedHeaderText, _
-            NormalizeRecordTitleText(U("8BBE,5907,540D,79F0")), _
+            NormalizeValidityHeaderText(U("8BBE,5907,540D,79F0")), _
             vbTextCompare) > 0) Or _
         (InStr(1, normalizedHeaderText, _
-            NormalizeRecordTitleText(U("4EEA,5668,540D,79F0")), _
+            NormalizeValidityHeaderText(U("4EEA,5668,540D,79F0")), _
             vbTextCompare) > 0)
 End Function
 
@@ -848,9 +847,10 @@ Private Function U(ByVal hexUnits As String) As String
     U = modEmissionReportCore.DecodeUnicodeText(hexUnits)
 End Function
 
-' 记录单标题/表头文本归一化（议题 04 自报告核心迁入，本模块独占）：去掉大小写、
-' 空白与冒号差异，供记录单标题匹配与有效期表头识别共用同一份实现。
-Public Function NormalizeRecordTitleText( _
+' 有效期检查侧的表头文本归一化（议题 04）：去掉大小写、空白、换行与冒号差异，
+' 语义与报告核心 NormalizeRecordTitleText 逐字一致。报告核心那份只服务记录单标题匹配
+' 等非校准用途，按议题 04 保持原样；有效期表头识别由本模块私有实现，不再回调报告核心。
+Private Function NormalizeValidityHeaderText( _
     ByVal valueText As String) As String
 
     valueText = LCase$(Trim$(valueText))
@@ -863,7 +863,7 @@ Public Function NormalizeRecordTitleText( _
     valueText = Replace(valueText, ":", vbNullString)
     valueText = Replace(valueText, U("FF1A"), vbNullString)
 
-    NormalizeRecordTitleText = valueText
+    NormalizeValidityHeaderText = valueText
 End Function
 
 ' ---- 区段扫描结果（议题 04）----
@@ -874,7 +874,8 @@ End Function
 ' 输入：记录单工作表、区段起止行。返回一个字典：
 '   "Complete"    扫描是否完整。扫描预算在任一环节耗尽即为 False，否则为 True；
 '   "HeaderCount" 识别到的有效期表头数（含因预算耗尽而中断遍历的那一个）；
-'   "Events"      按遍历顺序（表头本身、向右、向下，表头按区段遍历顺序）排列的事件：
+'   "Events"      按遍历顺序（表头本身、向右、向下，表头按区段遍历顺序）排列的事件，
+'                 候选以值单元格锚点地址为 Collection 键：
 '     · SCAN_EVENT_CANDIDATE——一个有效期候选。ValueCell=值单元格（合并区锚点），
 '       HeaderCell=所属有效期表头（锚点），RejectReason=EXPIRY_REJECT_* 常量，
 '       ExpiryDate 只在 NONE / YEAR_OUT_OF_WINDOW 下有效（与
@@ -884,10 +885,10 @@ End Function
 '       既有“窗口截断警告”的登记点一致（该表头右扫之后、下扫之前）。
 ' 表头本身与向右的填写行号不大于表头行，本就不参与校准判断，不产出候选；窗口内其余
 ' 候选只包含通过隐藏判定、落在区段与可打印范围内、属于某张设备表窗口的单元格。同一
-' 锚点的同一判定结果只产出一次，跨表头窗口重叠不再重复计数——每个判定原因每锚点至
-' 多一条，与登记侧的按格去重一致。四种拒绝原因照实产出候选：其中无日期语义与无设备
-' 名称两类按 CONTEXT.md 记录单设备校准有效期检查本就不参与校准判断，是否登记由
-' 消费方按口径决定；无效输入（错误值）在过滤阶段已排除，不产出候选。
+' 合并区（锚点）在结果中只出现一次，跨表头去重：候选位于该锚点首次得出最终判定的
+' 遍历位置，规则见 PutValidityCandidate。四种拒绝原因照实产出候选：其中无日期语义与
+' 无设备名称两类按 CONTEXT.md 记录单设备校准有效期检查本就不参与校准判断，是否登记
+' 由消费方按口径决定；无效输入（错误值）在过滤阶段已排除，不产出候选。
 ' 区段遍历、有效期表头识别（含设备上下文判定）、隐藏行列判定与可打印范围都按有效期
 ' 检查侧的现有语义实现；表头识别原样迁自报告核心 IsCalibrationValidityHeaderCell，
 ' 出具门槛判定在现有夹具上逐条不变。自动更新与共享窗口边界
@@ -1041,7 +1042,8 @@ Private Sub WalkValiditySectionHeader( _
 End Sub
 
 ' 窗口内的一个单元格：按有效期检查侧的现有过滤顺序（隐藏→错误值→行号不大于表头行）
-' 过滤后交给共享的单元格判定，按（锚点，判定结果）去重产出候选。
+' 过滤后交给共享的单元格判定，每个锚点至多产出一条候选（跨表头去重）。
+' 已得出最终判定的锚点直接跳过，与原实现“已识别日期的格跨表头不再重评”一致。
 Private Sub AppendValiditySectionCandidate( _
     ByVal ws As Worksheet, _
     ByVal expiryHeaderCell As Range, _
@@ -1051,49 +1053,59 @@ Private Sub AppendValiditySectionCandidate( _
     ByVal parsedExpiryCache As Object)
 
     Dim valueCell As Range
+    Dim anchorKey As String
     Dim expiryDate As Date
     Dim rejectReason As Long
-    Dim candidateKey As String
 
     Set valueCell = candidateCell
     If candidateCell.MergeCells Then _
         Set valueCell = candidateCell.MergeArea.Cells(1, 1)
 
+    anchorKey = valueCell.Address(False, False)
+    If reportedCandidates.Exists(anchorKey) Then
+        If CLng(reportedCandidates(anchorKey)) <> EXPIRY_REJECT_NO_EQUIPMENT_NAME Then _
+            Exit Sub
+    End If
+
     If ValidityAnchorHasHiddenRowsOrColumns(valueCell) Then Exit Sub
     If IsError(valueCell.Value) Then Exit Sub
     If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
 
-    If Not TryGetCalibrationExpiryDateForValidationCached( _
-        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache) Then
-
-        ' 四种拒绝原因照实产出候选；是否登记、如何提示由消费方按口径决定
-        ' （无日期语义与无设备名称两类不参与校准判断，登记侧应维持静默）。
-        TryAddValidityCandidate scanEvents, reportedCandidates, _
-            valueCell, expiryHeaderCell, rejectReason, expiryDate
-        Exit Sub
-    End If
-
-    ' 成功候选跨表头去重：同一锚点只由第一个认出它的表头产出一次。
-    TryAddValidityCandidate scanEvents, reportedCandidates, _
-        valueCell, expiryHeaderCell, EXPIRY_REJECT_NONE, expiryDate
+    ' 判定成功时 rejectReason 保持 EXPIRY_REJECT_NONE；四种拒绝原因照实产出候选，
+    ' 是否登记、如何提示由消费方按口径决定（无日期语义与无设备名称两类不参与校准
+    ' 判断，登记侧应维持静默）。
+    TryGetCalibrationExpiryDateForValidationCached _
+        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache
+    PutValidityCandidate scanEvents, reportedCandidates, anchorKey, _
+        valueCell, expiryHeaderCell, rejectReason, expiryDate
 End Sub
 
-' 按（锚点，判定结果）去重产出候选：同一值单元格在同一原因下只产出一次，
-' 跨表头窗口重叠不再重复。
-Private Sub TryAddValidityCandidate( _
+' 每个锚点至多一条候选，位于它首次得出最终判定的遍历位置。设备名判定依赖所属表头，
+' “无设备名称”只是随表头变化的暂定结论；其余判定只取决于单元格自身（解析结果按锚点
+' 缓存），一经得出即为最终。暂定候选在后续表头下得出最终判定时撤下、在当前位置重新
+' 产出，否则同一锚点不再产出。登记侧由此与原实现逐条一致：已识别日期的格跨表头只计
+' 一次，疑似填写按格登记且登记顺序不变，无设备名称的行维持静默。
+Private Sub PutValidityCandidate( _
     ByVal scanEvents As Collection, _
     ByVal reportedCandidates As Object, _
+    ByVal anchorKey As String, _
     ByVal valueCell As Range, _
     ByVal expiryHeaderCell As Range, _
     ByVal rejectReason As Long, _
     ByVal expiryDate As Date)
 
-    Dim candidateKey As String
-    candidateKey = valueCell.Address(False, False) & "|" & CStr(rejectReason)
-    If reportedCandidates.Exists(candidateKey) Then Exit Sub
-    reportedCandidates.Add candidateKey, True
+    If reportedCandidates.Exists(anchorKey) Then
+        If CLng(reportedCandidates(anchorKey)) <> EXPIRY_REJECT_NO_EQUIPMENT_NAME Then _
+            Exit Sub
+        If rejectReason = EXPIRY_REJECT_NO_EQUIPMENT_NAME Then Exit Sub
+        scanEvents.Remove anchorKey
+        reportedCandidates(anchorKey) = rejectReason
+    Else
+        reportedCandidates.Add anchorKey, rejectReason
+    End If
+
     scanEvents.Add BuildValidityCandidateEvent( _
-        valueCell, expiryHeaderCell, rejectReason, expiryDate)
+        valueCell, expiryHeaderCell, rejectReason, expiryDate), anchorKey
 End Sub
 
 Private Function BuildValidityCandidateEvent( _
@@ -1152,8 +1164,7 @@ Private Function GetValiditySectionPrintableRange(ByVal ws As Worksheet) As Rang
         Set outputRange = ws.Range(printAreaText)
     End If
 
-    ' When no explicit PrintArea is configured, Excel prints the used range.
-    ' Treat that as the effective Page Layout output area.
+    ' 未显式设置 PrintArea 时 Excel 打印 UsedRange，以此作为有效的页面布局输出范围。
     If outputRange Is Nothing Then Set outputRange = ws.UsedRange
     If outputRange Is Nothing Then Exit Function
     Set GetValiditySectionPrintableRange = outputRange
@@ -1164,7 +1175,7 @@ InvalidOutputRange:
 End Function
 
 ' 有效期检查侧的表头识别（议题 04 原样迁自报告核心 IsCalibrationValidityHeaderCell）：
-' 归一化用本模块 NormalizeRecordTitleText（去换行、去冒号、转小写）；裸“有效期 /
+' 归一化用本模块 NormalizeValidityHeaderText（去换行、去冒号、转小写）；裸“有效期 /
 ' 有效日期 / 到期日期”必须周边有设备上下文才认作表头。自动更新侧与共享窗口边界用的
 ' IsCalibrationHeaderText 是另一套口径，统一归议题 05。
 Public Function IsCalibrationValidityHeaderCell( _
@@ -1178,7 +1189,7 @@ Public Function IsCalibrationValidityHeaderCell( _
 
     If IsError(headerCell.Value2) Then Exit Function
     headerText = CStr(headerCell.Value2)
-    normalizedText = NormalizeRecordTitleText(headerText)
+    normalizedText = NormalizeValidityHeaderText(headerText)
     If normalizedText = vbNullString Then Exit Function
 
     If (InStr(1, normalizedText, U("6821,51C6"), vbTextCompare) > 0 Or _
@@ -1229,7 +1240,7 @@ Private Function CalibrationHeaderHasEquipmentContext( _
     For r = firstRow To lastRow
         For c = firstCol To lastCol
             If Not IsError(ws.Cells(r, c).Value2) Then
-                contextText = NormalizeRecordTitleText( _
+                contextText = NormalizeValidityHeaderText( _
                     CStr(ws.Cells(r, c).Value2))
 
                 If InStr(1, contextText, U("8BBE,5907"), vbTextCompare) > 0 Or _

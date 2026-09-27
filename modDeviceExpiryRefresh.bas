@@ -12,7 +12,7 @@ Option Private Module
 '   06: 连续校对重试与缓存一致性
 '
 ' 关键约束：
-'   - 有效期识别复用 modEmissionReportCore.TryGetCalibrationExpiryDateForValidation，
+'   - 有效期识别复用 modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation，
 '     保持"日期语义 + 同行设备名称 + 最小年份"三重判定，不在本模块另建解析规则。
 '   - 受控模拟查询只能由 modQueryAdapter.EnableControlledAdapters 显式开启，
 '     任何异常都不得回退到"模拟成功"，否则会把虚构日期写进记录单并解除出具阻断。
@@ -89,10 +89,6 @@ Private Const WRITEBACK_LEDGER_MAX_INTERVALS As Long = 64
 ' 1904 日期系统的单元格序列比 VBA 日期序列小 1462 天
 Private Const WORKBOOK_DATE1904_OFFSET_DAYS As Double = 1462
 
-' 记录单校准有效期扫描窗口的唯一来源；核心校对模块直接引用这些常量。
-Public Const RECORD_CALIBRATION_SCAN_DOWN_ROWS As Long = 40
-Public Const RECORD_CALIBRATION_SCAN_RIGHT_COLS As Long = 8
-Public Const RECORD_CALIBRATION_SCAN_BUDGET_MS As Long = 30000
 
 ' ---- 整轮默认时间预算 ----
 Public Const DEFAULT_ROUND_BUDGET_MS As Long = 30000
@@ -100,9 +96,6 @@ Public Const DEFAULT_ROUND_BUDGET_MS As Long = 30000
 ' ---- RDE 记录单区段的类别标识：与 modEmissionReportCore.GetRecordFormCategory 的返回值一致 ----
 Public Const RDE_RECORD_FORM_CATEGORY As String = "RDE"
 
-' ---- 本轮扫描起点：整轮共用一个扫描截止时间 ----
-Private mScanRoundStartTime As Double
-Private mScanRoundStarted As Boolean
 
 ' ---- 已检查设备缓存（同轮去重） ----
 Private mRoundDeviceCache As Object
@@ -119,8 +112,6 @@ Private mSectionHeaderCache As Object
 Private mControlledQueryCount As Long
 ' DEV-RECAL 受控夹具已进到第几段校准区间：跨轮保留，由 ResetControlledRecalFixture 归零
 Private mControlledRecalStage As Long
-' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
-Private mForcedScanBudgetExpired As Boolean
 ' ---- 受控夹具：有效期写回故障模式 ----
 Private Const FEW_FAULT_NONE As Long = 0              ' 不注入故障
 Private Const FEW_FAULT_WRITE As Long = 1             ' 写值时报错，回滚正常恢复原值
@@ -129,46 +120,6 @@ Private Const FEW_FAULT_NO_RESTORE As Long = 3        ' 回滚报错且未恢复
 Private Const FEW_FAULT_READBACK As Long = 4          ' 写回成功但读回复核失败
 Private mForcedExpiryWriteFault As Long
 
-' 扫描预算按"轮"计，不按"趟"计：一轮校对会对每个区段各跑一遍设备刷新扫描和
-' 有效期校验扫描，各自重新计时会让总扫描时间随区段数线性放大，预算就形同虚设。
-' 与整轮查询预算相互独立：查询预算耗尽时扫描仍须继续，否则同轮已缓存的结果用不上；
-' 反过来查询花掉的时间也不算进扫描预算（见 GetCalibrationScanElapsedMs）。
-Public Function IsCalibrationScanBudgetExpired() As Boolean
-    If mForcedScanBudgetExpired Then
-        IsCalibrationScanBudgetExpired = True
-        Exit Function
-    End If
-
-    IsCalibrationScanBudgetExpired = _
-        (GetCalibrationScanElapsedMs() >= RECORD_CALIBRATION_SCAN_BUDGET_MS)
-End Function
-
-' 本轮已用的扫描时间（毫秒）：墙钟耗时扣掉花在查询上的那一部分。
-' 两者共用一段墙钟时，一次慢查询会把扫描预算一并吃光：扫描随即在第一个单元格
-' 就判超时，headerCount 停在 0，于是"没来得及扫到有效期表头"被写成
-' "记录单里没有有效期字段"——记录单里明明有那一列，这是假阴性。
-Public Function GetCalibrationScanElapsedMs() As Long
-    Dim elapsedSec As Double
-    Dim scanMs As Double
-
-    EnsureScanRoundClock
-    elapsedSec = Timer - mScanRoundStartTime
-    If elapsedSec < 0 Then elapsedSec = elapsedSec + 86400# ' 跨午夜
-
-    scanMs = elapsedSec * 1000# - CDbl(modQueryAdapter.GetRoundElapsedMs())
-    If scanMs < 0 Then scanMs = 0
-    GetCalibrationScanElapsedMs = CLng(scanMs)
-End Function
-
-' 受控夹具：把本轮扫描预算强制判为已耗尽，供自测复现"扫描未完成"的结果登记。
-' 与 mControlledRecalStage 同一口径——跨轮保留，由自测显式关闭。
-Public Sub BeginForcedScanBudgetExpiredFixture()
-    mForcedScanBudgetExpired = True
-End Sub
-
-Public Sub EndForcedScanBudgetExpiredFixture()
-    mForcedScanBudgetExpired = False
-End Sub
 
 ' 受控夹具：让有效期写回注入故障。回滚可以在恢复原值之后再报错，也可以
 ' 报错且不恢复原值（新日期留在单元格）。跨轮保留，由自测显式关闭。
@@ -190,26 +141,11 @@ Public Sub BeginForcedExpiryReadbackFailureFixture()
     mForcedExpiryWriteFault = FEW_FAULT_READBACK
 End Sub
 
-' 受控夹具统一收尾：无论哪种故障模式都归零（EndForcedScanBudgetExpiredFixture 同一口径）。
+' 受控夹具统一收尾：无论哪种故障模式都归零（modEquipmentTableScan.EndForcedScanBudgetExpiredFixture 同一口径）。
 Public Sub EndForcedExpiryWriteFaultFixture()
     mForcedExpiryWriteFault = FEW_FAULT_NONE
 End Sub
 
-Private Sub EnsureScanRoundClock()
-    If mScanRoundStarted Then Exit Sub
-    mScanRoundStartTime = Timer
-    mScanRoundStarted = True
-End Sub
-
-' ---- 有效期表头标签（与现有匹配） ----
-Private Function CalibrationHeaderLabels() As Variant
-    CalibrationHeaderLabels = Array( _
-        DecodeU("6709,6548,671F"), _
-        DecodeU("6709,6548,65E5,671F"), _
-        DecodeU("6821,51C6,6709,6548,671F"), _
-        DecodeU("5230,671F,65E5,671F"), _
-        DecodeU("6709,6548,5230,671F"))
-End Function
 
 ' ---- 设备编号表头判定 ----
 ' 1 = 明确的设备编号表头；2 = 裸"编号"，仅在没有明确表头时兜底；0 = 不是编号表头
@@ -282,8 +218,7 @@ Public Sub InitializeDeviceRefreshRound( _
     mRoundWrittenCells.RemoveAll
     mLedgerLoadedWorkbooks.RemoveAll
     mControlledQueryCount = 0
-    mScanRoundStarted = False
-    EnsureScanRoundClock
+    modEquipmentTableScan.InitializeCalibrationScanRound
 
     ' 初始化查询适配器框架（票据 07）；默认真实适配器，未就绪即显式报错
     modQueryAdapter.InitializeQueryAdapters
@@ -314,7 +249,7 @@ Private Sub EnsureRoundState()
     If Not modQueryAdapter.IsRoundBudgetStarted() Then
         modQueryAdapter.StartRoundBudget DEFAULT_ROUND_BUDGET_MS
     End If
-    EnsureScanRoundClock
+    modEquipmentTableScan.EnsureScanRoundClock
 End Sub
 
 ' ============ 按样车试验结束日期判定 ============
@@ -925,7 +860,7 @@ Private Function IsLedgerEntryDeviceUnchanged( _
     Set headerCell = LedgerEntryCellOnSheet(entry, ws, "HeaderRef")
     If headerCell Is Nothing Then Exit Function
 
-    If Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    If Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         ws, headerCell, valueCell, currentExpiryDate) Then Exit Function
 
     currentNumber = ReadDeviceNumber(ws, valueCell.Row, _
@@ -954,7 +889,7 @@ Private Function IsCellInProofreadScope( _
 
     If printableRange Is Nothing Then Exit Function
     If valueCell Is Nothing Then Exit Function
-    If AreaHasHiddenRowsOrColumns(valueCell) Then Exit Function
+    If modEquipmentTableScan.AreaHasHiddenRowsOrColumns(valueCell) Then Exit Function
 
     On Error Resume Next
     Set visiblePart = Intersect(printableRange, valueCell)
@@ -2101,7 +2036,8 @@ Private Function TryReadCellDateSerial( _
             serialValue = CDbl(cellValue) + WorkbookDateBaseOffset(cell)
             TryReadCellDateSerial = True
         Case vbString
-            If modEmissionReportCore.TryParseCalibrationExpiryValue(CStr(cellValue), parsedDate) Then
+            If modEquipmentTableScan.TryParseCalibrationExpiryValue( _
+                CStr(cellValue), parsedDate) Then
                 serialValue = CDbl(parsedDate)
                 TryReadCellDateSerial = True
             End If
@@ -2173,25 +2109,26 @@ Private Function ResolveSectionHeaders( _
     If Not sectionRange Is Nothing Then
         For Each currentCell In sectionRange.Cells
             If Not IsError(currentCell.Value2) Then
-                normalizedText = NormalizeRecordTitleText(SafeReadCellText(currentCell))
+                normalizedText = modEquipmentTableScan.NormalizeRefreshTitleText( _
+                    modEquipmentTableScan.SafeReadCellText(currentCell))
                 If normalizedText <> vbNullString Then
                     rank = DeviceNumberHeaderRank(normalizedText)
                     If rank > 0 Then
-                        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+                        If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(currentCell) Then
                             numberHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, rank)
                         End If
                     ElseIf IsDeviceNameHeaderText(normalizedText) Then
-                        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+                        If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(currentCell) Then
                             nameHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, 1)
                         End If
-                    ElseIf IsCalibrationHeaderText(normalizedText) Then
-                        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
+                    ElseIf modEquipmentTableScan.IsRefreshCalibrationHeaderText(normalizedText) Then
+                        If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(currentCell) Then
                             expiryHeaders.Add Array( _
                                 currentCell.Row, _
-                                MergedFirstColumn(currentCell), _
-                                MergedLastColumn(currentCell))
+                                modEquipmentTableScan.MergedFirstColumn(currentCell), _
+                                modEquipmentTableScan.MergedLastColumn(currentCell))
                         End If
                     End If
                 End If
@@ -2373,22 +2310,6 @@ Private Function LeftmostHeaderColumnBetween( _
     Next i
 End Function
 
-' 合并单元格的起止列；非合并单元格即其自身列
-Private Function MergedFirstColumn(ByVal target As Range) As Long
-    If target.MergeCells Then
-        MergedFirstColumn = target.MergeArea.Column
-    Else
-        MergedFirstColumn = target.Column
-    End If
-End Function
-
-Private Function MergedLastColumn(ByVal target As Range) As Long
-    If target.MergeCells Then
-        MergedLastColumn = target.MergeArea.Column + target.MergeArea.Columns.Count - 1
-    Else
-        MergedLastColumn = target.Column
-    End If
-End Function
 
 ' 从设备所在行读取设备编号（表头必须在该行上方）
 ' anchorHeaderRow/anchorHeaderColumn 为该设备有效期表头的位置，用于区分并排设备表
@@ -2652,7 +2573,7 @@ Private Function ReadDeviceNameAtRow( _
         headers, "NameHeaders", deviceRow, anchorHeaderRow, anchorHeaderColumn)
     If nameCol = 0 Then Exit Function
 
-    ReadDeviceNameAtRow = SafeReadCellText(ws.Cells(deviceRow, nameCol))
+    ReadDeviceNameAtRow = modEquipmentTableScan.SafeReadCellText(ws.Cells(deviceRow, nameCol))
 End Function
 
 ' ============ 收集过期设备（票据 02/03） ============
@@ -2700,7 +2621,7 @@ Private Function CollectExpiredDevicesInSection( _
     seenDateCells.CompareMode = vbTextCompare
 
     For Each currentCell In sectionRange.Cells
-        If IsCalibrationScanBudgetExpired() Then
+        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
             scanTimedOut = True
             Exit For
         End If
@@ -2713,7 +2634,7 @@ Private Function CollectExpiredDevicesInSection( _
         If Not seenHeaders.Exists(headerKey) Then
             seenHeaders.Add headerKey, True
 
-            If Not AreaHasHiddenRowsOrColumns(headerCell) Then
+            If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(headerCell) Then
                 If IsCalibrationHeaderInSection(ws, headerCell, sectionStartRow, sectionEndRow) Then
                     CollectExpiredFromHeader ws, headerCell, _
                         sectionStartRow, sectionEndRow, _
@@ -2738,94 +2659,10 @@ Private Function IsCalibrationHeaderInSection( _
 
     If IsError(headerCell.Value2) Then Exit Function
 
-    IsCalibrationHeaderInSection = IsCalibrationHeaderText( _
-        NormalizeRecordTitleText(CStr(headerCell.Value2)))
+    IsCalibrationHeaderInSection = modEquipmentTableScan.IsRefreshCalibrationHeaderText( _
+        modEquipmentTableScan.NormalizeRefreshTitleText(CStr(headerCell.Value2)))
 End Function
 
-' 有效期表头的文本判定，供区段扫描与并排表切分共用同一口径
-Private Function IsCalibrationHeaderText( _
-    ByVal normalizedHeaderText As String) As Boolean
-
-    Dim labels As Variant
-    Dim i As Long
-
-    If normalizedHeaderText = vbNullString Then Exit Function
-
-    labels = CalibrationHeaderLabels()
-    For i = LBound(labels) To UBound(labels)
-        If InStr(1, normalizedHeaderText, CStr(labels(i)), vbTextCompare) > 0 Then
-            IsCalibrationHeaderText = True
-            Exit Function
-        End If
-    Next i
-
-    ' 兼容：包含"校准/检定"和"有效"的组合
-    If (InStr(1, normalizedHeaderText, DecodeU("6821,51C6"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedHeaderText, DecodeU("68C0,5B9A"), vbTextCompare) > 0) And _
-       (InStr(1, normalizedHeaderText, DecodeU("6709,6548"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedHeaderText, DecodeU("5230,671F"), vbTextCompare) > 0) Then
-        IsCalibrationHeaderText = True
-    End If
-End Function
-
-' 两条扫描路径共用设备表边界：下一个同列有效期表头开始新表；其前只有带设备名的
-' 有效期/疑似日期填写才延长本表。空白、普通测量值和隐藏行不表示设备遗漏。
-' 表头行右侧不属于设备数据行，所以打印区更宽本身不构成扫描截断。
-' 能开新表的只有同行左侧带名称列的表头：没有名称列的“有效期”文本（如附注
-' “有效期见附页”）下方取不到设备名、本就不参与校准判断，把它当成新表只会把
-' 上一张表提前截断、静默漏掉其后的设备。
-' 越界检查同样计入扫描预算；未检查完只能报扫描超时，不能推断没有遗漏。
-Public Sub ResolveCalibrationScanWindow( _
-    ByVal ws As Worksheet, ByVal headerCell As Range, _
-    ByVal sectionEndRow As Long, ByVal sectionLastCol As Long, _
-    ByRef scanLastRow As Long, ByRef scanLastCol As Long, _
-    ByRef windowTruncated As Boolean, ByRef scanTimedOut As Boolean)
-
-    Dim firstCol As Long, lastCol As Long, lastEquipmentRow As Long
-    Dim r As Long, c As Long, cellKey As String
-    Dim valueCell As Range, seen As Object
-
-    firstCol = MergedFirstColumn(headerCell)
-    lastCol = MergedLastColumn(headerCell)
-    scanLastCol = lastCol + RECORD_CALIBRATION_SCAN_RIGHT_COLS
-    If scanLastCol > sectionLastCol Then scanLastCol = sectionLastCol
-    If scanLastCol > ws.Columns.Count Then scanLastCol = ws.Columns.Count
-    lastEquipmentRow = headerCell.Row
-    scanLastRow = headerCell.Row
-    windowTruncated = False
-    Set seen = CreateObject("Scripting.Dictionary")
-
-    For r = headerCell.Row + 1 To sectionEndRow
-        For c = firstCol To lastCol
-            If IsCalibrationScanBudgetExpired() Then
-                scanTimedOut = True
-                Exit Sub
-            End If
-            Set valueCell = ws.Cells(r, c)
-            If valueCell.MergeCells Then Set valueCell = valueCell.MergeArea.Cells(1, 1)
-            cellKey = valueCell.Address(False, False)
-            If Not seen.Exists(cellKey) Then
-                seen.Add cellKey, True
-                If valueCell.Row > headerCell.Row And _
-                   Not AreaHasHiddenRowsOrColumns(valueCell) Then
-                    ' 先保留设备日期，避免“有效期至”等数据文本被当成下一表头。
-                    If modEmissionReportCore.IsCalibrationExpiryScanCandidate( _
-                        ws, headerCell, valueCell) Then
-                        lastEquipmentRow = valueCell.Row
-                    ElseIf IsCalibrationHeaderText( _
-                        NormalizeRecordTitleText(SafeReadCellText(valueCell))) Then
-                        If modEmissionReportCore.CalibrationHeaderHasNameColumn( _
-                            ws, valueCell) Then GoTo BoundaryFound
-                    End If
-                End If
-            End If
-        Next c
-    Next r
-BoundaryFound:
-    scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
-    windowTruncated = (lastEquipmentRow > scanLastRow)
-    If lastEquipmentRow < scanLastRow Then scanLastRow = lastEquipmentRow
-End Sub
 
 ' 从有效期表头收集过期设备信息
 Private Sub CollectExpiredFromHeader( _
@@ -2863,8 +2700,8 @@ Private Sub CollectExpiredFromHeader( _
     CollectExpiredFromCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
         reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
 
-    ResolveCalibrationScanWindow ws, headerCell, sectionEndRow, sectionLastCol, _
-        scanLastRow, scanLastCol, headerWindowTruncated, scanTimedOut
+    modEquipmentTableScan.ResolveCalibrationScanWindow ws, headerCell, _
+        sectionEndRow, sectionLastCol, scanLastRow, scanLastCol, headerWindowTruncated, scanTimedOut
     If scanTimedOut Then Exit Sub
     If headerWindowTruncated Then
         scanWindowTruncated = True
@@ -2872,14 +2709,14 @@ Private Sub CollectExpiredFromHeader( _
         ' 光有 DOWN_ROWS 这个常量定位不到是哪张表被截断。
         If scanWindowDiagnostic = vbNullString Then
             scanWindowDiagnostic = "HEADER=" & headerCell.Address(False, False) & _
-                "; DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+                "; DOWN_ROWS=" & CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
                 "; SCAN_LAST_ROW=" & CStr(scanLastRow)
         End If
     End If
 
     ' 向右扫描
     For c = lastCol + 1 To scanLastCol
-        If IsCalibrationScanBudgetExpired() Then
+        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
             scanTimedOut = True
             Exit Sub
         End If
@@ -2891,7 +2728,7 @@ Private Sub CollectExpiredFromHeader( _
     ' 向下扫描
     For r = headerCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
-            If IsCalibrationScanBudgetExpired() Then
+            If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
                 scanTimedOut = True
                 Exit Sub
             End If
@@ -2981,12 +2818,12 @@ Private Sub CollectExpiredFromCell( _
 
     cellKey = valueCell.Address(False, False)
     If seenDateCells.Exists(cellKey) Then Exit Sub
-    If AreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
+    If modEquipmentTableScan.AreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
     If IsError(valueCell.Value) Then Exit Sub
 
     ' 复用现有校对的有效期判定：日期语义 + 同行设备名称 + 最小年份
     ' 普通数字、称重次数和无设备名称的行不会进入本功能
-    If Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    If Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         ws, expiryHeaderCell, valueCell, expiryDate) Then Exit Sub
 
     seenDateCells.Add cellKey, True
@@ -3591,7 +3428,7 @@ Private Function ApplyDeviceRefreshResult( _
             result("StatusDetail") = DecodeU("5DF2,66F4,65B0,65E5,671F,3002")
 
             If mForcedExpiryWriteFault = FEW_FAULT_READBACK Or _
-               Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+               Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
                 ws, headerCell, valueCell, actualExpiryDate) Then
                 result("WriteStatus") = WS_WRITE_FAILED
                 result("StatusDetail") = DecodeU("5199,56DE,540E,5355,5143,683C,65E5,671F,65E0,6CD5,8BC6,522B,FF0C,4FDD,7559,963B,65AD,3002")
@@ -4071,7 +3908,7 @@ Private Function BuildScanTimeoutIssue( _
     issue("Code") = "CALIBRATION_SCAN_TIMEOUT"
     issue("Location") = ws.Name & "!" & CStr(sectionStartRow) & ":" & CStr(sectionEndRow)
     issue("Actual") = "SCAN_BUDGET=" & _
-        CStr(RECORD_CALIBRATION_SCAN_BUDGET_MS) & "ms"
+        CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_BUDGET_MS) & "ms"
     issue("Severity") = 2
     issue("Summary") = DecodeU( _
         "8BB0,5F55,5355,6709,6548,671F,626B,63CF,672A,5B8C,6210,FF0C,5DF2,8FBE,5230,672C,8F6E,9884,7B97,4E0A,9650,FF1B,672A,626B,63CF,8303,56F4,4FDD,7559,963B,65AD,3002")
@@ -4087,23 +3924,6 @@ Private Function DecodeU(ByVal hexUnits As String) As String
     DecodeU = modEmissionReportCore.DecodeUnicodeText(hexUnits)
 End Function
 
-Private Function SafeReadCellText(ByVal cell As Range) As String
-    If cell Is Nothing Then Exit Function
-    If IsError(cell.Value2) Then Exit Function
-    SafeReadCellText = Trim$(CStr(cell.Value2))
-End Function
-
-Private Function NormalizeRecordTitleText(ByVal sourceText As String) As String
-    Dim result As String
-    result = Trim$(sourceText)
-    result = Replace(result, " ", vbNullString)
-    result = Replace(result, vbTab, vbNullString)
-    result = Replace(result, Chr$(160), vbNullString)
-    result = Replace(result, ChrW$(&H3000), vbNullString)
-    result = Replace(result, ChrW$(&HFF1A), ":")
-    result = Replace(result, ChrW$(&HFF0C), ",")
-    NormalizeRecordTitleText = result
-End Function
 
 Private Function GetPrintableSearchRange(ByVal ws As Worksheet) As Range
     Dim printAreaText As String
@@ -4124,27 +3944,5 @@ Private Function GetPrintableSearchRange(ByVal ws As Worksheet) As Range
     Set usedRange = ws.UsedRange
     If Not usedRange Is Nothing Then
         Set GetPrintableSearchRange = usedRange
-    End If
-End Function
-
-Private Function AreaHasHiddenRowsOrColumns(ByVal target As Range) As Boolean
-    Dim cell As Range
-
-    If target Is Nothing Then
-        AreaHasHiddenRowsOrColumns = True
-        Exit Function
-    End If
-
-    If target.MergeCells Then
-        For Each cell In target.MergeArea.Cells
-            If cell.EntireRow.Hidden Or cell.EntireColumn.Hidden Then
-                AreaHasHiddenRowsOrColumns = True
-                Exit Function
-            End If
-        Next cell
-    Else
-        If target.EntireRow.Hidden Or target.EntireColumn.Hidden Then
-            AreaHasHiddenRowsOrColumns = True
-        End If
     End If
 End Function

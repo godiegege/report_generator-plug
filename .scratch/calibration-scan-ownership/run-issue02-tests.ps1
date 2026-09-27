@@ -14,6 +14,22 @@ $excel = $null
 $book = $null
 $watchdog = $null
 
+# Reuse production source decoding and header handling without running the importer's main body.
+$tokens = $null
+$parseErrors = $null
+$importPath = Join-Path $root 'tools/import_modules_into_workbook.ps1'
+$importAst = [Management.Automation.Language.Parser]::ParseFile(
+    $importPath, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count -gt 0) { throw 'Production importer has syntax errors.' }
+foreach ($functionName in @('Read-ModuleSource', 'Split-ModuleSource')) {
+    $definition = $importAst.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq $functionName
+    }, $true)
+    if ($null -eq $definition) { throw "Missing importer function: $functionName" }
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+
 # Existing bridge self-tests temporarily replace these values. Restore outside Excel too.
 $bridgeKey = 'HKCU:\Software\VB and VBA Program Settings\EmissionReport\CalibrationBridge'
 $bridgeNames = @('Script', 'Host', 'Port')
@@ -74,16 +90,17 @@ public class Issue02Window {
         $_.Extension -in '.bas', '.cls' -and $_.Name -ne 'modQueryCredentialLocal.bas'
     }
     foreach ($file in $files) {
-        $source = [IO.File]::ReadAllText($file.FullName)
+        $item = Split-ModuleSource (Read-ModuleSource $file.FullName) $file.BaseName
         $type = 1
         if ($file.Extension -eq '.cls') {
             $type = 2
-            $source = $source.Substring($source.IndexOf('Option Explicit'))
         }
-        $source = [regex]::Replace($source, '(?m)^Attribute[^\r\n]*\r?\n', '')
         $component = $book.VBProject.VBComponents.Add($type)
-        $component.Name = $file.BaseName
-        $component.CodeModule.AddFromString($source)
+        $component.Name = $item.Name
+        if ($component.CodeModule.CountOfLines -gt 0) {
+            $component.CodeModule.DeleteLines(1, $component.CodeModule.CountOfLines)
+        }
+        $component.CodeModule.AddFromString($item.Body)
     }
     Write-Host "Imported $($files.Count) modules into isolated Excel process $excelPid."
     $tests = @('RunCalibrationValidityBaselineSelfTests', 'RunCalibrationValidityParitySelfTests')
@@ -119,8 +136,8 @@ public class Issue02Window {
                 failure = '^FAIL:.*\u57FA\u7EBF 01\uFF1A'
             },
             @{
-                name = 'refresh-header'; module = 'modDeviceExpiryRefresh'
-                anchor = 'DecodeU("6709,6548,5230,671F"))'
+                name = 'refresh-header'; module = 'modEquipmentTableScan'
+                anchor = 'U("6709,6548,5230,671F"))'
                 insert = '    CalibrationHeaderLabels = Array("unused") ''ISSUE02_MUTATION'
                 entry = 'RunCalibrationValidityParitySelfTests'
                 # Chinese case-name prefix of parity case 01, escaped to keep this file ASCII.

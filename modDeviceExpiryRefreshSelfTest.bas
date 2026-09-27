@@ -2055,11 +2055,11 @@ Public Function RunBudgetControlledTests() As String
     ' 单元格就判超时，headerCount 停在 0，"没来得及扫到有效期表头"于是被写成
     ' "记录单里没有有效期字段"——记录单里明明有那一列，这是假阴性。
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
-    scanElapsedBefore = modDeviceExpiryRefresh.GetCalibrationScanElapsedMs()
+    scanElapsedBefore = modEquipmentTableScan.GetCalibrationScanElapsedMs()
     modQueryAdapter.BeginQuerySegment
     BusyWaitMs 600
     modQueryAdapter.EndQuerySegment
-    scanElapsedAfter = modDeviceExpiryRefresh.GetCalibrationScanElapsedMs()
+    scanElapsedAfter = modEquipmentTableScan.GetCalibrationScanElapsedMs()
     AssertTest modQueryAdapter.GetRoundElapsedMs() >= 500, _
         "查询计时段内的 600ms 必须计入整轮查询预算，当前：" & _
         CStr(modQueryAdapter.GetRoundElapsedMs()) & "ms"

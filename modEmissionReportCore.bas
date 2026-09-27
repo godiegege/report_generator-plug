@@ -6427,15 +6427,6 @@ Private Sub AssertDateExtractionConsumerPaths( _
         U("4E2D,6587,65E5,671F,7D27,8DDF,65F6,523B,4E0D,5F97,4EA7,751F,65E5,671F") & _
         U("5408,7406,6027,963B,65AD,7ED3,679C,3002")
 
-    ' 记录单日期读取器同样必须保留日期语义，并继续取文本里的最后一个日期。
-    reportWs.Range("A20").NumberFormat = "@"
-    reportWs.Range("A20").Value2 = chineseDateTimeRange
-    AssertProofreadingCacheCondition _
-        TryGetRecordDateFromCell(reportWs.Range("A20"), parsedDate) And _
-        Format$(parsedDate, "yyyy-mm-dd") = "2026-08-19", _
-        U("8BB0,5F55,5355,65E5,671F,8BFB,53D6,94FE,8DEF,5FC5,987B,4FDD,7559") & _
-        U("4E2D,6587,65E5,671F,7D27,8DDF,65F6,523B,7684,65E5,671F,8BED,4E49,3002")
-
     ' 固定地址无效时，FindProofTestDateAddress 必须能从打印范围发现同一写法。
     reportWs.Range("C113").Value2 = "not-a-date"
     reportWs.Range("A20").Value2 = U("68C0,6D4B,4E8E") & chineseDateTimeRange
@@ -9201,47 +9192,6 @@ Private Sub RegisterCalibrationExpiryReject( _
         entry("Locations") = entry("Locations") & "," & cellAddress
     End If
 End Sub
-
-Private Function TryGetRecordDateFromCell( _
-    ByVal targetCell As Range, _
-    ByRef parsedDate As Date) As Boolean
-
-    Dim sourceCell As Range
-    Dim dateItems As Collection
-    Dim sourceText As String
-    Dim serialValue As Double
-
-    Set sourceCell = targetCell
-    If targetCell.MergeCells Then _
-        Set sourceCell = targetCell.MergeArea.Cells(1, 1)
-
-    If Not IsRangeEligibleForReportOutput(sourceCell.Parent, sourceCell) Then Exit Function
-    If AreaHasHiddenRowsOrColumns(sourceCell) Then Exit Function
-    If IsError(sourceCell.Value) Or IsEmpty(sourceCell.Value) Then Exit Function
-
-    sourceText = ReadCellDisplayText(sourceCell)
-    If sourceText <> vbNullString Then
-        Set dateItems = ExtractDatesFromText(sourceText)
-        If dateItems.Count > 0 Then
-            parsedDate = CDate(dateItems(dateItems.Count))
-            TryGetRecordDateFromCell = True
-            Exit Function
-        End If
-    End If
-
-    ' Only accept a raw numeric value when it is in a realistic Excel-date
-    ' serial range. This prevents mileage, equipment numbers and other numeric
-    ' cells beside a date label from being interpreted as dates.
-    If IsNumeric(sourceCell.Value2) Then
-        serialValue = CDbl(sourceCell.Value2)
-        If serialValue >= CDbl(DateSerial(2000, 1, 1)) And _
-           serialValue <= CDbl(DateSerial(2100, 12, 31)) Then
-
-            parsedDate = CDate(serialValue)
-            TryGetRecordDateFromCell = True
-        End If
-    End If
-End Function
 
 
 Public Function ReadCellDisplayText( _
@@ -14586,7 +14536,7 @@ Private Sub KeepProofAddressOnlyWhenOutputVisible( _
     End If
 End Sub
 
-' 非校准定位（VIN、日期、里程、记录单标题、区段边界）的搜索范围。设备表扫描模块的
+' 非校准定位（报告字段、样车槽位、记录单标题与页码、区段边界等）的搜索范围。扫描模块的
 ' GetSectionPrintableRange 口径相同，两份各自保留（议题 06 定），校准扫描只用那一份。
 Private Function GetPrintableSearchRange(ByVal ws As Worksheet) As Range
 

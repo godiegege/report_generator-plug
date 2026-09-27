@@ -173,7 +173,8 @@ public class Issue06Window {
                 # 扫描时钟与查询时钟合并：扫描耗时不再扣掉查询计时段（扫描预算解耦议题 01
                 # 的 mutant-scan-clock-not-decoupled，现落在扫描模块）。
                 name = 'scan-clock-merged'; module = 'modEquipmentTableScan'
-                anchor = '    scanMs = elapsedSec * 1000# - CDbl(modQueryAdapter.GetRoundElapsedMs())'
+                anchor = '    scanMs = elapsedSec * 1000# - ' +
+                    'CDbl(modQueryAdapter.GetRoundElapsedMs())'
                 insert = "    scanMs = elapsedSec * 1000# 'ISSUE06_MUTATION"
                 entry = 'RunBudgetControlledTests'
                 # B8“查询耗时不得计入记录单扫描预算”。

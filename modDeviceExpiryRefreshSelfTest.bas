@@ -129,6 +129,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest actualText = "PASS", "受保护单元格写回验证：" & actualText
     actualText = RunRetainedExpiryLedgerSelfTests()
     AssertTest actualText = "PASS", "保留日期台账验证：" & actualText
+    actualText = RunHeaderAlignmentRefreshSelfTests()
+    AssertTest actualText = "PASS", "表头口径对齐验证：" & actualText
     expectedNewDate = DateAdd("yyyy", 1, Date)
     ' E8D2 用例必须独立于共用 expectedNewDate：其后 F/G/H 等多处断言以
     ' expectedNewDate 为基准，E8D2 只能读写自己的期望值变量 e8d2ExpectedDate。
@@ -1885,6 +1887,125 @@ Failed:
     RunRetainedExpiryLedgerSelfTests = "FAIL: " & _
         CStr(failureNumber) & " - " & failureText
 End Function
+
+' ============ 议题 05：自动更新与有效期检查对齐表头口径 ============
+
+' 四项对报告校对人员可见的变化，都以有效期检查的既有判定为准：
+'   1) 单元格内换行的有效期表头（有效↵期）现在会触发自动更新；
+'   2) 冒号断开的有效期表头（有效：期）现在会触发自动更新；
+'   3) 缺少设备上下文的裸“有效期”文本不再触发查询或写回；
+'   4) 不含“校准/检定”的单独“有效到期”表头不再触发自动更新。
+' 另有一例守护并排设备表切分：换行表头也必须作为表界，右表设备不得读到左表编号。
+' 只看外部可观察行为：是否发起查询、单元格是否被写回。
+Public Function RunHeaderAlignmentRefreshSelfTests() As String
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo Failed
+    AssertHeaderAlignmentRefresh "换行表头", _
+        "设备编号", "设备名称", "有效" & vbLf & "期", True
+    AssertHeaderAlignmentRefresh "冒号断开的表头", _
+        "设备编号", "设备名称", "有效：期", True
+    AssertHeaderAlignmentRefresh "缺少设备上下文的裸有效期", _
+        "编号", "名称", "有效期", False
+    AssertHeaderAlignmentRefresh "单独的有效到期", _
+        "设备编号", "设备名称", "有效到期", False
+    AssertNewlineHeaderSideBySideRefresh
+
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    RunHeaderAlignmentRefreshSelfTests = "PASS"
+    Exit Function
+Failed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunHeaderAlignmentRefreshSelfTests = "FAIL: " & _
+        CStr(failureNumber) & " - " & failureText
+End Function
+
+' 过期设备 DEV-001（2023-01-01，试验结束 2024-06-15）：表头被认下时，受控查询返回
+' 新有效期并写回；不被认下时既不查询也不改动单元格。设备名“底盘测功机”不含设备
+' 上下文词，上下文只能来自表头行。
+Private Sub AssertHeaderAlignmentRefresh( _
+    ByVal caseName As String, _
+    ByVal numberHeader As String, _
+    ByVal nameHeader As String, _
+    ByVal expiryHeader As String, _
+    ByVal expectRefresh As Boolean)
+
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim queryCount As Long
+    Dim actualExpiry As Date
+
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(FIXTURE_NUMBER_COL & "1").Value2 = numberHeader
+    recordSheet.Range(FIXTURE_NAME_COL & "1").Value2 = nameHeader
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "1").Value2 = expiryHeader
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    RunRefresh recordSheet, resultSheet, "R-HEADER", DateSerial(2024, 6, 15), _
+        outputRow, issueLog, issueCount
+    queryCount = modDeviceExpiryRefresh.GetControlledQueryCount()
+    actualExpiry = ExpiryValue(recordSheet, 2)
+    CloseFixture fixtureWorkbook
+
+    If expectRefresh Then
+        AssertTest queryCount = 1, caseName & "：应发起一次查询，实际 " & CStr(queryCount)
+        AssertTest actualExpiry = DateAdd("yyyy", 1, Date), _
+            caseName & "：应写回计量系统有效期，实际 " & Format$(actualExpiry, "yyyy-mm-dd")
+    Else
+        AssertTest queryCount = 0, caseName & "：不应发起查询，实际 " & CStr(queryCount)
+        AssertTest actualExpiry = DateSerial(2023, 1, 1), _
+            caseName & "：不应改动有效期，实际 " & Format$(actualExpiry, "yyyy-mm-dd")
+    End If
+End Sub
+
+' 换行表头现在会被自动更新识别，并排设备表的切分也必须认得它：左表表头“有效↵期”、
+' 右表过期设备 DEV-001。切分漏掉左表头时，右表设备会越界读到左表的编号
+' DEV-LEFT-NOT-FOUND（受控查询返回未找到、不写回）。
+Private Sub AssertNewlineHeaderSideBySideRefresh()
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim queryCount As Long
+    Dim leftExpiry As Date
+    Dim rightExpiry As Date
+
+    Set fixtureWorkbook = CreateSideBySideFixture( _
+        "DEV-LEFT-NOT-FOUND", "排放分析仪", DateSerial(2027, 1, 1), _
+        "DEV-001", "底盘测功机", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(SIDE_LEFT_EXPIRY_COL & "1").Value2 = "有效" & vbLf & "期"
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    RunRefresh recordSheet, resultSheet, "R-HEADER-SIDE", DateSerial(2024, 6, 15), _
+        outputRow, issueLog, issueCount
+    queryCount = modDeviceExpiryRefresh.GetControlledQueryCount()
+    leftExpiry = CDate(recordSheet.Range(SIDE_LEFT_EXPIRY_COL & "2").Value)
+    rightExpiry = CDate(recordSheet.Range(SIDE_RIGHT_EXPIRY_COL & "2").Value)
+    CloseFixture fixtureWorkbook
+
+    AssertTest queryCount = 1, "换行表头并排表：应只查询右表设备一次，实际 " & CStr(queryCount)
+    AssertTest rightExpiry = DateAdd("yyyy", 1, Date), _
+        "换行表头并排表：右表设备应按本表编号写回，实际 " & Format$(rightExpiry, "yyyy-mm-dd")
+    AssertTest leftExpiry = DateSerial(2027, 1, 1), "换行表头并排表：左表未过期设备不应改动"
+End Sub
 
 ' 受保护写回夹具：第 2 行有效期单元格解锁，其余保持默认锁定
 Private Function CreateProtectedWriteFixture( _

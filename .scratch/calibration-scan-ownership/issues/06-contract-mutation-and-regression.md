@@ -24,3 +24,11 @@
   本票需确认两份口径不再分叉：要么让非校准调用方改用扫描模块的实现，要么明确记录两者
   用途不同、各自保留。同样的判断也适用于报告核心 `NormalizeRecordTitleText` 与扫描模块
   `NormalizeValidityHeaderText`（语义逐字一致的两份归一化）。
+- 2026-09-27（议题 05 交接）：上条提到的扫描模块两个函数已改名为 `GetSectionPrintableRange`
+  / `AnchorHasHiddenRowsOrColumns` 并改为 Public：自动更新的设备列定位与台账复判改用它们，
+  自动更新模块自有的 `GetPrintableSearchRange` 已删除。报告核心那两份非校准实现未动。
+  扫描模块里 `IsCalibrationHeaderText` / `NormalizeScanHeaderText` /
+  `MergedAreaHasHiddenRowsOrColumns` 仍保留，只服务共享窗口边界的“下一张表”判定和自动更新的
+  设备编号列定位（spec 要求窗口语义与编号读取不变），不再参与有效期表头识别。
+  “表头口径分叉”变异体已随议题 05 的运行器 `run-issue05-tests.ps1` 实施（见议题 05 评论），
+  本票复跑即可。

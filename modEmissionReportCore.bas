@@ -8331,7 +8331,8 @@ End Sub
 
 ' 议题 02：在现有区段级入口上固定有效期检查写入校对结果表 D:H 列的登记行。
 ' 期望文本全部按字面写出，不引用生产常量或格式化函数，重构改动文案时基线必然失败。
-' 两条路径的口径分叉（换行表头、带冒号表头等）由议题 05 处理，本组测试不改变它们。
+' 议题 05 让自动更新向有效期检查对齐（换行表头、带冒号表头等），本组基线逐条不变；
+' 对齐后的两条路径由一致性测试 11–16 守护。
 
 Public Function RunCalibrationValidityBaselineSelfTests() As String
     Dim fixture As Workbook
@@ -8406,8 +8407,9 @@ End Function
 ' 接受的日期都设为已过期，让“考察过的单元格集合”等于“逐格可见的集合”；再混入文本型
 ' 日期，使两条路径在日期解析上的分叉也会表现为集合不同。被拒绝的日期（非法、越窗）
 ' 两条路径都不逐格输出，只由基线覆盖。
-' 合并表头只隐藏非锚点列时两条路径当前判定不同（自动更新整张表跳过，有效期检查照常
-' 识别），属于口径分叉，只在基线里固定有效期检查的行为，这里只收锚点列隐藏的一致情形。
+' 议题 05 起两条路径消费同一份扫描结果；11–16 是 04 完成时两条路径判定不同的表头
+' （换行、冒号、缺上下文的裸“有效期”、“有效到期”、合并表头只隐藏非锚点列），
+' 用来在口径再次分叉时失败。
 Public Function RunCalibrationValidityParitySelfTests() As String
     Dim fixture As Workbook
     Dim failureText As String
@@ -8461,6 +8463,36 @@ Public Function RunCalibrationValidityParitySelfTests() As String
 
     Set fixture = BuildBaselineHiddenColumnHeaderFixture("C")
     AssertParityCellsAgree "一致性 10：合并表头锚点列隐藏", fixture, "H13"
+    CloseBaselineFixture fixture
+
+    ' 议题 05：以下五种表头在 04 完成时两条路径判定不同，自动更新改为消费扫描结果后
+    ' 向有效期检查对齐。
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "有效" & vbLf & "期"
+    AssertParityCellsAgree "一致性 11：单元格内换行的有效期表头", fixture, "C4"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "有效：期"
+    AssertParityCellsAgree "一致性 12：冒号断开的有效期表头", fixture, "C4"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "校准有效期："
+    AssertParityCellsAgree "一致性 13：带冒号的校准有效期表头", fixture, "C4"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineNoContextHeaderFixture()
+    AssertParityCellsAgree "一致性 14：缺少设备上下文的裸有效期文本", fixture, "（空）"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "有效到期"
+    AssertParityCellsAgree "一致性 15：不含校准/检定的有效到期表头", fixture, "（空）"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineHiddenColumnHeaderFixture("D")
+    AssertParityCellsAgree "一致性 16：合并表头非锚点列隐藏", fixture, "C4,H13"
     CloseBaselineFixture fixture
 
     Set fixture = Nothing
@@ -8665,6 +8697,22 @@ Private Function BuildBaselineBudgetExhaustedFixture() As Workbook
     recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
     SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
     Set BuildBaselineBudgetExhaustedFixture = wb
+End Function
+
+' 裸“有效期”表头周边没有设备上下文（“设备/仪器/计量器具/校准/检定”等）：表头行只有
+' 裸“编号”“名称”，设备名也不含上下文词。同行左侧有名称列、下方设备带名称和编号，
+' 表头一旦被认下就会查询并写回，所以“（空）”确实表示表头未被识别。
+Private Function BuildBaselineNoContextHeaderFixture() As Workbook
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+
+    Set wb = BuildBaselineFixture()
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Range("A3:C3").Value = Array("编号", "名称", "有效期")
+    recordWs.Columns("C").ColumnWidth = 14
+    recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
+    Set BuildBaselineNoContextHeaderFixture = wb
 End Function
 
 ' 设备行带过期日期，但所在列的表头不是有效期表头：两条路径都不应考察它，

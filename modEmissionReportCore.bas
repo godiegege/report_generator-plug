@@ -178,11 +178,6 @@ Private mMultiVehicleSelfTestStep As String
 Private Const PROOF_SCOPE_MAX_AREAS As Long = 4096
 Private Const PROOF_SCOPE_MAX_CELLS As Double = 200000#
 
-Private Const RECORD_USE_DATE_HEADER_LOOKUP_ROWS As Long = 12
-Private Const RECORD_USE_DATE_NEARBY_ROWS As Long = 12
-Private Const RECORD_USE_DATE_NEARBY_COLS As Long = 24
-Private Const RECORD_USE_DATE_VALUE_RIGHT_COLS As Long = 16
-Private Const RECORD_USE_DATE_VALUE_DOWN_ROWS As Long = 4
 Private Const CROSS_SAME_DAY_MILEAGE_WARN As Double = 300#
 Private Const CROSS_DAILY_MILEAGE_WARN As Double = 1500#
 Private Const MIN_MILEAGE_INCREASE_NORMAL_KM As Double = 24#
@@ -4848,8 +4843,8 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     ' C7 = 9999-08-19（B7 有设备名）：解析成功但年份越窗，必须出「年份超出判定窗」
     ' 的独立提示（第一轮会把它混进「无法解析」，文案为假——红轮）；
     ' C8 = 2026-08-19（B8 留空）：日期完全可解析，仅因行内无设备名被跳过——按
-    ' CONTEXT.md L22 该行本就不参与校准判断，必须维持静默（第一轮会报「无法解析」，
-    ' 对该格为假——红轮核心用例）。
+    ' CONTEXT.md「记录单设备校准有效期检查」该行本就不参与校准判断，必须维持静默
+    ' （第一轮会报「无法解析」，对该格为假——红轮核心用例）。
     recordWs.Range("A5").Value2 = "DEV-SUSPECT"
     recordWs.Range("B5").Value2 = U("5E95,76D8,6D4B,529F,673A")
     recordWs.Range("C5").NumberFormat = "General"
@@ -4907,8 +4902,9 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
 
     ' 2026-09-19 收尾（议题 03）：同一类「无设备名」的行，可见性必须一致。C15、C16 都
     ' 不填设备名，一个填非法日期（2026-13-45），一个填年份越窗的日期（9999-08-19）。
-    ' 按 CONTEXT.md L22 两行都不参与校准判断、都必须静默；修复前「解析失败」先于设备名
-    ' 判定返回，C15 因此出了一条提示行，而 C16 静默——同类行两种可见性。
+    ' 按 CONTEXT.md「记录单设备校准有效期检查」两行都不参与校准判断、都必须静默；
+    ' 修复前「解析失败」先于设备名判定返回，C15 因此出了一条提示行，而 C16 静默——
+    ' 同类行两种可见性。
     recordWs.Range("A15").Value2 = "DEV-NO-NAME-BAD"
     recordWs.Range("C15").NumberFormat = "@"
     recordWs.Range("C15").Value2 = "2026-13-45"
@@ -5003,7 +4999,8 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("FF0C,5F53,524D,5185,5BB9,FF1A") & _
         c7Detail
     ' C8（2026-08-19，B8 留空）：日期完全可解析，仅因行内无设备名被跳过——
-    ' 按 CONTEXT.md L22 该行本就不参与校准判断，不得出任何结果行。
+    ' 按 CONTEXT.md「记录单设备校准有效期检查」该行本就不参与校准判断，
+    ' 不得出任何结果行。
     AssertProofreadingCacheCondition _
         c8Level = vbNullString, _
         U("65E0,8BBE,5907,540D,7684,884C,672C,5C31,4E0D,53C2,4E0E,6821,51C6,5224,65AD") & _
@@ -5061,10 +5058,11 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         U("63D0,793A,884C,FF0C,5F53,524D,7ED3,679C,8868,FF1A") & _
         d3Level
 
-    ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md L22 的独立条件，判定顺序必须在
-    ' 「在写日期但写错了」之前。C15 与 C16 都没填设备名：修复前 C15（2026-13-45）因
-    ' 解析失败先返回而出了提示行，C16（9999-08-19）却静默——同一类行两种可见性。
-    ' 两行都必须静默，这条断言与 C16 那条一起把「同类行可见性一致」钉死。
+    ' 2026-09-19 收尾（议题 03）：设备名是 CONTEXT.md「记录单设备校准有效期检查」的
+    ' 独立条件，判定顺序必须在「在写日期但写错了」之前。C15 与 C16 都没填设备名：
+    ' 修复前 C15（2026-13-45）因解析失败先返回而出了提示行，C16（9999-08-19）却
+    ' 静默——同一类行两种可见性。两行都必须静默，这条断言与 C16 那条一起把
+    ' 「同类行可见性一致」钉死。
     AssertProofreadingCacheCondition _
         c15Level = vbNullString, _
         U("65E0,8BBE,5907,540D,7684,884C,672C,5C31") & _
@@ -7918,12 +7916,13 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' 2026-09-18 第二轮审查修复（P0/P1）：按拒绝原因分桶输出——「解析失败」与
     ' 「年份越窗」是两件不同的事（后者解析成功、只是年份超出判定窗），合并成一句
     ' 「无法解析」对后者为假。按固定原因顺序各出至多一条提示行；行内无设备名的
-    ' 跳过（EXPIRY_REJECT_NO_EQUIPMENT_NAME）按 CONTEXT.md L22 本就不参与校准判断，
-    ' 维持静默。
+    ' 跳过（EXPIRY_REJECT_NO_EQUIPMENT_NAME）按 CONTEXT.md
+    ' 「记录单设备校准有效期检查」本就不参与校准判断，维持静默。
     ' 2026-09-19 第四轮审查修复：解析失败类只剩 EXPIRY_REJECT_PARSE_FAILED 一个原因——
     ' EXPIRY_REJECT_NO_DATE_SEMANTIC 是「压根不是在写日期」
     ' （普通文本、纯数字、称重次数），
-    ' 按 CONTEXT.md L22 本就不参与校准判断，登记侧不再收它，这里也就不必再合桶。
+    ' 按 CONTEXT.md「记录单设备校准有效期检查」本就不参与校准判断，登记侧不再收它，
+    ' 这里也就不必再合桶。
     ' 文案同步改口径：判别依据已不是「起手是四位年」而是「命中日期形态」；主语用
     ' 「这些填写」而不是「这些设备」——无设备名的行也可能落进本类。
     ReportCalibrationExpirySuspects suspectRegistry, _
@@ -7943,7 +7942,7 @@ Public Sub ScanCalibrationValidityInRecordSection( _
         recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
 End Sub
 
-' 单个有效期候选的消费与登记（议题 04 前身为 EvaluateCalibrationExpiryCell 的登记部分）：
+' 单个有效期候选的消费与登记（议题 04 由原逐格判定过程的登记部分拆出）：
 ' 候选的隐藏过滤、错误值过滤、行号过滤、解析与缓存都在扫描模块；这里只按拒绝原因
 ' 分流登记，并把已识别日期与报告试验结束日期比较、登记过期错误行。
 ' 2026-09-18 审查修复（P1 消除静默跳过）：在写日期却未能参与校准判断的填写
@@ -9202,339 +9201,6 @@ Private Sub RegisterCalibrationExpiryReject( _
         entry("Locations") = entry("Locations") & "," & cellAddress
     End If
 End Sub
-
-Private Function FindEquipmentUseDateForCalibrationCell( _
-    ByVal ws As Worksheet, _
-    ByVal calibrationCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long, _
-    ByRef useDate As Date, _
-    ByRef sourceLocation As String) As Boolean
-
-    Dim printableRange As Range
-    Dim currentCell As Range
-    Dim headerCell As Range
-    Dim candidateDate As Date
-    Dim bestDate As Date
-    Dim bestDistance As Long
-    Dim currentDistance As Long
-    Dim r As Long
-    Dim c As Long
-    Dim minRow As Long
-    Dim maxRow As Long
-    Dim minCol As Long
-    Dim maxCol As Long
-    Dim headerRow As Long
-    Dim headerText As String
-    Dim candidateLocation As String
-
-    Set printableRange = GetPrintableSearchRange(ws)
-    If printableRange Is Nothing Then Exit Function
-
-    ' Priority 1A: a date column whose header is above the same equipment row.
-    minCol = printableRange.Column
-    maxCol = printableRange.Column + printableRange.Columns.Count - 1
-    If calibrationCell.Column - RECORD_USE_DATE_NEARBY_COLS > minCol Then _
-        minCol = calibrationCell.Column - RECORD_USE_DATE_NEARBY_COLS
-    If calibrationCell.Column + RECORD_USE_DATE_NEARBY_COLS < maxCol Then _
-        maxCol = calibrationCell.Column + RECORD_USE_DATE_NEARBY_COLS
-
-    For c = minCol To maxCol
-        If TryGetRecordDateFromCell(ws.Cells(calibrationCell.Row, c), candidateDate) Then
-            For headerRow = calibrationCell.Row - 1 To _
-                calibrationCell.Row - RECORD_USE_DATE_HEADER_LOOKUP_ROWS Step -1
-
-                If headerRow < sectionStartRow Then Exit For
-                Set headerCell = ws.Cells(headerRow, c)
-                If headerCell.MergeCells Then _
-                    Set headerCell = headerCell.MergeArea.Cells(1, 1)
-
-                headerText = ReadCellDisplayText(headerCell)
-                If IsEquipmentSpecificUseDateLabel(headerText) Then
-                    useDate = candidateDate
-                    sourceLocation = ws.Name & "!" & _
-                        ws.Cells(calibrationCell.Row, c).Address(False, False)
-                    FindEquipmentUseDateForCalibrationCell = True
-                    Exit Function
-                End If
-            Next headerRow
-        End If
-    Next c
-
-    ' Priority 1B: nearest explicit use/test-date label and its attached value.
-    minRow = calibrationCell.Row - RECORD_USE_DATE_NEARBY_ROWS
-    If minRow < sectionStartRow Then minRow = sectionStartRow
-    maxRow = calibrationCell.Row + RECORD_USE_DATE_NEARBY_ROWS
-    If maxRow > sectionEndRow Then maxRow = sectionEndRow
-
-    bestDistance = 2147483647
-    For r = minRow To maxRow
-        For c = minCol To maxCol
-            Set currentCell = ws.Cells(r, c)
-            If Not AreaHasHiddenRowsOrColumns(currentCell) Then
-                headerText = ReadCellDisplayText(currentCell)
-                If IsEquipmentSpecificUseDateLabel(headerText) Then
-                    If TryReadDateAttachedToLabel( _
-                        ws, currentCell, sectionStartRow, sectionEndRow, _
-                        candidateDate, candidateLocation) Then
-
-                        currentDistance = Abs(r - calibrationCell.Row) + _
-                            Abs(c - calibrationCell.Column)
-                        If currentDistance < bestDistance Then
-                            bestDistance = currentDistance
-                            bestDate = candidateDate
-                            sourceLocation = candidateLocation
-                        End If
-                    End If
-                End If
-            End If
-        Next c
-    Next r
-
-    If bestDistance < 2147483647 Then
-        useDate = bestDate
-        FindEquipmentUseDateForCalibrationCell = True
-    End If
-End Function
-
-Private Function FindRecordSectionTestEndDate( _
-    ByVal ws As Worksheet, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long, _
-    ByRef testEnd As Date, _
-    ByRef sourceLocation As String) As Boolean
-
-    Dim printableRange As Range
-    Dim sectionRange As Range
-    Dim currentCell As Range
-    Dim currentDate As Date
-    Dim currentLocation As String
-    Dim headerText As String
-    Dim latestDate As Date
-    Dim latestLocation As String
-    Dim foundAny As Boolean
-
-    Set printableRange = GetPrintableSearchRange(ws)
-    If printableRange Is Nothing Then Exit Function
-
-    On Error Resume Next
-    Set sectionRange = Intersect( _
-        printableRange, ws.Rows(CStr(sectionStartRow) & ":" & CStr(sectionEndRow)))
-    On Error GoTo 0
-    If sectionRange Is Nothing Then Exit Function
-
-    For Each currentCell In sectionRange.Cells
-        If Not AreaHasHiddenRowsOrColumns(currentCell) Then
-            headerText = ReadCellDisplayText(currentCell)
-            If IsRecordSectionTestDateLabel(headerText) Then
-                If TryReadDateAttachedToLabel( _
-                    ws, currentCell, sectionStartRow, sectionEndRow, _
-                    currentDate, currentLocation) Then
-
-                    If Not foundAny Or currentDate > latestDate Then
-                        latestDate = currentDate
-                        latestLocation = currentLocation
-                    End If
-                    foundAny = True
-                End If
-            End If
-        End If
-    Next currentCell
-
-    If foundAny Then
-        testEnd = latestDate
-        sourceLocation = latestLocation
-        FindRecordSectionTestEndDate = True
-    End If
-End Function
-
-Private Function IsEquipmentSpecificUseDateLabel( _
-    ByVal sourceText As String) As Boolean
-
-    Dim normalizedText As String
-
-    normalizedText = NormalizeRecordTitleText(sourceText)
-    If normalizedText = vbNullString Then Exit Function
-    If IsExcludedCalibrationReferenceDateLabel(normalizedText) Then Exit Function
-
-    IsEquipmentSpecificUseDateLabel = _
-        InStr(1, normalizedText, U("4F7F,7528,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("4F7F,7528,65F6,95F4"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("8BD5,9A8C,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("68C0,6D4B,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6D4B,8BD5,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("8BD5,9A8C,65F6,95F4"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("68C0,6D4B,65F6,95F4"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6D4B,8BD5,65F6,95F4"), vbTextCompare) > 0
-End Function
-
-Private Function IsRecordSectionTestDateLabel( _
-    ByVal sourceText As String) As Boolean
-
-    Dim normalizedText As String
-
-    normalizedText = NormalizeRecordTitleText(sourceText)
-    If normalizedText = vbNullString Then Exit Function
-    If IsExcludedCalibrationReferenceDateLabel(normalizedText) Then Exit Function
-
-    IsRecordSectionTestDateLabel = _
-        InStr(1, normalizedText, U("8BD5,9A8C,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("68C0,6D4B,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6D4B,8BD5,65E5,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("8BD5,9A8C,65F6,95F4"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("68C0,6D4B,65F6,95F4"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6D4B,8BD5,65F6,95F4"), vbTextCompare) > 0
-End Function
-
-Private Function IsExcludedCalibrationReferenceDateLabel( _
-    ByVal normalizedText As String) As Boolean
-
-    IsExcludedCalibrationReferenceDateLabel = _
-        InStr(1, normalizedText, U("9001,6837"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("751F,4EA7"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6709,6548"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("5230,671F"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6821,51C6"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6548,51C6"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("68C0,5B9A"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("8BA1,91CF"), vbTextCompare) > 0
-End Function
-
-Private Function TryReadDateAttachedToLabel( _
-    ByVal ws As Worksheet, _
-    ByVal labelCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long, _
-    ByRef parsedDate As Date, _
-    ByRef sourceLocation As String) As Boolean
-
-    Dim anchorCell As Range
-    Dim candidateCell As Range
-    Dim currentDate As Date
-    Dim firstCol As Long
-    Dim lastCol As Long
-    Dim r As Long
-    Dim c As Long
-
-    Set anchorCell = labelCell
-    If labelCell.MergeCells Then _
-        Set anchorCell = labelCell.MergeArea.Cells(1, 1)
-
-    If TryGetRecordDateFromCell(anchorCell, currentDate) Then
-        parsedDate = currentDate
-        sourceLocation = ws.Name & "!" & anchorCell.Address(False, False)
-        TryReadDateAttachedToLabel = True
-        Exit Function
-    End If
-
-    firstCol = anchorCell.Column + 1
-    If labelCell.MergeCells Then
-        firstCol = labelCell.MergeArea.Column + labelCell.MergeArea.Columns.Count
-    End If
-    lastCol = firstCol + RECORD_USE_DATE_VALUE_RIGHT_COLS - 1
-    If lastCol > ws.Columns.Count Then lastCol = ws.Columns.Count
-
-    For c = firstCol To lastCol
-        Set candidateCell = ws.Cells(anchorCell.Row, c)
-        If candidateCell.Row >= sectionStartRow And _
-           candidateCell.Row <= sectionEndRow Then
-
-            If Not IsRecordDateCandidateLinkedToExcludedLabel( _
-                ws, candidateCell, sectionStartRow) Then
-
-                If TryGetRecordDateFromCell(candidateCell, currentDate) Then
-                    parsedDate = currentDate
-                    sourceLocation = ws.Name & "!" & candidateCell.Address(False, False)
-                    TryReadDateAttachedToLabel = True
-                    Exit Function
-                End If
-            End If
-        End If
-    Next c
-
-    For r = anchorCell.Row + 1 To _
-        anchorCell.Row + RECORD_USE_DATE_VALUE_DOWN_ROWS
-
-        If r > sectionEndRow Then Exit For
-        For c = anchorCell.Column To anchorCell.Column + _
-            RECORD_USE_DATE_VALUE_RIGHT_COLS
-
-            If c > ws.Columns.Count Then Exit For
-            Set candidateCell = ws.Cells(r, c)
-            If Not IsRecordDateCandidateLinkedToExcludedLabel( _
-                ws, candidateCell, sectionStartRow) Then
-
-                If TryGetRecordDateFromCell(candidateCell, currentDate) Then
-                    parsedDate = currentDate
-                    sourceLocation = ws.Name & "!" & candidateCell.Address(False, False)
-                    TryReadDateAttachedToLabel = True
-                    Exit Function
-                End If
-            End If
-        Next c
-    Next r
-End Function
-
-Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
-    ByVal ws As Worksheet, _
-    ByVal candidateCell As Range, _
-    ByVal sectionStartRow As Long) As Boolean
-
-    Dim checkCell As Range
-    Dim checkText As String
-    Dim r As Long
-    Dim c As Long
-    Dim firstRow As Long
-    Dim firstCol As Long
-
-    firstRow = candidateCell.Row - RECORD_USE_DATE_HEADER_LOOKUP_ROWS
-    If firstRow < sectionStartRow Then firstRow = sectionStartRow
-
-    For r = candidateCell.Row - 1 To firstRow Step -1
-        Set checkCell = ws.Cells(r, candidateCell.Column)
-        If checkCell.MergeCells Then _
-            Set checkCell = checkCell.MergeArea.Cells(1, 1)
-
-        checkText = NormalizeRecordTitleText( _
-            ReadCellDisplayText(checkCell))
-        If checkText <> vbNullString Then
-            If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
-               modEquipmentTableScan.IsCalibrationValidityHeaderCell( _
-                    ws, checkCell, sectionStartRow, candidateCell.Row) Then
-
-                IsRecordDateCandidateLinkedToExcludedLabel = True
-                Exit Function
-            End If
-
-            If IsEquipmentSpecificUseDateLabel(checkText) Or _
-               IsRecordSectionTestDateLabel(checkText) Then Exit For
-        End If
-    Next r
-
-    firstCol = candidateCell.Column - RECORD_USE_DATE_VALUE_RIGHT_COLS
-    If firstCol < 1 Then firstCol = 1
-
-    For c = candidateCell.Column - 1 To firstCol Step -1
-        Set checkCell = ws.Cells(candidateCell.Row, c)
-        If checkCell.MergeCells Then _
-            Set checkCell = checkCell.MergeArea.Cells(1, 1)
-
-        checkText = NormalizeRecordTitleText( _
-            ReadCellDisplayText(checkCell))
-        If checkText <> vbNullString Then
-            If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
-               modEquipmentTableScan.IsCalibrationValidityHeaderCell( _
-                    ws, checkCell, sectionStartRow, candidateCell.Row) Then
-
-                IsRecordDateCandidateLinkedToExcludedLabel = True
-                Exit Function
-            End If
-
-            If IsEquipmentSpecificUseDateLabel(checkText) Or _
-               IsRecordSectionTestDateLabel(checkText) Then Exit For
-        End If
-    Next c
-End Function
 
 Private Function TryGetRecordDateFromCell( _
     ByVal targetCell As Range, _
@@ -14785,6 +14451,10 @@ Private Function IsRecordTitleTextForReport( _
                     vbTextCompare) > 0
     End Select
 End Function
+
+' 记录单标题、报告名等非校准文本的归一化。设备表扫描模块的 NormalizeValidityHeaderText
+' 与本函数语义逐字一致，但属于有效期表头识别口径，两份刻意各自保留（议题 06 定）：
+' 这里因标题匹配调整时不牵动校准口径，校准代码也不得改回调用本函数。
 Public Function NormalizeRecordTitleText( _
     ByVal valueText As String) As String
 
@@ -14916,6 +14586,8 @@ Private Sub KeepProofAddressOnlyWhenOutputVisible( _
     End If
 End Sub
 
+' 非校准定位（VIN、日期、里程、记录单标题、区段边界）的搜索范围。设备表扫描模块的
+' GetSectionPrintableRange 口径相同，两份各自保留（议题 06 定），校准扫描只用那一份。
 Private Function GetPrintableSearchRange(ByVal ws As Worksheet) As Range
 
     Set GetPrintableSearchRange = GetEffectiveReportOutputRange(ws)

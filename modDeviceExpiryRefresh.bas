@@ -696,16 +696,6 @@ Private Sub RegisterVerifiedDeviceLedger( _
     PersistWrittenCellEntry ws, valueCell, entry
 End Sub
 
-' 兼容别名：保留原接口名，直接转发到解耦后的台账登记方法
-Private Sub RegisterRoundWrittenCell( _
-    ByVal ws As Worksheet, _
-    ByVal valueCell As Range, _
-    ByVal deviceInfo As Object, _
-    ByVal result As Object)
-
-    RegisterVerifiedDeviceLedger ws, valueCell, deviceInfo, result
-End Sub
-
 ' 已被其他报告写回（本轮或此前若干轮）、对本报告已不显示为过期的单元格，
 ' 仍按本报告自身试验结束日重新判定；写回该单元格的那份报告本身（同一报告编号、
 ' 同一试验结束日）和本报告仍判为过期并正常处理的单元格不重复登记。
@@ -830,6 +820,10 @@ End Function
 ' RDE 区段同一套 PEMS 的各部件行（VMJ9GFUB-GS、VMJ9GFUB-PN…）解析出同一个主机前缀，
 ' 记录单把某一行改填同套的另一个部件编号时，校准依据不变，阻断不能就此丢掉。
 ' 记录本身不删：换回原设备时，同一台设备的历史依据仍然成立。
+' 刻意不重判 HeaderRef 是否仍被区段扫描认作有效期表头（议题 06 评估后保留）：旧口径下
+' （如“有效到期”、缺设备上下文的裸“有效期”）写回过的记录，其校准依据来自对该设备的
+' 真实查询，对本报告仍是真的；按新表头口径丢掉它只会在漏判方向上放松阻断。
+' 新的写回只出自区段扫描认出的候选，这类记录不会再新增。
 Private Function IsLedgerEntryDeviceUnchanged( _
     ByVal ws As Worksheet, _
     ByVal entry As Object, _
@@ -2105,7 +2099,7 @@ Private Function ResolveSectionHeaders( _
         For Each currentCell In sectionRange.Cells
             If Not IsError(currentCell.Value2) Then
                 headerText = modEquipmentTableScan.SafeReadCellText(currentCell)
-                normalizedText = modEquipmentTableScan.NormalizeScanHeaderText(headerText)
+                normalizedText = modEquipmentTableScan.NormalizeLayoutHeaderText(headerText)
                 If normalizedText <> vbNullString Then
                     rank = DeviceNumberHeaderRank(normalizedText)
                     If rank > 0 Then

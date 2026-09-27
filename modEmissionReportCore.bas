@@ -7802,7 +7802,10 @@ Public Function TryGetRecordSectionBoundsForReport( _
 End Function
 
 ' 有效期校验的区段级入口，与自动更新的 RefreshRecordDevicesForProofreading 成对：
-' 两者按 CONTEXT.md L28-36 共用同一套设备表边界，结果都写进报告校对表。
+' 两者共用同一套设备表边界（设备表边界与扫描窗口），结果都写进报告校对表。
+' 议题 04 起，区段遍历、有效期表头识别、单元格判定、区段内去重与解析缓存都在设备表
+' 扫描模块（modEquipmentTableScan.ScanRecordSectionValidityCandidates）；本入口只保留
+' 按试验结束日期的过期判定、校对结果登记、疑似填写分桶提示、窗口截断警告与各结论。
 ' 本入口只登记结果行，不弹消息框、不改记录单，可单独驱动一个区段。
 Public Sub ScanCalibrationValidityInRecordSection( _
     ByVal recordWs As Worksheet, _
@@ -7817,14 +7820,8 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ByRef issueLog As String, _
     ByRef issueCount As Long)
 
-    Dim printableRange As Range
-    Dim sectionRange As Range
-    Dim currentCell As Range
-    Dim headerCell As Range
-    Dim seenHeaders As Object
-    Dim seenDateCells As Object
-    Dim parsedExpiryCache As Object
-    Dim headerKey As String
+    Dim scanResult As Object
+    Dim scanEvent As Object
     Dim headerCount As Long
     Dim dateCount As Long
     Dim expiredCount As Long
@@ -7833,62 +7830,43 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' value 为 Dictionary("Count" -> Long, "Locations" -> String)。此后新增拒绝
     ' 原因不再增加参数。
     Dim suspectRegistry As Object
-    Dim sectionLastCol As Long
-    Dim scanWindowWarningAdded As Boolean
-    Dim scanTimedOut As Boolean
+    Dim scanComplete As Boolean
 
-    Set printableRange = GetPrintableSearchRange(recordWs)
-    If printableRange Is Nothing Then Exit Sub
+    ' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），静默跳过。
+    Set scanResult = modEquipmentTableScan.ScanRecordSectionValidityCandidates( _
+        recordWs, startRow, endRow)
+    If scanResult Is Nothing Then Exit Sub
 
-    On Error Resume Next
-    Set sectionRange = Intersect( _
-        printableRange, recordWs.Rows(CStr(startRow) & ":" & CStr(endRow)))
-    On Error GoTo 0
-    If sectionRange Is Nothing Then Exit Sub
-    sectionLastCol = sectionRange.Column + sectionRange.Columns.Count - 1
+    scanComplete = CBool(scanResult("Complete"))
+    headerCount = CLng(scanResult("HeaderCount"))
 
-    Set seenHeaders = CreateObject("Scripting.Dictionary")
-    seenHeaders.CompareMode = vbTextCompare
-    Set seenDateCells = CreateObject("Scripting.Dictionary")
-    seenDateCells.CompareMode = vbTextCompare
-    Set parsedExpiryCache = CreateObject("Scripting.Dictionary")
-    parsedExpiryCache.CompareMode = vbTextCompare
     Set suspectRegistry = CreateObject("Scripting.Dictionary")
     suspectRegistry.CompareMode = vbTextCompare
 
-    ' seenHeaders 已经按合并锚点去重：未合并单元格的 key 与自身地址相同，
-    ' 合并区更是收敛到同一个锚点，再按单元格地址去重一次不会改变任何结果。
-    For Each currentCell In sectionRange.Cells
-        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-            scanTimedOut = True
-            Exit For
-        End If
+    ' 事件顺序即登记顺序：每个锚点只有一条候选，位于它首次得出最终判定的遍历位置；
+    ' 截断诊断插在截断表头右扫之后、下扫之前，与原实现的登记点一致。
+    For Each scanEvent In scanResult("Events")
+        Select Case CStr(scanEvent("Event"))
+            Case modEquipmentTableScan.SCAN_EVENT_WINDOW_TRUNCATED
+                ' 扫描模块保证每区段至多一条截断诊断，这里照单登记。
+                AddProofResult wsResult, outputRow, reportName, reportNumber, _
+                    "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
+                    recordWs.Name & "!" & _
+                        scanEvent("HeaderCell").Address(False, False), _
+                    "DOWN_ROWS=" & CStr( _
+                        modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+                        "; SCAN_LAST_ROW=" & CStr(scanEvent("WindowLastRow")), 1, _
+                    U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
+                    issueLog, issueCount
+            Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE
+                RegisterCalibrationValidityCandidate recordWs, scanEvent, _
+                    reportTestEndFound, reportTestEnd, reportName, reportNumber, _
+                    dateCount, expiredCount, suspectRegistry, _
+                    wsResult, outputRow, issueLog, issueCount
+        End Select
+    Next scanEvent
 
-        Set headerCell = currentCell
-        If currentCell.MergeCells Then _
-            Set headerCell = currentCell.MergeArea.Cells(1, 1)
-
-        headerKey = headerCell.Address(False, False)
-        If Not seenHeaders.Exists(headerKey) Then
-            seenHeaders.Add headerKey, True
-
-            If Not AreaHasHiddenRowsOrColumns(headerCell) Then
-                If IsCalibrationValidityHeaderCell( _
-                    recordWs, headerCell, startRow, endRow) Then
-
-                    headerCount = headerCount + 1
-                    ScanCalibrationDatesFromHeader recordWs, headerCell, _
-                        startRow, endRow, reportTestEndFound, reportTestEnd, _
-                        reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-                        suspectRegistry, parsedExpiryCache, _
-                        sectionLastCol, scanWindowWarningAdded, scanTimedOut, _
-                        wsResult, outputRow, issueLog, issueCount
-                End If
-            End If
-        End If
-    Next currentCell
-
-    If scanTimedOut Then
+    If Not scanComplete Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             "CALIBRATION_SCAN_TIMEOUT", recordWs.Name & "!" & _
             CStr(startRow) & ":" & CStr(endRow), _
@@ -7904,7 +7882,7 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' 这里再断言"未找到可识别的有效期字段"，就是把超时说成记录单缺字段（记录单里
     ' 明明有那一列）；断言"均已核查"更会把没扫完的区段说成通过。
     ' "关联报告试验结束日期缺失"与扫描完成度无关，超时时同样照原口径登记并阻断。
-    If headerCount = 0 And Not scanTimedOut Then
+    If headerCount = 0 And scanComplete Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
             recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
@@ -7917,14 +7895,14 @@ Public Sub ScanCalibrationValidityInRecordSection( _
             reportName, vbNullString, 2, _
             U("5173,8054,62A5,544A,8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F,7F3A,5931,6216,4E0D,53EF,89E3,6790,FF0C,8BBE,5907,6821,51C6,6709,6548,671F,68C0,67E5,5DF2,963B,65AD,6B63,5F0F,51FA,5177,3002"), _
             issueLog, issueCount
-    ElseIf dateCount = 0 And Not scanTimedOut Then
+    ElseIf dateCount = 0 And scanComplete Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
             recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
             U("5DF2,627E,5230,6709,6548,671F,5B57,6BB5,FF0C,4F46,672A,8BC6,522B,5230,65E5,671F"), 2, _
             U("5DF2,627E,5230,8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5B57,6BB5,FF0C,4F46,6CA1,6709,8BC6,522B,5230,6709,6548,65E5,671F,FF1B,8BF7,68C0,67E5,539F,59CB,8BB0,5F55,4E2D,7684,6709,6548,671F,586B,5199,6216,516C,5F0F,3002"), _
             issueLog, issueCount
-    ElseIf expiredCount = 0 And Not scanTimedOut Then
+    ElseIf expiredCount = 0 And scanComplete Then
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
             recordWs.Name & "!" & CStr(startRow) & ":" & CStr(endRow), _
@@ -7964,6 +7942,97 @@ Public Sub ScanCalibrationValidityInRecordSection( _
             U("5224,5B9A,7A97,FF1B,8FD9,4E9B,8BBE,5907,672A,53C2,4E0E") & _
             U("6821,51C6,6709,6548,671F,5224,65AD,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
         recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
+End Sub
+
+' 单个有效期候选的消费与登记（议题 04 前身为 EvaluateCalibrationExpiryCell 的登记部分）：
+' 候选的隐藏过滤、错误值过滤、行号过滤、解析与缓存都在扫描模块；这里只按拒绝原因
+' 分流登记，并把已识别日期与报告试验结束日期比较、登记过期错误行。
+' 2026-09-18 审查修复（P1 消除静默跳过）：在写日期却未能参与校准判断的填写
+' 不得静默跳过——按 CONTEXT.md 记录单设备校准有效期检查，这类值本应参与校准判断，
+' 静默跳过就是合规门禁在漏检方向上失效。这里只登记可观测性，不改变阻断语义。
+' 2026-09-19 第四轮审查修复：原因完全由解析器给出，登记侧不再用 .Text 前缀
+' 正则反推「像不像日期」——旧前缀闸门只认 ASCII 分隔符，中文写法
+' （2026年13月45日）整类静默；而且它读的 .Text 在列宽不足时会退化成 "####"。
+'   · EXPIRY_REJECT_PARSE_FAILED：命中日期形态但月/日/整体非法，
+'     登记进解析失败类；
+'   · EXPIRY_REJECT_YEAR_OUT_OF_WINDOW：日期解析成功、只是年份超出判定窗，
+'     另出一类；
+'   · EXPIRY_REJECT_NO_DATE_SEMANTIC：普通文本、纯数字、称重次数等，
+'     按 CONTEXT.md 记录单设备校准有效期检查本就不参与校准判断：扫描模块照实
+'     产出候选，登记侧按该口径维持静默；
+'   · EXPIRY_REJECT_NO_EQUIPMENT_NAME：该行本就不参与校准判断，同口径维持静默；
+'   · EXPIRY_REJECT_INVALID_INPUT：扫描模块已过滤错误值，留空分支防御。
+Private Sub RegisterCalibrationValidityCandidate( _
+    ByVal recordWs As Worksheet, _
+    ByVal candidate As Object, _
+    ByVal reportTestEndFound As Boolean, _
+    ByVal reportTestEnd As Date, _
+    ByVal reportName As String, _
+    ByVal reportNumber As String, _
+    ByRef dateCount As Long, _
+    ByRef expiredCount As Long, _
+    ByVal suspectRegistry As Object, _
+    ByVal wsResult As Worksheet, _
+    ByRef outputRow As Long, _
+    ByRef issueLog As String, _
+    ByRef issueCount As Long)
+
+    Dim valueCell As Range
+    Dim expiryDate As Date
+    Dim rejectReason As Long
+    Dim valueText As String
+    Dim referenceDate As Date
+    Dim referenceSource As String
+
+    Set valueCell = candidate("ValueCell")
+    expiryDate = CDate(candidate("ExpiryDate"))
+    rejectReason = CLng(candidate("RejectReason"))
+
+    Select Case rejectReason
+        Case modEquipmentTableScan.EXPIRY_REJECT_PARSE_FAILED, _
+             modEquipmentTableScan.EXPIRY_REJECT_YEAR_OUT_OF_WINDOW
+            RegisterCalibrationExpiryReject _
+                suspectRegistry, rejectReason, valueCell
+            Exit Sub
+        Case modEquipmentTableScan.EXPIRY_REJECT_NO_DATE_SEMANTIC, _
+             modEquipmentTableScan.EXPIRY_REJECT_NO_EQUIPMENT_NAME
+            ' 按 CONTEXT.md 记录单设备校准有效期检查，这类值（或其所在行）本就
+            ' 不参与校准判断：扫描模块照实产出候选，登记侧维持静默。
+            Exit Sub
+        Case modEquipmentTableScan.EXPIRY_REJECT_NONE
+            ' 已识别日期，继续按试验结束日期判定。
+        Case Else
+            ' 防御：扫描模块只产出上述原因。未知原因一律静默，绝不能当作
+            ' 已识别日期参与过期判定。
+            Exit Sub
+    End Select
+
+    dateCount = dateCount + 1
+    valueText = ReadCellDisplayText(valueCell)
+
+    If reportTestEndFound Then
+        referenceDate = reportTestEnd
+        referenceSource = U("8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F")
+    Else
+        Exit Sub
+    End If
+
+    If expiryDate < referenceDate Then
+        expiredCount = expiredCount + 1
+        AddProofResult wsResult, outputRow, reportName, reportNumber, _
+            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
+            recordWs.Name & "!" & valueCell.Address(False, False), _
+            IIf(valueText = vbNullString, _
+                Format$(expiryDate, "yyyy-mm-dd"), valueText), 2, _
+            U("8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5DF2,65E9,4E8E") & _
+                referenceSource & U("3002,5224,5B9A,57FA,51C6,65E5,671F,FF1A") & _
+                Format$(referenceDate, "yyyy-mm-dd") & _
+                IIf(reportName <> vbNullString, _
+                    U("FF08,6765,6E90,FF1A") & reportName & U("FF09"), vbNullString) & _
+                U("FF1B,6709,6548,671F,81F3,FF1A") & Format$(expiryDate, "yyyy-mm-dd") & _
+                U("3002,8BF7,66F4,6362,4E3A,8BD5,9A8C,65F6,5904,4E8E,6709,6548,671F,5185,7684,8BBE,5907,8BB0,5F55,FF0C,6216,6838,5BF9,539F,59CB,8BB0,5F55,3002"), _
+            issueLog, issueCount
+    End If
 End Sub
 
 ' 2026-09-18 第二轮审查修复（P0/P1）：把登记簿中一组拒绝原因的计数与地址汇总成
@@ -8044,87 +8113,10 @@ Private Function CollectCalibrationExpirySuspects( _
     CollectCalibrationExpirySuspects = total
 End Function
 
-Private Function IsCalibrationValidityHeaderCell( _
-    ByVal ws As Worksheet, _
-    ByVal headerCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long) As Boolean
-
-    Dim headerText As String
-    Dim normalizedText As String
-
-    If IsError(headerCell.Value2) Then Exit Function
-    headerText = CStr(headerCell.Value2)
-    normalizedText = NormalizeRecordTitleText(headerText)
-    If normalizedText = vbNullString Then Exit Function
-
-    If (InStr(1, normalizedText, U("6821,51C6"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("6548,51C6"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("68C0,5B9A"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("8BA1,91CF"), vbTextCompare) > 0) And _
-       (InStr(1, normalizedText, U("6709,6548"), vbTextCompare) > 0 Or _
-        InStr(1, normalizedText, U("5230,671F"), vbTextCompare) > 0) Then
-
-        IsCalibrationValidityHeaderCell = True
-        Exit Function
-    End If
-
-    If InStr(1, normalizedText, U("6709,6548,671F"), vbTextCompare) > 0 Or _
-       InStr(1, normalizedText, U("6709,6548,65E5,671F"), vbTextCompare) > 0 Or _
-       InStr(1, normalizedText, U("5230,671F,65E5,671F"), vbTextCompare) > 0 Then
-
-        IsCalibrationValidityHeaderCell = _
-            CalibrationHeaderHasEquipmentContext( _
-                ws, headerCell, sectionStartRow, sectionEndRow)
-    End If
-End Function
-
-Private Function CalibrationHeaderHasEquipmentContext( _
-    ByVal ws As Worksheet, _
-    ByVal headerCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long) As Boolean
-
-    Dim firstRow As Long
-    Dim lastRow As Long
-    Dim firstCol As Long
-    Dim lastCol As Long
-    Dim r As Long
-    Dim c As Long
-    Dim contextText As String
-
-    firstRow = headerCell.Row - 2
-    If firstRow < sectionStartRow Then firstRow = sectionStartRow
-    lastRow = headerCell.Row + 2
-    If lastRow > sectionEndRow Then lastRow = sectionEndRow
-
-    firstCol = headerCell.Column - 8
-    If firstCol < 1 Then firstCol = 1
-    lastCol = headerCell.Column + 8
-    If lastCol > ws.Columns.Count Then lastCol = ws.Columns.Count
-
-    For r = firstRow To lastRow
-        For c = firstCol To lastCol
-            If Not IsError(ws.Cells(r, c).Value2) Then
-                contextText = NormalizeRecordTitleText( _
-                    CStr(ws.Cells(r, c).Value2))
-
-                If InStr(1, contextText, U("8BBE,5907"), vbTextCompare) > 0 Or _
-                   InStr(1, contextText, U("4EEA,5668"), vbTextCompare) > 0 Or _
-                   InStr(1, contextText, U("8BA1,91CF,5668,5177"), vbTextCompare) > 0 Or _
-                   InStr(1, contextText, U("6D4B,91CF,8BBE,5907"), vbTextCompare) > 0 Or _
-                   InStr(1, contextText, U("8BD5,9A8C,8BBE,5907"), vbTextCompare) > 0 Or _
-                   InStr(1, contextText, U("6821,51C6"), vbTextCompare) > 0 Or _
-                   InStr(1, contextText, U("68C0,5B9A"), vbTextCompare) > 0 Then
-
-                    CalibrationHeaderHasEquipmentContext = True
-                    Exit Function
-                End If
-            End If
-        Next c
-    Next r
-End Function
-
+' 议题 04：有效期检查侧的表头识别（IsCalibrationValidityHeaderCell、
+' CalibrationHeaderHasEquipmentContext）已迁入设备表扫描模块，与区段遍历、
+' 隐藏判定、可打印范围一起由 ScanRecordSectionValidityCandidates 统一提供；
+' 本模块不再保留有效期检查专用的区段遍历、表头识别和单元格判定实现。
 Public Function RunCalibrationScanBoundarySelfTests() As String
     Dim fixture As Workbook
     Dim recordWs As Worksheet
@@ -8209,6 +8201,8 @@ Public Function RunCalibrationScanBoundarySelfTests() As String
     recordWs.Range("C88").Value = DateSerial(2024, 6, 1)
     AssertCalibrationScanBoundaryCase fixture, recordWs, 0, 2
 
+    AssertValidityScanAnchorUnique fixture
+
     fixture.Close SaveChanges:=False
     RunCalibrationScanBoundarySelfTests = "PASS"
     Exit Function
@@ -8288,6 +8282,51 @@ Private Sub AssertCalibrationScanBoundaryCase( _
             "零阻断用例缺少“已核查有效期”通过行：有效期表头可能被漏识，" & _
             "日期未实际参与核查。"
     End If
+End Sub
+
+' 议题 04 扫描结果契约：同一合并区在扫描结果中只出现一次，跨表头去重。合并值 B4:D4
+' 同时落在 B3、D3 两个有效期表头的窗口里（第 5 行的设备让 B3 的窗口覆盖第 4 行）：
+' B3 的名称列 A 在第 4 行为空，先得出暂定的“无设备名称”；D3 的名称列 C 落在合并区内、
+' 取到锚点 B4 的文本，得出最终的“已识别日期”。锚点必须只出现一次，且取最终判定。
+Private Sub AssertValidityScanAnchorUnique(ByVal fixture As Workbook)
+    Dim ws As Worksheet
+    Dim scanResult As Object
+    Dim scanEvent As Object
+    Dim anchorCount As Long
+    Dim anchorReason As Long
+
+    Set ws = fixture.Worksheets.Add(After:=fixture.Worksheets(fixture.Worksheets.Count))
+    ws.PageSetup.PrintArea = "$A$1:$F$20"
+    ws.Range("A3:D3").Value = Array("设备名称", "校准有效期", "设备名称", "校准有效期")
+    ws.Range("B4:D4").Merge
+    ws.Range("B4").NumberFormat = "@"
+    ws.Range("B4").Value2 = "2027-01-01"
+    ws.Range("A5").Value2 = "电子天平"
+    ws.Range("B5").NumberFormat = "@"
+    ws.Range("B5").Value2 = "2027-01-01"
+
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    Set scanResult = modEquipmentTableScan.ScanRecordSectionValidityCandidates(ws, 1, 20)
+    AssertProofreadingCacheCondition Not scanResult Is Nothing, _
+        "扫描结果契约夹具应可扫描。"
+    AssertProofreadingCacheCondition CBool(scanResult("Complete")), _
+        "扫描结果契约夹具不应扫描超时。"
+    AssertProofreadingCacheCondition CLng(scanResult("HeaderCount")) = 2, _
+        "扫描结果契约夹具表头数错误：" & CStr(scanResult("HeaderCount"))
+
+    For Each scanEvent In scanResult("Events")
+        If CStr(scanEvent("Event")) = modEquipmentTableScan.SCAN_EVENT_CANDIDATE Then
+            If scanEvent("ValueCell").Address(False, False) = "B4" Then
+                anchorCount = anchorCount + 1
+                anchorReason = CLng(scanEvent("RejectReason"))
+            End If
+        End If
+    Next scanEvent
+    AssertProofreadingCacheCondition anchorCount = 1, _
+        "同一合并区应只出现一次，实际：" & CStr(anchorCount)
+    AssertProofreadingCacheCondition _
+        anchorReason = modEquipmentTableScan.EXPIRY_REJECT_NONE, _
+        "跨表头去重应取最终判定（已识别日期），实际原因：" & CStr(anchorReason)
 End Sub
 
 ' 议题 02：在现有区段级入口上固定有效期检查写入校对结果表 D:H 列的登记行。
@@ -8967,194 +9006,6 @@ Private Function IsPerCellExpiryLocation(ByVal locationText As String) As Boolea
     IsPerCellExpiryLocation = matcher.Test(locationText)
 End Function
 
-Private Sub ScanCalibrationDatesFromHeader( _
-    ByVal ws As Worksheet, _
-    ByVal headerCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long, _
-    ByVal reportTestEndFound As Boolean, _
-    ByVal reportTestEnd As Date, _
-    ByVal reportName As String, _
-    ByVal reportNumber As String, _
-    ByVal seenDateCells As Object, _
-    ByRef dateCount As Long, _
-    ByRef expiredCount As Long, _
-    ByVal suspectRegistry As Object, _
-    ByVal parsedExpiryCache As Object, _
-    ByVal sectionLastCol As Long, _
-    ByRef scanWindowWarningAdded As Boolean, _
-    ByRef scanTimedOut As Boolean, _
-    ByVal wsResult As Worksheet, _
-    ByRef outputRow As Long, _
-    ByRef issueLog As String, _
-    ByRef issueCount As Long)
-
-    Dim firstCol As Long
-    Dim lastCol As Long
-    Dim scanLastRow As Long
-    Dim scanLastCol As Long
-    Dim headerWindowTruncated As Boolean
-    Dim r As Long
-    Dim c As Long
-
-    firstCol = headerCell.Column
-    lastCol = headerCell.Column
-    If headerCell.MergeCells Then
-        firstCol = headerCell.MergeArea.Column
-        lastCol = headerCell.MergeArea.Column + headerCell.MergeArea.Columns.Count - 1
-    End If
-
-    If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-        scanTimedOut = True
-        Exit Sub
-    End If
-    EvaluateCalibrationExpiryCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
-        reportTestEndFound, reportTestEnd, reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-        suspectRegistry, parsedExpiryCache, _
-        wsResult, outputRow, issueLog, issueCount
-
-    modEquipmentTableScan.ResolveCalibrationScanWindow ws, headerCell, _
-        sectionEndRow, sectionLastCol, scanLastRow, scanLastCol, _
-        headerWindowTruncated, scanTimedOut
-    If scanTimedOut Then Exit Sub
-
-    For c = lastCol + 1 To scanLastCol
-        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-            scanTimedOut = True
-            Exit Sub
-        End If
-        EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(headerCell.Row, c), _
-            sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
-            reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-            suspectRegistry, parsedExpiryCache, _
-            wsResult, outputRow, issueLog, issueCount
-    Next c
-
-    If Not scanWindowWarningAdded And headerWindowTruncated Then
-        AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
-            ws.Name & "!" & headerCell.Address(False, False), _
-            "DOWN_ROWS=" & CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-            "; SCAN_LAST_ROW=" & CStr(scanLastRow), 1, _
-            U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
-            issueLog, issueCount
-        scanWindowWarningAdded = True
-    End If
-
-    For r = headerCell.Row + 1 To scanLastRow
-        For c = firstCol To lastCol
-            If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-                scanTimedOut = True
-                Exit Sub
-            End If
-            EvaluateCalibrationExpiryCell ws, headerCell, ws.Cells(r, c), _
-                sectionStartRow, sectionEndRow, reportTestEndFound, reportTestEnd, _
-                reportName, reportNumber, seenDateCells, dateCount, expiredCount, _
-                suspectRegistry, parsedExpiryCache, _
-                wsResult, outputRow, issueLog, issueCount
-        Next c
-    Next r
-End Sub
-
-Private Sub EvaluateCalibrationExpiryCell( _
-    ByVal ws As Worksheet, _
-    ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long, _
-    ByVal reportTestEndFound As Boolean, _
-    ByVal reportTestEnd As Date, _
-    ByVal reportName As String, _
-    ByVal reportNumber As String, _
-    ByVal seenDateCells As Object, _
-    ByRef dateCount As Long, _
-    ByRef expiredCount As Long, _
-    ByVal suspectRegistry As Object, _
-    ByVal parsedExpiryCache As Object, _
-    ByVal wsResult As Worksheet, _
-    ByRef outputRow As Long, _
-    ByRef issueLog As String, _
-    ByRef issueCount As Long)
-
-    Dim valueCell As Range
-    Dim cellKey As String
-    Dim expiryDate As Date
-    Dim rejectReason As Long
-    Dim valueText As String
-    Dim referenceDate As Date
-    Dim referenceSource As String
-    Dim referenceLocation As String
-
-    Set valueCell = candidateCell
-    If candidateCell.MergeCells Then _
-        Set valueCell = candidateCell.MergeArea.Cells(1, 1)
-
-    cellKey = valueCell.Address(False, False)
-    If seenDateCells.Exists(cellKey) Then Exit Sub
-    If AreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
-    If IsError(valueCell.Value) Then Exit Sub
-    If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
-
-    If Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidationCached( _
-        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache) Then
-
-        ' 2026-09-18 审查修复（P1 消除静默跳过）：在写日期却未能参与校准判断的填写
-        ' 不得静默跳过——按 CONTEXT.md L22 这类值本应参与校准判断，静默跳过就是
-        ' 合规门禁在漏检方向上失效。这里只登记可观测性，不改变阻断语义。
-        ' 2026-09-19 第四轮审查修复：原因完全由解析器给出，登记侧不再用 .Text 前缀
-        ' 正则反推「像不像日期」——旧前缀闸门只认 ASCII 分隔符，中文写法
-        ' （2026年13月45日）整类静默；而且它读的 .Text 在列宽不足时会退化成 "####"。
-        '   · EXPIRY_REJECT_PARSE_FAILED：命中日期形态但月/日/整体非法，
-        '     登记进解析失败类；
-        '   · EXPIRY_REJECT_YEAR_OUT_OF_WINDOW：日期解析成功、只是年份超出判定窗，
-        '     另出一类；
-        '   · EXPIRY_REJECT_NO_DATE_SEMANTIC：普通文本、纯数字、称重次数等，
-        '     按 CONTEXT.md L22
-        '     本就不参与校准判断，维持静默；
-        '   · EXPIRY_REJECT_NO_EQUIPMENT_NAME：该行本就不参与校准判断，
-        '     同口径维持静默；
-        '   · EXPIRY_REJECT_INVALID_INPUT：调用点已过滤 IsError/Nothing，留空分支防御。
-        Select Case rejectReason
-            Case modEquipmentTableScan.EXPIRY_REJECT_PARSE_FAILED, _
-                 modEquipmentTableScan.EXPIRY_REJECT_YEAR_OUT_OF_WINDOW
-                RegisterCalibrationExpiryReject _
-                    suspectRegistry, rejectReason, valueCell
-            Case Else
-                ' 其余原因维持静默。
-        End Select
-        Exit Sub
-    End If
-
-    seenDateCells.Add cellKey, True
-    dateCount = dateCount + 1
-    valueText = ReadCellDisplayText(valueCell)
-
-    If reportTestEndFound Then
-        referenceDate = reportTestEnd
-        referenceLocation = reportName
-        referenceSource = U("8F66,8F86,8BD5,9A8C,7ED3,675F,65E5,671F")
-    Else
-        Exit Sub
-    End If
-
-    If expiryDate < referenceDate Then
-        expiredCount = expiredCount + 1
-        AddProofResult wsResult, outputRow, reportName, reportNumber, _
-            U("539F,59CB,8BB0,5F55,8BBE,5907,6709,6548,671F"), _
-            ws.Name & "!" & valueCell.Address(False, False), _
-            IIf(valueText = vbNullString, _
-                Format$(expiryDate, "yyyy-mm-dd"), valueText), 2, _
-            U("8BBE,5907,6821,51C6,002F,68C0,5B9A,6709,6548,671F,5DF2,65E9,4E8E") & _
-                referenceSource & U("3002,5224,5B9A,57FA,51C6,65E5,671F,FF1A") & _
-                Format$(referenceDate, "yyyy-mm-dd") & _
-                IIf(referenceLocation <> vbNullString, _
-                    U("FF08,6765,6E90,FF1A") & referenceLocation & U("FF09"), vbNullString) & _
-                U("FF1B,6709,6548,671F,81F3,FF1A") & Format$(expiryDate, "yyyy-mm-dd") & _
-                U("3002,8BF7,66F4,6362,4E3A,8BD5,9A8C,65F6,5904,4E8E,6709,6548,671F,5185,7684,8BBE,5907,8BB0,5F55,FF0C,6216,6838,5BF9,539F,59CB,8BB0,5F55,3002"), _
-            issueLog, issueCount
-    End If
-End Sub
-
 ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：登记一处未能参与校准判断的
 ' 疑似日期单元格——按拒绝原因分桶：key 为原因码，value 为
 ' Dictionary("Count" -> Long, "Locations" -> String, "SeenLocations" -> Dictionary)。
@@ -9505,7 +9356,7 @@ Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
             ReadCellDisplayText(checkCell))
         If checkText <> vbNullString Then
             If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
-               IsCalibrationValidityHeaderCell( _
+               modEquipmentTableScan.IsCalibrationValidityHeaderCell( _
                     ws, checkCell, sectionStartRow, candidateCell.Row) Then
 
                 IsRecordDateCandidateLinkedToExcludedLabel = True
@@ -9529,7 +9380,7 @@ Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
             ReadCellDisplayText(checkCell))
         If checkText <> vbNullString Then
             If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
-               IsCalibrationValidityHeaderCell( _
+               modEquipmentTableScan.IsCalibrationValidityHeaderCell( _
                     ws, checkCell, sectionStartRow, candidateCell.Row) Then
 
                 IsRecordDateCandidateLinkedToExcludedLabel = True

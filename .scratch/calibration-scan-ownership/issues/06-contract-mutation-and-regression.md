@@ -14,3 +14,13 @@
 - [ ] 全部相关自测在 Excel 中实际执行通过；实施完成后进入 Codex Review，不自行声称已通过审查
 
 ## Comments
+
+- 2026-09-27（议题 04 审查遗留）：可打印范围与隐藏判定目前有两份实现，收口时需要处理：
+  - 扫描模块的 `GetValiditySectionPrintableRange` / `ValidityAnchorHasHiddenRowsOrColumns`
+    按有效期检查侧口径复制自报告核心；
+  - 报告核心的 `GetEffectiveReportOutputRange` / `AreaHasHiddenRowsOrColumns` 仍服务非校准
+    用途（报告输出范围等），因此保留。
+
+  本票需确认两份口径不再分叉：要么让非校准调用方改用扫描模块的实现，要么明确记录两者
+  用途不同、各自保留。同样的判断也适用于报告核心 `NormalizeRecordTitleText` 与扫描模块
+  `NormalizeValidityHeaderText`（语义逐字一致的两份归一化）。

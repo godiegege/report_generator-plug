@@ -8213,6 +8213,102 @@ Failed:
     RunCalibrationScanBoundarySelfTests = "FAIL: " & failureText
 End Function
 
+' 议题 05：自动更新与台账复判的范围改用扫描模块的 GetSectionPrintableRange，工作表不可见
+' 或打印区无效时返回 Nothing、区段整段不做。这不会在生产路径上丢阻断：正式校对先用同口径
+' 的 GetEffectiveReportOutputRange 定位记录单标题，记录单不可见时找不到标题，根本不会调用
+' 区段级的自动更新与复判。本自测走正式校对入口：可见记录单作阳性对照（查询一次、写回），
+' 隐藏后同一夹具不发起查询、不改动单元格。打印区无效无法经 PageSetup 构造，不单独覆盖。
+Public Function RunHiddenRecordSheetRefreshSelfTests() As String
+    Dim fixture As Workbook
+    Dim failureText As String
+    Dim visibleQueries As Long
+    Dim visibleExpiry As Date
+    Dim hiddenQueries As Long
+    Dim hiddenExpiry As Date
+
+    On Error GoTo Failed
+    Set fixture = BuildHiddenRecordSheetFixture(False)
+    RunHiddenRecordSheetProofreading fixture, visibleQueries, visibleExpiry
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildHiddenRecordSheetFixture(True)
+    RunHiddenRecordSheetProofreading fixture, hiddenQueries, hiddenExpiry
+    CloseBaselineFixture fixture
+
+    AssertProofreadingCacheCondition visibleQueries = 1, _
+        "可见记录单：正式校对应查询过期设备一次，实际 " & CStr(visibleQueries)
+    AssertProofreadingCacheCondition visibleExpiry = DateAdd("yyyy", 1, Date), _
+        "可见记录单：正式校对应写回有效期，实际 " & Format$(visibleExpiry, "yyyy-mm-dd")
+    AssertProofreadingCacheCondition hiddenQueries = 0, _
+        "隐藏记录单：正式校对不应进入自动更新，实际查询 " & CStr(hiddenQueries)
+    AssertProofreadingCacheCondition hiddenExpiry = DateSerial(2020, 1, 1), _
+        "隐藏记录单：不应改动有效期，实际 " & Format$(hiddenExpiry, "yyyy-mm-dd")
+
+    modQueryAdapter.EnableRealAdapters
+    RunHiddenRecordSheetRefreshSelfTests = "PASS"
+    Exit Function
+Failed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    On Error GoTo 0
+    RunHiddenRecordSheetRefreshSelfTests = "FAIL: " & failureText
+End Function
+
+' 夹具与 RunDeviceRefreshWorkflowSelfTests 同构的最小版本：RDE 报告（试验结束 2024-06-15）
+' 与“新记录单”里一台过期设备 DEV-001（2020-01-01）。
+Private Function BuildHiddenRecordSheetFixture( _
+    ByVal hideRecordSheet As Boolean) As Workbook
+
+    Dim fixture As Workbook
+    Dim reportWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set BuildHiddenRecordSheetFixture = fixture
+    Set reportWs = fixture.Worksheets(1)
+    reportWs.Name = "RDE"
+    reportWs.Range("B1").Value2 = "TEST-HIDDEN-RECORD"
+    reportWs.Range("A2:B2").Value = Array("VIN", "LS5A2DME5TA200024")
+    reportWs.Range("C113").NumberFormat = "yyyy-mm-dd"
+    reportWs.Range("C113").Value = DateSerial(2024, 6, 15)
+    Set recordWs = fixture.Worksheets.Add(After:=reportWs)
+    recordWs.Name = "新记录单"
+    recordWs.Range("A1").Value2 = "RDE记录单"
+    recordWs.Range("A2:B2").Value = reportWs.Range("A2:B2").Value
+    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
+    recordWs.Range("A4:B4").Value = Array("DEV-001", "底盘测功机")
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    recordWs.Columns("C").ColumnWidth = 20
+    Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = SETTINGS_SHEET
+    settingsWs.Range("A13").Value2 = "RDE"
+    settingsWs.Range("D13").Value2 = "'RDE'!B1"
+    If hideRecordSheet Then recordWs.Visible = xlSheetHidden
+End Function
+
+' 受控查询 + 受控写回夹具下走正式校对入口（入口结束时会关闭写回夹具，每次调用前重开）。
+Private Sub RunHiddenRecordSheetProofreading( _
+    ByVal fixture As Workbook, _
+    ByRef queryCount As Long, _
+    ByRef expiryAfter As Date)
+
+    Dim issueLog As String
+    Dim issueCount As Long
+
+    modQueryAdapter.EnableControlledAdapters
+    ' 先清零查询计数：入口若没走到自动更新就不会开新一轮，计数不能沿用上一次调用的值。
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    queryCount = modDeviceExpiryRefresh.GetControlledQueryCount()
+    expiryAfter = CDate(fixture.Worksheets("新记录单").Range("C4").Value)
+End Sub
+
 ' 两条扫描路径都只看公开行为：自动更新看 ExecuteDeviceExpiryRefresh 返回的问题集合，
 ' 有效期校验走区段级入口 ScanCalibrationValidityInRecordSection、只看写进报告校对表
 ' 的结果行，不调私有扫描过程，也不断言它的内部计数（技术设计 §14）。

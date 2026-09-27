@@ -52,6 +52,7 @@ Public Function RunAllDeviceExpiryTests() As String
     Dim boundaryResult As String
     Dim baselineResult As String
     Dim parityResult As String
+    Dim hiddenRecordResult As String
 
     workflowResult = modEmissionReportCore.RunDeviceRefreshWorkflowSelfTests()
     workbookResult = RunDeviceExpiryRefreshSelfTests()
@@ -59,6 +60,7 @@ Public Function RunAllDeviceExpiryTests() As String
     boundaryResult = modEmissionReportCore.RunCalibrationScanBoundarySelfTests()
     baselineResult = modEmissionReportCore.RunCalibrationValidityBaselineSelfTests()
     parityResult = modEmissionReportCore.RunCalibrationValidityParitySelfTests()
+    hiddenRecordResult = modEmissionReportCore.RunHiddenRecordSheetRefreshSelfTests()
 
     RunAllDeviceExpiryTests = _
         "工作簿级校对验证: " & workbookResult & vbCrLf & vbCrLf & _
@@ -66,7 +68,8 @@ Public Function RunAllDeviceExpiryTests() As String
         "正式校对流程验证: " & workflowResult & vbCrLf & vbCrLf & _
         "扫描窗口边界验证: " & boundaryResult & vbCrLf & vbCrLf & _
         "有效期检查基线验证: " & baselineResult & vbCrLf & vbCrLf & _
-        "有效期扫描一致性验证: " & parityResult
+        "有效期扫描一致性验证: " & parityResult & vbCrLf & vbCrLf & _
+        "隐藏记录单不进入自动更新验证: " & hiddenRecordResult
 End Function
 
 ' 票据 07 测试统一入口
@@ -1895,7 +1898,8 @@ End Function
 '   2) 冒号断开的有效期表头（有效：期）现在会触发自动更新；
 '   3) 缺少设备上下文的裸“有效期”文本不再触发查询或写回；
 '   4) 不含“校准/检定”的单独“有效到期”表头不再触发自动更新。
-' 另有一例守护并排设备表切分：换行表头也必须作为表界，右表设备不得读到左表编号。
+' 另有三例守护随之对齐的消费点：并排设备表切分认换行表头（右表设备不得读到左表编号）、
+' 名称列认换行表头（更新记录带出设备名称）、台账复判的隐藏判定只看锚点（与扫描一致）。
 ' 只看外部可观察行为：是否发起查询、单元格是否被写回。
 Public Function RunHeaderAlignmentRefreshSelfTests() As String
     Dim failureNumber As Long
@@ -1911,6 +1915,8 @@ Public Function RunHeaderAlignmentRefreshSelfTests() As String
     AssertHeaderAlignmentRefresh "单独的有效到期", _
         "设备编号", "设备名称", "有效到期", False
     AssertNewlineHeaderSideBySideRefresh
+    AssertNewlineNameHeaderInRecord
+    AssertLedgerScopeFollowsAnchorHidden
 
     modQueryAdapter.EndControlledWritebackFixture
     modQueryAdapter.EnableRealAdapters
@@ -2006,6 +2012,78 @@ Private Sub AssertNewlineHeaderSideBySideRefresh()
         "换行表头并排表：右表设备应按本表编号写回，实际 " & Format$(rightExpiry, "yyyy-mm-dd")
     AssertTest leftExpiry = DateSerial(2027, 1, 1), _
         "换行表头并排表：左表未过期设备不应改动，实际 " & Format$(leftExpiry, "yyyy-mm-dd")
+End Sub
+
+' 名称列表头写成“设备↵名称”：扫描按它判定行内有设备名，自动更新读设备名称时也必须认得它，
+' 更新记录才会带出“仪器名称：底盘测功机”（受控查询不返回计量系统的仪器名称）。
+Private Sub AssertNewlineNameHeaderInRecord()
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim summaryText As String
+    Dim r As Long
+
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-001", "底盘测功机", DateSerial(2023, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(FIXTURE_NAME_COL & "1").Value2 = "设备" & vbLf & "名称"
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    RunRefresh recordSheet, resultSheet, "R-NAME-HEADER", DateSerial(2024, 6, 15), _
+        outputRow, issueLog, issueCount
+    For r = 5 To outputRow - 1
+        summaryText = summaryText & CStr(resultSheet.Cells(r, "H").Value2) & vbLf
+    Next r
+    CloseFixture fixtureWorkbook
+
+    AssertTest InStr(1, summaryText, "仪器名称：底盘测功机", vbBinaryCompare) > 0, _
+        "换行名称列表头：更新记录应带出设备名称，实际 " & summaryText
+End Sub
+
+' 台账复判的隐藏判定与区段扫描同口径（只看锚点）：已写回的有效期单元格合并 C2:D2，
+' 写回后只隐藏非锚点列 D。扫描照常认这一格，台账复判也必须照常按较早报告的试验结束日
+' 阻断（受控夹具：2025-04-05 校准，较早报告 2025-04-02 结束试验）。
+Private Sub AssertLedgerScopeFollowsAnchorHidden()
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim firstBlocked As Boolean
+    Dim writtenExpiry As Date
+    Dim laterBlocked As Boolean
+    Dim queryCount As Long
+
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "PER-VEHICLE-CAL", "Review device", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2:D2").Merge
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+
+    PrepareControlledRound outputRow, issueLog, issueCount
+    firstBlocked = RunRefresh(recordSheet, resultSheet, "R-AFTER-CAL", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    writtenExpiry = ExpiryValue(recordSheet, 2)
+
+    recordSheet.Columns("D").Hidden = True
+    PrepareControlledRound outputRow, issueLog, issueCount
+    laterBlocked = RunRefresh(recordSheet, resultSheet, "R-BEFORE-CAL", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    queryCount = modDeviceExpiryRefresh.GetControlledQueryCount()
+    CloseFixture fixtureWorkbook
+
+    AssertTest Not firstBlocked, "锚点隐藏口径：首轮应写回且不阻断"
+    AssertTest writtenExpiry = DateSerial(2025, 12, 31), _
+        "锚点隐藏口径：首轮应写回计量系统有效期，实际 " & _
+        Format$(writtenExpiry, "yyyy-mm-dd")
+    AssertTest laterBlocked, "锚点隐藏口径：只隐藏非锚点列时，较早的报告仍须按台账阻断"
+    AssertTest queryCount = 0, _
+        "锚点隐藏口径：复判应使用台账依据，不应再查询，实际 " & CStr(queryCount)
 End Sub
 
 ' 受保护写回夹具：第 2 行有效期单元格解锁，其余保持默认锁定

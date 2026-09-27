@@ -110,7 +110,8 @@ public class Issue05Window {
         'RunCalibrationValidityBaselineSelfTests',
         'RunCalibrationValidityParitySelfTests',
         'RunCalibrationScanBoundarySelfTests',
-        'RunHeaderAlignmentRefreshSelfTests'
+        'RunHeaderAlignmentRefreshSelfTests',
+        'RunHiddenRecordSheetRefreshSelfTests'
     )
     if ($Mode -eq 'Full') {
         $tests = @(
@@ -118,6 +119,7 @@ public class Issue05Window {
             'RunCalibrationValidityParitySelfTests',
             'RunCalibrationScanBoundarySelfTests',
             'RunHeaderAlignmentRefreshSelfTests',
+            'RunHiddenRecordSheetRefreshSelfTests',
             'RunAllDeviceExpiryTests',
             'RunMultiVehicleDeviceExpirySelfTests',
             'RunMultiVehicleReportSelfTests',

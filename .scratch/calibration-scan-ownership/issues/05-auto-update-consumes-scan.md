@@ -86,3 +86,17 @@
     （含 Focused 4/4）；Full 第一次 13/14，`RunEmbeddedBridgeScriptSelfTests` 失败（“批量请求
     未返回 results 根节点”，与议题 04 记录的桥进程偶发同一现象，本票未改桥接代码），重跑
     Full 14/14 PASS。待 Codex Review。
+- 2026-09-27 外部审查补测（审查对象 be0c0f4 指出：随之对齐的消费点缺“改造前失败”测试，
+  隐藏表/无效打印区的跳过只有论证没有测试）：
+  - `AssertNewlineNameHeaderInRecord`：名称列表头“设备↵名称”，更新记录须带出
+    “仪器名称：底盘测功机”。
+  - `AssertLedgerScopeFollowsAnchorHidden`：已写回的合并有效期单元格 C2:D2 事后只隐藏 D 列，
+    较早报告（试验结束早于校准日）仍须按台账阻断、不再查询。
+  - `RunHiddenRecordSheetRefreshSelfTests`（报告核心，已并入 `RunAllDeviceExpiryTests` 与
+    运行器）：走正式校对入口，可见记录单作阳性对照（查询 1 次并写回），隐藏记录单不发起查询、
+    不改单元格，证明隐藏表在生产路径上进不到自动更新与台账复判。打印区无效无法经 PageSetup
+    构造，未单独覆盖。
+  - 改造前核对：生产模块取 eaa8a10、测试取当前版本的临时副本中，前两例均失败（更新记录无设备
+    名称；较早报告未被阻断），隐藏记录单用例通过（它是守护，旧代码同样进不到该路径）。
+  - 修复后 Excel 实际执行：编译探针 COMPILE OK；Focused 5/5；Mutation 两个变异体均被杀死、
+    恢复后 PASS；Full 15/15 PASS。待 Codex Review。

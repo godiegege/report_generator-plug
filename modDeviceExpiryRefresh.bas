@@ -141,7 +141,8 @@ Public Sub BeginForcedExpiryReadbackFailureFixture()
     mForcedExpiryWriteFault = FEW_FAULT_READBACK
 End Sub
 
-' 受控夹具统一收尾：无论哪种故障模式都归零（modEquipmentTableScan.EndForcedScanBudgetExpiredFixture 同一口径）。
+' 受控夹具统一收尾：无论哪种故障模式都归零
+' （与 modEquipmentTableScan.EndForcedScanBudgetExpiredFixture 同一口径）。
 Public Sub EndForcedExpiryWriteFaultFixture()
     mForcedExpiryWriteFault = FEW_FAULT_NONE
 End Sub
@@ -192,7 +193,9 @@ Private Function IsExcludedNumberHeaderText( _
     Next i
 End Function
 
-' ---- 设备名称表头判定（与 modEmissionReportCore 的口径一致） ----
+' ---- 设备名称表头判定 ----
+' 标签与 modEquipmentTableScan 的名称列判定相同，但入参按 NormalizeScanHeaderText
+' 归一化（保留换行），那边去换行、去冒号；两处口径对齐归议题 05。
 Private Function IsDeviceNameHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
@@ -889,7 +892,7 @@ Private Function IsCellInProofreadScope( _
 
     If printableRange Is Nothing Then Exit Function
     If valueCell Is Nothing Then Exit Function
-    If modEquipmentTableScan.AreaHasHiddenRowsOrColumns(valueCell) Then Exit Function
+    If modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns(valueCell) Then Exit Function
 
     On Error Resume Next
     Set visiblePart = Intersect(printableRange, valueCell)
@@ -2109,22 +2112,25 @@ Private Function ResolveSectionHeaders( _
     If Not sectionRange Is Nothing Then
         For Each currentCell In sectionRange.Cells
             If Not IsError(currentCell.Value2) Then
-                normalizedText = modEquipmentTableScan.NormalizeRefreshTitleText( _
+                normalizedText = modEquipmentTableScan.NormalizeScanHeaderText( _
                     modEquipmentTableScan.SafeReadCellText(currentCell))
                 If normalizedText <> vbNullString Then
                     rank = DeviceNumberHeaderRank(normalizedText)
                     If rank > 0 Then
-                        If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(currentCell) Then
+                        If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
+                            currentCell) Then
                             numberHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, rank)
                         End If
                     ElseIf IsDeviceNameHeaderText(normalizedText) Then
-                        If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(currentCell) Then
+                        If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
+                            currentCell) Then
                             nameHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, 1)
                         End If
-                    ElseIf modEquipmentTableScan.IsRefreshCalibrationHeaderText(normalizedText) Then
-                        If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(currentCell) Then
+                    ElseIf modEquipmentTableScan.IsCalibrationHeaderText(normalizedText) Then
+                        If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
+                            currentCell) Then
                             expiryHeaders.Add Array( _
                                 currentCell.Row, _
                                 modEquipmentTableScan.MergedFirstColumn(currentCell), _
@@ -2634,7 +2640,7 @@ Private Function CollectExpiredDevicesInSection( _
         If Not seenHeaders.Exists(headerKey) Then
             seenHeaders.Add headerKey, True
 
-            If Not modEquipmentTableScan.AreaHasHiddenRowsOrColumns(headerCell) Then
+            If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns(headerCell) Then
                 If IsCalibrationHeaderInSection(ws, headerCell, sectionStartRow, sectionEndRow) Then
                     CollectExpiredFromHeader ws, headerCell, _
                         sectionStartRow, sectionEndRow, _
@@ -2659,8 +2665,8 @@ Private Function IsCalibrationHeaderInSection( _
 
     If IsError(headerCell.Value2) Then Exit Function
 
-    IsCalibrationHeaderInSection = modEquipmentTableScan.IsRefreshCalibrationHeaderText( _
-        modEquipmentTableScan.NormalizeRefreshTitleText(CStr(headerCell.Value2)))
+    IsCalibrationHeaderInSection = modEquipmentTableScan.IsCalibrationHeaderText( _
+        modEquipmentTableScan.NormalizeScanHeaderText(CStr(headerCell.Value2)))
 End Function
 
 
@@ -2818,7 +2824,7 @@ Private Sub CollectExpiredFromCell( _
 
     cellKey = valueCell.Address(False, False)
     If seenDateCells.Exists(cellKey) Then Exit Sub
-    If modEquipmentTableScan.AreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
+    If modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
     If IsError(valueCell.Value) Then Exit Sub
 
     ' 复用现有校对的有效期判定：日期语义 + 同行设备名称 + 最小年份

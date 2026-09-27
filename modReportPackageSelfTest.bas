@@ -590,8 +590,8 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 2026-09-19 第四轮审查修复（计划 §5.1）：光断言「不接受」不够——修复前文本格式的
     ' 越窗日期会走成 NO_DATE_SEMANTIC，扫描侧据此输出「整体无法解析为日期」，对这一格
     ' 是假陈述。原因必须与真实日期序列（R9）一致地落在年份越窗一类。
-    ' 原因用名字断言：拒绝原因的枚举类型只在 modEmissionReportCore 内部当类型用，
-    ' 跨模块走 CalibrationExpiryRejectReasonNameForTest（原因见该函数注释）。
+    ' 原因用名字断言：跨模块走 modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest，
+    ' 不依赖拒绝原因常量的数值（理由见该函数与 CalibrationExpiryRejectReasonName 的注释）。
     AssertEqual "YEAR_OUT_OF_WINDOW", _
         modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
@@ -825,7 +825,8 @@ Public Function RunReportPackageSeamSelfTests() As String
         "The ISO text date must keep its exact value."
 
     ' 2026-09-18 审查修复（P0 年份窗上界）：解析器对外契约必须一致——
-    ' 四条文本分支解析出的年份都落在 PROOF_MIN_YEAR..PROOF_MAX_YEAR 内，
+    ' 四条文本分支解析出的年份都落在有效期年份窗
+    ' （CALIBRATION_EXPIRY_MIN_YEAR..CALIBRATION_EXPIRY_MAX_YEAR）内，
     ' 台账侧重开复判因此继承同一道窗。
     AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "9999-08-19", calibrationExpiryDate), _
@@ -1203,8 +1204,8 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
 
     ' 2026-09-19 第四轮审查修复（计划 §5.3）：拒绝原因分类的固定夹具。
     ' R11/R12 是两种写法的非法日期（命中日期形态但月、日非法）——必须都归
-    ' ceRejectParseFailed；R13/R14 是普通文本与纯数字文本——必须都归
-    ' ceRejectNoDateSemantic，维持静默。中文写法只补「失败原因可见性」，
+    ' PARSE_FAILED；R13/R14 是普通文本与纯数字文本——必须都归
+    ' NO_DATE_SEMANTIC，维持静默。中文写法只补「失败原因可见性」，
     ' 不进入正式接受集合。
     recordSheet.Range("R11").NumberFormat = "@"
     recordSheet.Range("R11").Value2 = "2026-13-45"

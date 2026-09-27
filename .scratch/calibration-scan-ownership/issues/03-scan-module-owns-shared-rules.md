@@ -18,23 +18,28 @@
 
 ## Comments
 
-- 2026-09-27: Implemented shared-rule ownership in `modEquipmentTableScan`.
-  Refresh, validation, ledger reopen parsing, and existing self-tests now call the scan module.
-  Rejection reasons use stable `Long` constants. The round initializer retains its name and
-  starts both clocks; query time remains excluded from the scan budget.
-- Preserved the current refresh/boundary header policy and merged-area visibility behavior.
-  Consumer traversal and header-policy alignment remain scoped to issues 04 and 05.
-  Core callbacks are limited to generic text, display-value, and date-token utilities.
-- Validation: baseline/parity Excel tests passed before and after relocation. Both header
-  mutants produced the expected behavioral failures, and restored tests passed. A normalized
-  source comparison verified unchanged execution logic in all 32 relocated procedures.
-  PowerShell syntax, dependency-direction checks, and `git diff --check` passed.
-- Required Excel suites passed: `RunAllDeviceExpiryTests` (including refresh, protected writes,
-  retained-date ledger, adapter/budget, workflow, scan boundaries, baseline and parity) and
-  `RunMultiVehicleDeviceExpirySelfTests`. The harness uses the production source loader and
-  imported all 16 modules, including the new scan module, without local credentials.
-- Implementation review: Standards 0 findings; Spec 0 findings. Pending Codex Review;
-  implementation acceptance does not assert final review approval.
-- Full regression: Windows PowerShell ran `run-issue02-tests.ps1 -Mode Full`; all 10
-  entry points passed, including report-package, bridge, credential, cache, formula-output,
-  external-source, and multi-vehicle checks. No unexpected Excel dialogs were recorded.
+- 2026-09-27：共享规则已收归 `modEquipmentTableScan`。自动更新、有效期检查、台账重开复判
+  的解析与现有自测均改为调用扫描模块。拒绝原因以稳定的 `Long` 常量传递。一轮校对的初始化
+  入口名称不变，仍同时起算两个时钟；查询耗时仍不计入扫描预算。
+- 自动更新/设备表边界的现有表头口径与“看整个合并区”的隐藏判定原样保留。调用方遍历的迁移
+  与表头口径对齐留给议题 04、05。扫描模块对报告核心的回调仅限通用的文本解码、显示文本与
+  日期词元工具。
+- 验证：搬迁前后基线/一致性 Excel 测试均通过。两个表头变异体都产生了预期的行为失败，恢复后
+  测试通过。对 32 个搬迁过程做归一化源码比对，执行逻辑未变。PowerShell 语法检查、依赖方向
+  检查与 `git diff --check` 均通过。
+- 要求的 Excel 测试集通过：`RunAllDeviceExpiryTests`（含自动更新、受保护写回、保留日期台账、
+  适配器/预算、工作流、扫描边界、基线与一致性）和 `RunMultiVehicleDeviceExpirySelfTests`。
+  测试装载沿用正式的模块源码加载器，导入全部 16 个模块（含新扫描模块），不依赖本地凭据。
+- 实施自审：Standards 0 项、Spec 0 项。待 Codex Review；实施验收不代表最终审查通过。
+- 全量回归：Windows PowerShell 运行 `run-issue02-tests.ps1 -Mode Full`，10 个入口全部通过，
+  含报告包、桥接、凭据、缓存、公式输出、外部数据源与多车检查。未记录到意外的 Excel 弹窗。
+- 2026-09-27（审查修复）：扫描模块补 `Option Private Module`，Public 过程（含强制预算耗尽
+  夹具）不再出现在“宏”对话框、也不成为工作表函数；注释改回中文并恢复搬迁时丢失的设计理由。
+  年份窗改名为 `CALIBRATION_EXPIRY_MIN_YEAR/MAX_YEAR`，有效期检查的提示文案与自测只取扫描
+  模块的上下界；报告核心的 `PROOF_MIN_YEAR` 仅保留报告日期合理性下限一种用途。拒绝原因常量
+  改为 `EXPIRY_REJECT_*`；共享表头函数去掉消费方前缀，改名为 `IsCalibrationHeaderText`、
+  `NormalizeScanHeaderText`，看整个合并区的隐藏判定改名为 `MergedAreaHasHiddenRowsOrColumns`，
+  与报告核心只看锚点的同类判定区分开。`TryParseYearMonth` 保留在报告核心，作为通用年月词元
+  工具，越过非法月份的选择与理由写在扫描模块调用处。
+  `run-issue02-tests.ps1 -Mode Full` 10 个入口全部 PASS；`-Mode Mutation` 两个表头变异体均被
+  杀死，恢复后 PASS。待 Codex Review。

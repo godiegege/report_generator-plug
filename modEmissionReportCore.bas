@@ -4992,8 +4992,10 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         c7Level
     AssertProofreadingCacheCondition _
         InStr(1, c7Detail, _
-            U("5E74,4EFD,8D85,51FA") & CStr(PROOF_MIN_YEAR) & U("2013") & _
-                CStr(modEquipmentTableScan.PROOF_MAX_YEAR) & U("5224,5B9A,7A97"), _
+            U("5E74,4EFD,8D85,51FA") & _
+                CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MIN_YEAR) & U("2013") & _
+                CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MAX_YEAR) & _
+                U("5224,5B9A,7A97"), _
             vbTextCompare) > 0, _
         U("5E74,4EFD,8D85,7A97,7684,63D0,793A,5FC5,987B,9648,8FF0") & _
         U("5E74,4EFD,8D85,51FA,5224,5B9A,7A97") & _
@@ -7939,23 +7941,26 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' 2026-09-18 第二轮审查修复（P0/P1）：按拒绝原因分桶输出——「解析失败」与
     ' 「年份越窗」是两件不同的事（后者解析成功、只是年份超出判定窗），合并成一句
     ' 「无法解析」对后者为假。按固定原因顺序各出至多一条提示行；行内无设备名的
-    ' 跳过（ceRejectNoEquipmentName）按 CONTEXT.md L22 本就不参与校准判断，维持静默。
-    ' 2026-09-19 第四轮审查修复：解析失败类只剩 ceRejectParseFailed 一个原因——
-    ' ceRejectNoDateSemantic 是「压根不是在写日期」（普通文本、纯数字、称重次数），
+    ' 跳过（EXPIRY_REJECT_NO_EQUIPMENT_NAME）按 CONTEXT.md L22 本就不参与校准判断，
+    ' 维持静默。
+    ' 2026-09-19 第四轮审查修复：解析失败类只剩 EXPIRY_REJECT_PARSE_FAILED 一个原因——
+    ' EXPIRY_REJECT_NO_DATE_SEMANTIC 是「压根不是在写日期」
+    ' （普通文本、纯数字、称重次数），
     ' 按 CONTEXT.md L22 本就不参与校准判断，登记侧不再收它，这里也就不必再合桶。
     ' 文案同步改口径：判别依据已不是「起手是四位年」而是「命中日期形态」；主语用
     ' 「这些填写」而不是「这些设备」——无设备名的行也可能落进本类。
     ReportCalibrationExpirySuspects suspectRegistry, _
-        Array(modEquipmentTableScan.ceRejectParseFailed), _
+        Array(modEquipmentTableScan.EXPIRY_REJECT_PARSE_FAILED), _
         U("5904,586B,5199,542B,65E5,671F,5F62,6001,3001,4F46") & _
             U("6574,4F53,65E0,6CD5,89E3,6790,4E3A,65E5,671F,FF1B") & _
             U("8FD9,4E9B,586B,5199,672A,53C2,4E0E,6821,51C6,6709,6548,671F,5224,65AD,FF0C") & _
             U("8BF7,4EBA,5DE5,786E,8BA4,3002"), _
         recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
     ReportCalibrationExpirySuspects suspectRegistry, _
-        Array(modEquipmentTableScan.ceRejectYearOutOfWindow), _
+        Array(modEquipmentTableScan.EXPIRY_REJECT_YEAR_OUT_OF_WINDOW), _
         U("5904,586B,5199,7684,5E74,4EFD,8D85,51FA") & _
-            CStr(PROOF_MIN_YEAR) & U("2013") & CStr(modEquipmentTableScan.PROOF_MAX_YEAR) & _
+            CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MIN_YEAR) & U("2013") & _
+            CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MAX_YEAR) & _
             U("5224,5B9A,7A97,FF1B,8FD9,4E9B,8BBE,5907,672A,53C2,4E0E") & _
             U("6821,51C6,6709,6548,671F,5224,65AD,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
         recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
@@ -9099,15 +9104,19 @@ Private Sub EvaluateCalibrationExpiryCell( _
         ' 2026-09-19 第四轮审查修复：原因完全由解析器给出，登记侧不再用 .Text 前缀
         ' 正则反推「像不像日期」——旧前缀闸门只认 ASCII 分隔符，中文写法
         ' （2026年13月45日）整类静默；而且它读的 .Text 在列宽不足时会退化成 "####"。
-        '   · ceRejectParseFailed：命中日期形态但月/日/整体非法，登记进解析失败类；
-        '   · ceRejectYearOutOfWindow：日期解析成功、只是年份超出判定窗，另出一类；
-        '   · ceRejectNoDateSemantic：普通文本、纯数字、称重次数等，按 CONTEXT.md L22
+        '   · EXPIRY_REJECT_PARSE_FAILED：命中日期形态但月/日/整体非法，
+        '     登记进解析失败类；
+        '   · EXPIRY_REJECT_YEAR_OUT_OF_WINDOW：日期解析成功、只是年份超出判定窗，
+        '     另出一类；
+        '   · EXPIRY_REJECT_NO_DATE_SEMANTIC：普通文本、纯数字、称重次数等，
+        '     按 CONTEXT.md L22
         '     本就不参与校准判断，维持静默；
-        '   · ceRejectNoEquipmentName：该行本就不参与校准判断，同口径维持静默；
-        '   · ceRejectInvalidInput：调用点已过滤 IsError/Nothing，留空分支防御。
+        '   · EXPIRY_REJECT_NO_EQUIPMENT_NAME：该行本就不参与校准判断，
+        '     同口径维持静默；
+        '   · EXPIRY_REJECT_INVALID_INPUT：调用点已过滤 IsError/Nothing，留空分支防御。
         Select Case rejectReason
-            Case modEquipmentTableScan.ceRejectParseFailed, _
-                 modEquipmentTableScan.ceRejectYearOutOfWindow
+            Case modEquipmentTableScan.EXPIRY_REJECT_PARSE_FAILED, _
+                 modEquipmentTableScan.EXPIRY_REJECT_YEAR_OUT_OF_WINDOW
                 RegisterCalibrationExpiryReject _
                     suspectRegistry, rejectReason, valueCell
             Case Else
@@ -12132,7 +12141,8 @@ Private Function TryParseDateValue( _
     If datesFound.Count > 0 Then
         ' 取第一个匹配：本函数服务报告日期链路（ReadDateFromAddress →
         ' TryGetReportTestEndForCalibration 取校准基准日），同一格里出现多个日期时
-        ' 以最先出现的为准。有效期入口 modEquipmentTableScan.ClassifyCalibrationExpiryText 取最后一个，
+        ' 以最先出现的为准。有效期入口
+        ' modEquipmentTableScan.ClassifyCalibrationExpiryText 取最后一个，
         ' 两条链路口径不同是有意保留的（2026-09-18 审查裁定），不要顺手「统一」。
         parsedDate = CDate(datesFound(1))
         datePrecision = PROOF_DATE_PRECISION_DAY
@@ -12224,7 +12234,8 @@ End Function
 ' 2026年8月19日-2029-08-18 会按 2026-08-19 判定，一台实际有效到 2029-08-18 的设备
 ' 被报成「检测时设备已过期」，阻断正式出具并按过期设备发起一次计量系统查询与写回。
 ' 本函数只回答「原文里哪些位置在写日期、各代表哪一天」；「取第一个」（报告日期链路
-' TryParseDateValue）还是「取最后一个」（有效期入口 modEquipmentTableScan.ClassifyCalibrationExpiryText）
+' TryParseDateValue）还是「取最后一个」
+' （有效期入口 modEquipmentTableScan.ClassifyCalibrationExpiryText）
 ' 由调用方按各自链路决定，不受写法影响，也不由两条正则的执行先后决定。
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：文本是否命中过「完整日期形态」，
 ' 与是否真的取到合法日期无关。调用方据此区分「压根不是在写日期」（无形态）与
@@ -12421,10 +12432,12 @@ End Function
 ' 结论相反。现在改成继续往后找：非独立词元跳过（既有行为），独立词元但月份不在 1..12
 ' 时也不返回，取到合法月份即返回该月，命中耗尽仍未取到才返回失败。
 ' 只要出现过独立词元就置形态命中标志，因此「全都写错」的填写仍归「命中日期形态但
-' 月份非法」（ceRejectParseFailed），继续出提示行，不得把漏检换成静默。
-' scanPastInvalidMonth 只由有效期分类入口启用，取值仍是第一个合法独立词元。报告日期链路
-' 保持原行为：首个独立词元月份越界即失败，避免把试验结束日期这个校准基准日的接受集合
-' 从阻断侧放宽。
+' 月份非法」（EXPIRY_REJECT_PARSE_FAILED），继续出提示行，不得把漏检换成静默。
+' 本函数是与校准无关的通用年月词元工具：是否越过非法月份继续找由调用方决定。
+' scanPastInvalidMonth 只由有效期分类入口
+' （modEquipmentTableScan.ClassifyCalibrationExpiryText）启用，取值仍是第一个合法
+' 独立词元。报告日期链路保持原行为：首个独立词元月份越界即失败，避免把试验结束日期
+' 这个校准基准日的接受集合从阻断侧放宽。
 Public Function TryParseYearMonth( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date, _

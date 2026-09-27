@@ -520,7 +520,7 @@ Public Function RunReportPackageSeamSelfTests() As String
     Set calibrationDateWorkbook = Nothing
 
     Set calibrationExpiryWorkbook = CreateCalibrationExpiryFixture
-    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R2"), _
@@ -528,13 +528,13 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A date-formatted expiry cell with a preceding equipment name must be accepted."
     AssertEqual "2027-12-31", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The accepted calibration expiry date must retain its value."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R3"), _
         calibrationExpiryDate), _
         "A numeric weighing-column label without a device name must not be parsed as an expiry date."
-    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R4"), _
@@ -542,7 +542,7 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A textual expiry date with a preceding equipment name must be accepted."
 
     ' 恢复的文本日期分支与数字年月分支经正式单元格分类链路验证，不另设语义薄包装。
-    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R5"), _
@@ -550,13 +550,13 @@ Public Function RunReportPackageSeamSelfTests() As String
         "An unambiguous manual text date (9/17/2020) must be accepted."
     AssertEqual "2020-09-17", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "An unambiguous manual text date must keep the same day on every locale."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R6"), _
         calibrationExpiryDate), _
         "A month/day text date that differs per locale (3/4/2020) must not be accepted."
-    AssertTrue modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R7"), _
@@ -564,7 +564,7 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A numeric year-month text (2020-09) must be accepted as an expiry date."
     AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A year-month expiry must keep the end-of-month convention."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R8"), _
@@ -574,13 +574,13 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 2026-09-18 审查修复（P0 年份窗上界）：扫描侧的两条真实路径都必须拒绝越界年份。
     ' R9 是真实日期序列（NumberFormat = "yyyy-mm-dd"，走 vbDate 短路），
     ' R10 是 ISO 文本（NumberFormat = "@"，走 ISO 正则），两者原先都只查年份下限。
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R9"), _
         calibrationExpiryDate), _
         "A date serial beyond the year window (9999-08-19) must not be accepted."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R10"), _
@@ -590,16 +590,16 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 2026-09-19 第四轮审查修复（计划 §5.1）：光断言「不接受」不够——修复前文本格式的
     ' 越窗日期会走成 NO_DATE_SEMANTIC，扫描侧据此输出「整体无法解析为日期」，对这一格
     ' 是假陈述。原因必须与真实日期序列（R9）一致地落在年份越窗一类。
-    ' 原因用名字断言：拒绝原因的枚举类型只在 modEmissionReportCore 内部当类型用，
-    ' 跨模块走 CalibrationExpiryRejectReasonNameForTest（原因见该函数注释）。
+    ' 原因用名字断言：跨模块走 modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest，
+    ' 不依赖拒绝原因常量的数值（理由见该函数与 CalibrationExpiryRejectReasonName 的注释）。
     AssertEqual "YEAR_OUT_OF_WINDOW", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R10")), _
         "A text-formatted date beyond the year window must be rejected as out-of-window."
     AssertEqual "YEAR_OUT_OF_WINDOW", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R9")), _
@@ -609,50 +609,50 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' （ASCII 的 2026-13-45 与中文的 2026年13月45日）都归 PARSE_FAILED；
     ' 普通文本与纯数字文本仍归 NO_DATE_SEMANTIC，维持静默。
     ' 这只钉拒绝原因，不把中文日期加入正式接受集合。
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R11"), _
         calibrationExpiryDate), _
         "An illegal ASCII date (2026-13-45) must not be accepted."
     AssertEqual "PARSE_FAILED", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R11")), _
         "An illegal ASCII date must be rejected as a parse failure."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R12"), _
         calibrationExpiryDate), _
         "An illegal Chinese date must not be accepted."
     AssertEqual "PARSE_FAILED", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R12")), _
         "An illegal Chinese date must be rejected as a parse failure, not silently."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R13"), _
         calibrationExpiryDate), _
         "An ordinary label must not be accepted as an expiry date."
     AssertEqual "NO_DATE_SEMANTIC", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R13")), _
         "An ordinary label must stay in the silent no-date-semantic class."
-    AssertTrue Not modEmissionReportCore.TryGetCalibrationExpiryDateForValidation( _
+    AssertTrue Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
         calibrationExpiryWorkbook.Worksheets(1), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
         calibrationExpiryWorkbook.Worksheets(1).Range("R14"), _
         calibrationExpiryDate), _
         "A plain numeric text must not be accepted as an expiry date."
     AssertEqual "NO_DATE_SEMANTIC", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R14")), _
@@ -662,30 +662,30 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 时会从它们身上切出一段合法日期。R17 是最危险的一例：切出的 2026-05-01 在年份窗内，
     ' 会被当成有效期接受，静默参与校准判断（修复前实测 reason = NONE）。
     AssertEqual "NO_DATE_SEMANTIC", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R15")), _
         "A standard number must not be sliced into a date shape."
     AssertEqual "NO_DATE_SEMANTIC", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R16")), _
         "A device number must not be sliced into a date shape."
     AssertEqual "NO_DATE_SEMANTIC", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R17")), _
         "A device number whose tail looks like a date must not gain date semantics."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "GB18352.6-2016", calibrationExpiryDate), _
         "A standard number must not be accepted as an expiry date."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "SN-2024-12-3456", calibrationExpiryDate), _
         "A device number must not be accepted as an expiry date."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "SN-2026-05-01", calibrationExpiryDate), _
         "A device number with a date-shaped tail must not be accepted as an expiry date."
 
@@ -693,11 +693,11 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' （日期形态 + 分隔符 + 字母部件代码），修复前会被静默接受为有效期并取到切出来的
     ' 2026-05-01。拒绝原因必须是 NO_DATE_SEMANTIC——与 R13/R14 同类，扫描侧据此
     ' 不出提示行（出提示行的是 PARSE_FAILED 与 YEAR_OUT_OF_WINDOW 两类）。
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026-05-01-GS", calibrationExpiryDate), _
         "A date-shaped head of a device number must not be accepted as an expiry date."
     AssertEqual "NO_DATE_SEMANTIC", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R22")), _
@@ -705,7 +705,7 @@ Public Function RunReportPackageSeamSelfTests() As String
 
     ' 右侧规则只作用于紧邻的一个分隔符，与左侧那句严格镜像：空格不是分隔符，
     ' 「2026-05-01 GS」这类注记必须继续被接受，取值也不受影响。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026-05-01 GS", calibrationExpiryDate), _
         "A space-separated note after a date must keep its date semantics."
     AssertEqual "2026-05-01", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
@@ -713,13 +713,13 @@ Public Function RunReportPackageSeamSelfTests() As String
 
     ' 锚定只挡「标识符尾巴」：中文前缀后的真日期、连字符连接的两个日期必须保持原结论，
     ' 否则修复会把这两种既有写法一起变成静默跳过。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         ChrW$(&H6709) & ChrW$(&H6548) & ChrW$(&H671F) & ChrW$(&H81F3) & _
         "2026-08-19", calibrationExpiryDate), _
         "A prose prefix before a real date must keep its date semantics."
     AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A prose-prefixed date must keep its exact value."
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026-08-19-2029-08-18", calibrationExpiryDate), _
         "A dash-joined date range must keep its date semantics."
     AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
@@ -729,13 +729,13 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 都按 CONTEXT.md L22 不参与校准判断，拒绝原因必须是同一个 NO_EQUIPMENT_NAME。
     ' 修复前 R20 因「解析失败先返回」走成 PARSE_FAILED，扫描侧据此为它出一行提示。
     AssertEqual "NO_EQUIPMENT_NAME", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R20")), _
         "A nameless row with an illegal date must be skipped for the missing name."
     AssertEqual "NO_EQUIPMENT_NAME", _
-        modEmissionReportCore.CalibrationExpiryRejectReasonNameForTest( _
+        modEquipmentTableScan.CalibrationExpiryRejectReasonNameForTest( _
             calibrationExpiryWorkbook.Worksheets(1), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R1"), _
             calibrationExpiryWorkbook.Worksheets(1).Range("R21")), _
@@ -744,29 +744,29 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 同一解析入口也是台账重开复判的口径（modDeviceExpiryRefresh.TryReadCellDateSerial
     ' 的 vbString 分支直接转发 TryParseCalibrationExpiryValue），因此在此用固定文本
     ' 锁定「什么算日期、取哪一天」，与扫描侧结论必须一致。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "9/17/2020", calibrationExpiryDate), _
         "The shared expiry parser must accept an unambiguous manual text date."
     AssertEqual "2020-09-17", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The shared expiry parser must not depend on the machine locale."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "3/4/2020", calibrationExpiryDate), _
         "The shared expiry parser must reject a month/day text date that differs per locale."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "1-2", calibrationExpiryDate), _
         "The shared expiry parser must reject a year-less text date."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2020", calibrationExpiryDate), _
         "The shared expiry parser must reject a bare four-digit number."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2020.09", calibrationExpiryDate), _
         "The shared expiry parser must reject a plain numeric text."
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2020-09", calibrationExpiryDate), _
         "The shared expiry parser must accept a numeric year-month text."
     AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A numeric year-month expiry must keep the end-of-month convention."
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2020" & ChrW$(&H5E74) & "9" & ChrW$(&H6708), calibrationExpiryDate), _
         "The Chinese year-month text must keep its existing meaning."
     AssertEqual "2020-09-30", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
@@ -777,7 +777,7 @@ Public Function RunReportPackageSeamSelfTests() As String
     ' 2027年5月` 因此在首个越界月份处收工，整格被报成「整体无法解析为日期」，而同类
     ' 输入走完整日期路径（2026年13月45日 2027年5月18日）却能取到后一个。两条路径对
     ' 「写错一个、写对一个」的填写结论必须一致，校对人员不必为一处笔误重填整格。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & " 2027" & _
         ChrW$(&H5E74) & "5" & ChrW$(&H6708), calibrationExpiryDate), _
         "A mistyped year-month must not stop the parser from reading a valid one."
@@ -786,7 +786,7 @@ Public Function RunReportPackageSeamSelfTests() As String
 
     ' 取值仍是「第一个合法的独立词元」，不是「最后一个」（生产侧理由见 TryParseYearMonth
     ' 注释：改成取最后一个会连带改变校准基准日口径）。两个词元都合法时因此取靠前的那个。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2027" & ChrW$(&H5E74) & "5" & ChrW$(&H6708) & " 2028" & _
         ChrW$(&H5E74) & "6" & ChrW$(&H6708), calibrationExpiryDate), _
         "Two valid year-month tokens must both be readable."
@@ -795,22 +795,22 @@ Public Function RunReportPackageSeamSelfTests() As String
 
     ' 继续扫描只解除「遇错中止」：全部月份越界的填写仍归「命中日期形态但月份非法」，
     ' 扫描侧据此继续出提示行——不得把漏检换成静默。
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & " 2027" & _
         ChrW$(&H5E74) & "13" & ChrW$(&H6708), calibrationExpiryDate), _
         "A text whose year-month tokens are all illegal must stay rejected."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "13" & ChrW$(&H6708) & "45" & ChrW$(&H65E5), _
         calibrationExpiryDate), _
         "An illegal Chinese date must stay rejected."
 
     ' 非独立词元继续跳过：GB2026年5月 里的数字段不是日期，跳过它之后没有别的命中，
     ' 因此整格仍无日期语义（议题 02 的锚定规则在年月路径上同样成立）。
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "GB2026" & ChrW$(&H5E74) & "5" & ChrW$(&H6708), calibrationExpiryDate), _
         "A year-month token inside an identifier must not gain date semantics."
 
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2023-01-01", calibrationExpiryDate), _
         "The ISO text date must keep its existing meaning."
     AssertEqual "2023-01-01", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
@@ -818,46 +818,47 @@ Public Function RunReportPackageSeamSelfTests() As String
 
     ' 2026-09-18 第二轮审查修复（Spec (a) 补断言）：第一轮 plan.md §一 验收声称
     ' 「"2026-08-19" 结论不变」但无独立断言支撑，此处补上一对，使该声明有据。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026-08-19", calibrationExpiryDate), _
         "The ISO text date must keep its existing meaning."
     AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The ISO text date must keep its exact value."
 
     ' 2026-09-18 审查修复（P0 年份窗上界）：解析器对外契约必须一致——
-    ' 四条文本分支解析出的年份都落在 PROOF_MIN_YEAR..PROOF_MAX_YEAR 内，
+    ' 四条文本分支解析出的年份都落在有效期年份窗
+    ' （CALIBRATION_EXPIRY_MIN_YEAR..CALIBRATION_EXPIRY_MAX_YEAR）内，
     ' 台账侧重开复判因此继承同一道窗。
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "9999-08-19", calibrationExpiryDate), _
         "The shared expiry parser must reject an ISO text date beyond the year window."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "1900-05", calibrationExpiryDate), _
         "The shared expiry parser must reject a year-month below the year window."
 
     ' 2026-09-19 第四轮审查修复（计划 §5.2）：年份窗此前只卡文本分支，vbDate 与
     ' 数值日期序列可以绕过——同一天用 Date 传进来为真、用 "9999-08-19" 传进来为假。
     ' 三类 Variant 入参必须得到同一个结论。
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         DateSerial(9999, 8, 19), calibrationExpiryDate), _
         "The shared expiry parser must reject a Date beyond the year window."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         CDbl(DateSerial(9999, 8, 19)), calibrationExpiryDate), _
         "The shared expiry parser must reject a date serial beyond the year window."
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         DateSerial(2026, 8, 19), calibrationExpiryDate), _
         "The shared expiry parser must still accept a Date inside the year window."
     AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A Date inside the year window must keep its exact value."
 
     ' 有效期入口固定取格内最后一个日期；报告日期链路另有「取第一个」断言。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026-08-19 2029-08-18", calibrationExpiryDate), _
         "The shared expiry parser must accept a cell text holding several dates."
     AssertEqual "2029-08-18", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "The expiry entry point must take the last date found in the cell."
 
     ' 混写时仍按原文位置取末项；具体抽取规则由生产函数的契约注释持有。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
         "-2029-08-18", calibrationExpiryDate), _
         "A cell mixing Chinese and ISO date shapes must keep its date semantics."
@@ -865,17 +866,17 @@ Public Function RunReportPackageSeamSelfTests() As String
         "A cell mixing Chinese and ISO date shapes must take the latest date."
 
     ' 中文完整日期可以直接接时刻；ISO 形态仍不得从更长数字串里切出部分日期。
-    AssertTrue modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
         "8:00-2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & _
         ChrW$(&H65E5) & "17:00", calibrationExpiryDate), _
         "A Chinese date followed immediately by a time must keep its date semantics."
     AssertEqual "2026-08-19", Format$(calibrationExpiryDate, "yyyy-mm-dd"), _
         "A Chinese date-time range must retain its calendar date."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026-05-012", calibrationExpiryDate), _
         "An ISO date shape inside a longer numeric token must stay rejected."
-    AssertTrue Not modEmissionReportCore.TryParseCalibrationExpiryValue( _
+    AssertTrue Not modEquipmentTableScan.TryParseCalibrationExpiryValue( _
         "2026" & ChrW$(&H5E74) & "8" & ChrW$(&H6708) & "19" & ChrW$(&H65E5) & _
         "8X", calibrationExpiryDate), _
         "A Chinese date followed by numeric identifier text must stay rejected."
@@ -1203,8 +1204,8 @@ Private Function CreateCalibrationExpiryFixture() As Workbook
 
     ' 2026-09-19 第四轮审查修复（计划 §5.3）：拒绝原因分类的固定夹具。
     ' R11/R12 是两种写法的非法日期（命中日期形态但月、日非法）——必须都归
-    ' ceRejectParseFailed；R13/R14 是普通文本与纯数字文本——必须都归
-    ' ceRejectNoDateSemantic，维持静默。中文写法只补「失败原因可见性」，
+    ' PARSE_FAILED；R13/R14 是普通文本与纯数字文本——必须都归
+    ' NO_DATE_SEMANTIC，维持静默。中文写法只补「失败原因可见性」，
     ' 不进入正式接受集合。
     recordSheet.Range("R11").NumberFormat = "@"
     recordSheet.Range("R11").Value2 = "2026-13-45"

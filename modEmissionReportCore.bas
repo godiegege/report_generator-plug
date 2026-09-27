@@ -142,22 +142,6 @@ Private Const BASELINE_SECTION_START_ROW As Long = 1
 Private Const BASELINE_SECTION_END_ROW As Long = 90
 
 Private Const PROOF_MIN_YEAR As Long = 2000
-' 年份窗上界，与 PROOF_MIN_YEAR 配对。越界年份（如 9999-08-19）是合法日期且远在
-' 未来，解析成功就会让设备被判为「在有效期内」，该设备的校准有效期检查被静默绕过：
-' 本闸门保护的比较是 EvaluateCalibrationExpiryCell 里的 expiryDate < referenceDate
-' （referenceDate = 报告试验结束日期），即 CONTEXT.md L22「核验记录单所载设备在车辆
-' 试验日期是否处于校准有效期内」；远期值让它恒为假，门槛形同虚设，而且这类值永远不算
-' 「已过期」，连 L25 的设备有效期自动更新都不会触发，等于彻底静默。上界只挡「有日期
-' 语义但年份不可信」这一类，与 L22「仅解析具有明确日期语义的有效期值」不冲突。
-' （2026-09-19 第三轮审查后勘误：此处原引 L31「校准日期 ≤ 试验结束日期 ≤ 有效期」，
-' 那是「更新后有效性判断」的写回口径，与本闸门所在链路无关。）
-' 2026-09-19 第四轮审查修复：年份窗只有 IsYearInProofWindow 一份实现，由三处调用方
-' 在各自「已拿到日期」的那一刻施加——ClassifyCalibrationExpiryText（文本形态）、
-' TryParseCalibrationExpiryValue（公共 Variant 契约）、
-' TryGetCalibrationExpiryDateForValidation（单元格链路，放在设备名判定之后）。
-' 原注释称两条真实路径「在 TryGetCalibrationExpiryDateForValidation 的年份闸门汇合」
-' 是失真的：文本路径早在语义判定里就被同一道窗挡下，越窗事实因此丢成「无日期语义」。
-Private Const PROOF_MAX_YEAR As Long = 2099
 ' 「疑似日期未能解析」提示行最多列出的单元格地址数，超出部分只记数量。
 Private Const PROOF_SUSPECTED_DATE_MAX_LOCATIONS As Long = 5
 ' 2026-09-18 第二轮审查修复（P2 具名常量）：datePrecision 的取值口径编码一次——
@@ -167,23 +151,7 @@ Private Const PROOF_DATE_PRECISION_DAY As Long = 3
 Private Const DATE_CANDIDATE_START_INDEX As Long = 0
 Private Const DATE_CANDIDATE_SPAN_INDEX As Long = 1
 Private Const DATE_CANDIDATE_VALUE_INDEX As Long = 2
-Private Const EXPIRY_CACHE_REASON_INDEX As Long = 0
-Private Const EXPIRY_CACHE_DATE_INDEX As Long = 1
 
-' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：TryGetCalibrationExpiryDateForValidation
-' 的各条 False 出口语义不同——「真的解析不了」「该行本就不参与判断（CONTEXT.md L22
-' 的独立设备名条件）」「解析成功但年份超窗」必须区分，扫描侧登记疑似日期时按原因
-' 分桶，提示文案才可能对每类值都为真。
-' 2026-09-19 第四轮审查修复：原因由解析器自己产出（ClassifyCalibrationExpiryText），
-' 扫描侧不再用 .Text 前缀正则反推。分类口径见该函数注释。
-Public Enum CalibrationExpiryRejectReason
-    ceRejectNone = 0
-    ceRejectInvalidInput = 1        ' 对象为 Nothing / IsError
-    ceRejectNoDateSemantic = 2      ' 没有命中任何受支持的日期形态
-    ceRejectNoEquipmentName = 3     ' 行内无设备名——CONTEXT.md L22 的独立条件
-    ceRejectParseFailed = 4         ' 命中日期形态但月/日/整体日期非法
-    ceRejectYearOutOfWindow = 5     ' 解析成功但年份超出判定窗
-End Enum
 Private Const PROOF_MILEAGE_WARN As Double = 500000#
 Private Const PROOF_MILEAGE_MAX As Double = 1000000#
 Private Const PROOF_VISUAL_LIMIT As Long = 25
@@ -5024,8 +4992,10 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
         c7Level
     AssertProofreadingCacheCondition _
         InStr(1, c7Detail, _
-            U("5E74,4EFD,8D85,51FA") & CStr(PROOF_MIN_YEAR) & U("2013") & _
-                CStr(PROOF_MAX_YEAR) & U("5224,5B9A,7A97"), _
+            U("5E74,4EFD,8D85,51FA") & _
+                CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MIN_YEAR) & U("2013") & _
+                CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MAX_YEAR) & _
+                U("5224,5B9A,7A97"), _
             vbTextCompare) > 0, _
         U("5E74,4EFD,8D85,7A97,7684,63D0,793A,5FC5,987B,9648,8FF0") & _
         U("5E74,4EFD,8D85,51FA,5224,5B9A,7A97") & _
@@ -5184,9 +5154,9 @@ Public Function RunDeviceRefreshWorkflowSelfTests() As String
     ' 超时行必须在（阻断由它承担），结论行必须不在。
     MarkReportContentChanged fixture, recordWs
     modQueryAdapter.BeginControlledWritebackFixture
-    modDeviceExpiryRefresh.BeginForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.BeginForcedScanBudgetExpiredFixture
     RunReportProofreadingIfRequired fixture, issueLog, issueCount, "RDE"
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
     scanTimeoutRows = CountProofreadingResultsWithFieldText( _
         fixture, "D", "CALIBRATION_SCAN_TIMEOUT")
     missingFieldRows = CountProofreadingResultsWithFieldText( _
@@ -7889,7 +7859,7 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' seenHeaders 已经按合并锚点去重：未合并单元格的 key 与自身地址相同，
     ' 合并区更是收敛到同一个锚点，再按单元格地址去重一次不会改变任何结果。
     For Each currentCell In sectionRange.Cells
-        If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
             scanTimedOut = True
             Exit For
         End If
@@ -7923,7 +7893,7 @@ Public Sub ScanCalibrationValidityInRecordSection( _
             "CALIBRATION_SCAN_TIMEOUT", recordWs.Name & "!" & _
             CStr(startRow) & ":" & CStr(endRow), _
             "SCAN_BUDGET=" & _
-            CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_BUDGET_MS) & "ms", 2, _
+            CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_BUDGET_MS) & "ms", 2, _
             U("8BB0,5F55,5355,6709,6548,671F,626B,63CF,672A,5B8C,6210,FF0C,5DF2,8FBE,5230,672C,8F6E,9884,7B97,4E0A,9650,FF1B,672A,626B,63CF,8303,56F4,4FDD,7559,963B,65AD,3002"), _
             issueLog, issueCount
     End If
@@ -7971,23 +7941,26 @@ Public Sub ScanCalibrationValidityInRecordSection( _
     ' 2026-09-18 第二轮审查修复（P0/P1）：按拒绝原因分桶输出——「解析失败」与
     ' 「年份越窗」是两件不同的事（后者解析成功、只是年份超出判定窗），合并成一句
     ' 「无法解析」对后者为假。按固定原因顺序各出至多一条提示行；行内无设备名的
-    ' 跳过（ceRejectNoEquipmentName）按 CONTEXT.md L22 本就不参与校准判断，维持静默。
-    ' 2026-09-19 第四轮审查修复：解析失败类只剩 ceRejectParseFailed 一个原因——
-    ' ceRejectNoDateSemantic 是「压根不是在写日期」（普通文本、纯数字、称重次数），
+    ' 跳过（EXPIRY_REJECT_NO_EQUIPMENT_NAME）按 CONTEXT.md L22 本就不参与校准判断，
+    ' 维持静默。
+    ' 2026-09-19 第四轮审查修复：解析失败类只剩 EXPIRY_REJECT_PARSE_FAILED 一个原因——
+    ' EXPIRY_REJECT_NO_DATE_SEMANTIC 是「压根不是在写日期」
+    ' （普通文本、纯数字、称重次数），
     ' 按 CONTEXT.md L22 本就不参与校准判断，登记侧不再收它，这里也就不必再合桶。
     ' 文案同步改口径：判别依据已不是「起手是四位年」而是「命中日期形态」；主语用
     ' 「这些填写」而不是「这些设备」——无设备名的行也可能落进本类。
     ReportCalibrationExpirySuspects suspectRegistry, _
-        Array(ceRejectParseFailed), _
+        Array(modEquipmentTableScan.EXPIRY_REJECT_PARSE_FAILED), _
         U("5904,586B,5199,542B,65E5,671F,5F62,6001,3001,4F46") & _
             U("6574,4F53,65E0,6CD5,89E3,6790,4E3A,65E5,671F,FF1B") & _
             U("8FD9,4E9B,586B,5199,672A,53C2,4E0E,6821,51C6,6709,6548,671F,5224,65AD,FF0C") & _
             U("8BF7,4EBA,5DE5,786E,8BA4,3002"), _
         recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
     ReportCalibrationExpirySuspects suspectRegistry, _
-        Array(ceRejectYearOutOfWindow), _
+        Array(modEquipmentTableScan.EXPIRY_REJECT_YEAR_OUT_OF_WINDOW), _
         U("5904,586B,5199,7684,5E74,4EFD,8D85,51FA") & _
-            CStr(PROOF_MIN_YEAR) & U("2013") & CStr(PROOF_MAX_YEAR) & _
+            CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MIN_YEAR) & U("2013") & _
+            CStr(modEquipmentTableScan.CALIBRATION_EXPIRY_MAX_YEAR) & _
             U("5224,5B9A,7A97,FF1B,8FD9,4E9B,8BBE,5907,672A,53C2,4E0E") & _
             U("6821,51C6,6709,6548,671F,5224,65AD,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
         recordWs, reportName, reportNumber, wsResult, outputRow, issueLog, issueCount
@@ -8326,7 +8299,7 @@ Public Function RunCalibrationValidityBaselineSelfTests() As String
     Dim failureText As String
 
     On Error GoTo Failed
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
 
     Set fixture = BuildBaselineSingleTableFixture()
     AssertBaselineSingleTableRows fixture
@@ -8383,7 +8356,7 @@ Public Function RunCalibrationValidityBaselineSelfTests() As String
 Failed:
     failureText = CStr(Err.Number) & " - " & Err.Description
     On Error Resume Next
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
     If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
     On Error GoTo 0
     RunCalibrationValidityBaselineSelfTests = "FAIL: " & failureText
@@ -8402,7 +8375,7 @@ Public Function RunCalibrationValidityParitySelfTests() As String
     Dim wasControlled As Boolean
 
     On Error GoTo Failed
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
     wasControlled = modQueryAdapter.IsControlledModeEnabled()
     modQueryAdapter.EnableControlledAdapters
 
@@ -8459,7 +8432,7 @@ Public Function RunCalibrationValidityParitySelfTests() As String
 Failed:
     failureText = CStr(Err.Number) & " - " & Err.Description
     On Error Resume Next
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
     If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
     If Not wasControlled Then modQueryAdapter.EnableRealAdapters
     On Error GoTo 0
@@ -8845,9 +8818,9 @@ End Sub
 Private Sub AssertBaselineBudgetExhaustedRows(ByVal fixture As Workbook)
     Dim resultWs As Worksheet
 
-    modDeviceExpiryRefresh.BeginForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.BeginForcedScanBudgetExpiredFixture
     Set resultWs = RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1))
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
     AssertBaselineRows "基线 09：扫描预算耗尽", resultWs, Array( _
         BaselineRow("CALIBRATION_SCAN_TIMEOUT", BaselineSectionLocation(fixture), _
             "SCAN_BUDGET=30000ms", _
@@ -8904,7 +8877,7 @@ Private Sub AssertParityCellsAgree( _
     Set validationCells = CreateObject("Scripting.Dictionary")
 
     If forceBudgetExhausted Then _
-        modDeviceExpiryRefresh.BeginForcedScanBudgetExpiredFixture
+        modEquipmentTableScan.BeginForcedScanBudgetExpiredFixture
 
     Set resultWs = RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1))
     For r = 5 To 4 + CountRegisteredProofRows(resultWs)
@@ -8938,7 +8911,7 @@ Private Sub AssertParityCellsAgree( _
         End Select
     Next issue
 
-    modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
+    modEquipmentTableScan.EndForcedScanBudgetExpiredFixture
     AssertProofreadingCacheCondition _
         JoinSortedLocationSet(updateCells) = JoinSortedLocationSet(validationCells), _
         caseName & "：两条路径的有效期单元格集合不同。" & vbCrLf & _
@@ -9031,7 +9004,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
         lastCol = headerCell.MergeArea.Column + headerCell.MergeArea.Columns.Count - 1
     End If
 
-    If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+    If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
         scanTimedOut = True
         Exit Sub
     End If
@@ -9040,13 +9013,13 @@ Private Sub ScanCalibrationDatesFromHeader( _
         suspectRegistry, parsedExpiryCache, _
         wsResult, outputRow, issueLog, issueCount
 
-    modDeviceExpiryRefresh.ResolveCalibrationScanWindow ws, headerCell, _
+    modEquipmentTableScan.ResolveCalibrationScanWindow ws, headerCell, _
         sectionEndRow, sectionLastCol, scanLastRow, scanLastCol, _
         headerWindowTruncated, scanTimedOut
     If scanTimedOut Then Exit Sub
 
     For c = lastCol + 1 To scanLastCol
-        If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
             scanTimedOut = True
             Exit Sub
         End If
@@ -9061,7 +9034,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
         AddProofResult wsResult, outputRow, reportName, reportNumber, _
             "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
             ws.Name & "!" & headerCell.Address(False, False), _
-            "DOWN_ROWS=" & CStr(modDeviceExpiryRefresh.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+            "DOWN_ROWS=" & CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
             "; SCAN_LAST_ROW=" & CStr(scanLastRow), 1, _
             U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
             issueLog, issueCount
@@ -9070,7 +9043,7 @@ Private Sub ScanCalibrationDatesFromHeader( _
 
     For r = headerCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
-            If modDeviceExpiryRefresh.IsCalibrationScanBudgetExpired() Then
+            If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
                 scanTimedOut = True
                 Exit Sub
             End If
@@ -9106,7 +9079,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
     Dim valueCell As Range
     Dim cellKey As String
     Dim expiryDate As Date
-    Dim rejectReason As CalibrationExpiryRejectReason
+    Dim rejectReason As Long
     Dim valueText As String
     Dim referenceDate As Date
     Dim referenceSource As String
@@ -9122,7 +9095,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
     If IsError(valueCell.Value) Then Exit Sub
     If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
 
-    If Not TryGetCalibrationExpiryDateForValidationCached( _
+    If Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidationCached( _
         ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache) Then
 
         ' 2026-09-18 审查修复（P1 消除静默跳过）：在写日期却未能参与校准判断的填写
@@ -9131,14 +9104,19 @@ Private Sub EvaluateCalibrationExpiryCell( _
         ' 2026-09-19 第四轮审查修复：原因完全由解析器给出，登记侧不再用 .Text 前缀
         ' 正则反推「像不像日期」——旧前缀闸门只认 ASCII 分隔符，中文写法
         ' （2026年13月45日）整类静默；而且它读的 .Text 在列宽不足时会退化成 "####"。
-        '   · ceRejectParseFailed：命中日期形态但月/日/整体非法，登记进解析失败类；
-        '   · ceRejectYearOutOfWindow：日期解析成功、只是年份超出判定窗，另出一类；
-        '   · ceRejectNoDateSemantic：普通文本、纯数字、称重次数等，按 CONTEXT.md L22
+        '   · EXPIRY_REJECT_PARSE_FAILED：命中日期形态但月/日/整体非法，
+        '     登记进解析失败类；
+        '   · EXPIRY_REJECT_YEAR_OUT_OF_WINDOW：日期解析成功、只是年份超出判定窗，
+        '     另出一类；
+        '   · EXPIRY_REJECT_NO_DATE_SEMANTIC：普通文本、纯数字、称重次数等，
+        '     按 CONTEXT.md L22
         '     本就不参与校准判断，维持静默；
-        '   · ceRejectNoEquipmentName：该行本就不参与校准判断，同口径维持静默；
-        '   · ceRejectInvalidInput：调用点已过滤 IsError/Nothing，留空分支防御。
+        '   · EXPIRY_REJECT_NO_EQUIPMENT_NAME：该行本就不参与校准判断，
+        '     同口径维持静默；
+        '   · EXPIRY_REJECT_INVALID_INPUT：调用点已过滤 IsError/Nothing，留空分支防御。
         Select Case rejectReason
-            Case ceRejectParseFailed, ceRejectYearOutOfWindow
+            Case modEquipmentTableScan.EXPIRY_REJECT_PARSE_FAILED, _
+                 modEquipmentTableScan.EXPIRY_REJECT_YEAR_OUT_OF_WINDOW
                 RegisterCalibrationExpiryReject _
                     suspectRegistry, rejectReason, valueCell
             Case Else
@@ -9149,7 +9127,7 @@ Private Sub EvaluateCalibrationExpiryCell( _
 
     seenDateCells.Add cellKey, True
     dateCount = dateCount + 1
-    valueText = SafeRecordCalibrationCellText(valueCell)
+    valueText = ReadCellDisplayText(valueCell)
 
     If reportTestEndFound Then
         referenceDate = reportTestEnd
@@ -9192,7 +9170,7 @@ End Sub
 ' parsedExpiryCache 复用，不会随重叠表头重复跑正则。
 Private Sub RegisterCalibrationExpiryReject( _
     ByVal suspectRegistry As Object, _
-    ByVal rejectReason As CalibrationExpiryRejectReason, _
+    ByVal rejectReason As Long, _
     ByVal valueCell As Range)
 
     Dim registryKey As String
@@ -9277,7 +9255,7 @@ Private Function FindEquipmentUseDateForCalibrationCell( _
                 If headerCell.MergeCells Then _
                     Set headerCell = headerCell.MergeArea.Cells(1, 1)
 
-                headerText = SafeRecordCalibrationCellText(headerCell)
+                headerText = ReadCellDisplayText(headerCell)
                 If IsEquipmentSpecificUseDateLabel(headerText) Then
                     useDate = candidateDate
                     sourceLocation = ws.Name & "!" & _
@@ -9300,7 +9278,7 @@ Private Function FindEquipmentUseDateForCalibrationCell( _
         For c = minCol To maxCol
             Set currentCell = ws.Cells(r, c)
             If Not AreaHasHiddenRowsOrColumns(currentCell) Then
-                headerText = SafeRecordCalibrationCellText(currentCell)
+                headerText = ReadCellDisplayText(currentCell)
                 If IsEquipmentSpecificUseDateLabel(headerText) Then
                     If TryReadDateAttachedToLabel( _
                         ws, currentCell, sectionStartRow, sectionEndRow, _
@@ -9353,7 +9331,7 @@ Private Function FindRecordSectionTestEndDate( _
 
     For Each currentCell In sectionRange.Cells
         If Not AreaHasHiddenRowsOrColumns(currentCell) Then
-            headerText = SafeRecordCalibrationCellText(currentCell)
+            headerText = ReadCellDisplayText(currentCell)
             If IsRecordSectionTestDateLabel(headerText) Then
                 If TryReadDateAttachedToLabel( _
                     ws, currentCell, sectionStartRow, sectionEndRow, _
@@ -9524,7 +9502,7 @@ Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
             Set checkCell = checkCell.MergeArea.Cells(1, 1)
 
         checkText = NormalizeRecordTitleText( _
-            SafeRecordCalibrationCellText(checkCell))
+            ReadCellDisplayText(checkCell))
         If checkText <> vbNullString Then
             If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
                IsCalibrationValidityHeaderCell( _
@@ -9548,7 +9526,7 @@ Private Function IsRecordDateCandidateLinkedToExcludedLabel( _
             Set checkCell = checkCell.MergeArea.Cells(1, 1)
 
         checkText = NormalizeRecordTitleText( _
-            SafeRecordCalibrationCellText(checkCell))
+            ReadCellDisplayText(checkCell))
         If checkText <> vbNullString Then
             If IsExcludedCalibrationReferenceDateLabel(checkText) Or _
                IsCalibrationValidityHeaderCell( _
@@ -9581,7 +9559,7 @@ Private Function TryGetRecordDateFromCell( _
     If AreaHasHiddenRowsOrColumns(sourceCell) Then Exit Function
     If IsError(sourceCell.Value) Or IsEmpty(sourceCell.Value) Then Exit Function
 
-    sourceText = SafeRecordCalibrationCellText(sourceCell)
+    sourceText = ReadCellDisplayText(sourceCell)
     If sourceText <> vbNullString Then
         Set dateItems = ExtractDatesFromText(sourceText)
         If dateItems.Count > 0 Then
@@ -9605,451 +9583,20 @@ Private Function TryGetRecordDateFromCell( _
     End If
 End Function
 
-' 边界查找必须保留写错或年份越窗的设备日期，不能只把成功解析的日期视作数据行。
-' 枚举留在本模块内部，避免 VBA 动态装载时的跨模块枚举类型问题。
-Public Function IsCalibrationExpiryScanCandidate( _
-    ByVal ws As Worksheet, ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range) As Boolean
 
-    Dim expiryDate As Date
-    Dim reason As CalibrationExpiryRejectReason
-
-    If TryGetCalibrationExpiryDateForValidation( _
-        ws, expiryHeaderCell, candidateCell, expiryDate, reason) Then
-        IsCalibrationExpiryScanCandidate = True
-    Else
-        IsCalibrationExpiryScanCandidate = _
-            (reason = ceRejectParseFailed Or reason = ceRejectYearOutOfWindow)
-    End If
-End Function
-
-Public Function TryGetCalibrationExpiryDateForValidation( _
-    ByVal ws As Worksheet, _
-    ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range, _
-    ByRef expiryDate As Date, _
-    Optional ByRef rejectReason As CalibrationExpiryRejectReason) As Boolean
-
-    Dim noCache As Object
-
-    TryGetCalibrationExpiryDateForValidation = _
-        TryGetCalibrationExpiryDateForValidationCached( _
-            ws, expiryHeaderCell, candidateCell, expiryDate, rejectReason, noCache)
-End Function
-
-Private Function TryGetCalibrationExpiryDateForValidationCached( _
-    ByVal ws As Worksheet, _
-    ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range, _
-    ByRef expiryDate As Date, _
-    ByRef rejectReason As CalibrationExpiryRejectReason, _
-    ByVal parsedExpiryCache As Object) As Boolean
-
-    Dim valueCell As Range
-
-    ' 2026-09-18 第二轮审查修复（P0 按拒绝原因分流）：本函数的各条 False 出口语义不同，
-    ' 扫描侧的疑似日期登记必须区分「压根不是在写日期」「在写日期但写错了」「行内无设备名
-    ' （本就不参与判断）」「解析成功但年份越窗」四类，否则提示文案对其中几类为假。
-    ' 2026-09-19 第四轮审查修复：值只解析一次，原因直接取自 ClassifyCalibrationExpiryCell，
-    ' 不再「先问有没有日期语义、再重新解析一遍」；年份窗挪到设备名判定之后，无设备名的行
-    ' （CONTEXT.md L22 本就不参与判断）因此不会被报成年份越窗。
-    ' 2026-09-19 收尾（议题 03）：设备名判定再往前挪到「解析失败」之前。上一版只把年份窗
-    ' 挪了过去，解析失败仍在设备名之前返回，于是同样无设备名的行填 2026-13-45 出提示行、
-    ' 填 9999-08-19 静默。顺序现在是：无日期语义 → 设备名 → 解析失败/年份越窗。
-    ' 原因经 Optional 出参返回：不关心原因的既有调用者省略该出参即可，一字不改。
-    ' 这里刻意不记调用点总数——总数会随新增自测漂移，上一版注释就是这么失真的。
-    rejectReason = ceRejectNone
-
-    If ws Is Nothing Then
-        rejectReason = ceRejectInvalidInput
-        Exit Function
-    End If
-    If expiryHeaderCell Is Nothing Then
-        rejectReason = ceRejectInvalidInput
-        Exit Function
-    End If
-    If candidateCell Is Nothing Then
-        rejectReason = ceRejectInvalidInput
-        Exit Function
-    End If
-
-    Set valueCell = candidateCell
-    If valueCell.MergeCells Then Set valueCell = valueCell.MergeArea.Cells(1, 1)
-    If IsError(valueCell.Value2) Then
-        rejectReason = ceRejectInvalidInput
-        Exit Function
-    End If
-
-    rejectReason = ClassifyCalibrationExpiryCellCached( _
-        valueCell, expiryDate, parsedExpiryCache)
-
-    ' 没有日期语义的值（普通数字、称重次数、普通文本）本就不参与校准判断，静默返回。
-    If rejectReason = ceRejectNoDateSemantic Then Exit Function
-
-    ' 设备名是 CONTEXT.md L22 的独立条件，必须早于「在写日期但写错了」判定：同一行填
-    ' 2026-13-45 与填 9999-08-19 都因无设备名而不参与校准判断，可见性必须一致。
-    ' 把解析失败放在设备名之前，这两种写法会一个出提示行、一个静默——2026-09-19 收尾
-    ' （议题 03）实测：无设备名行填 2026-13-45 出「无法解析」提示，填 9999-08-19 静默。
-    If Not CalibrationExpiryRowHasEquipmentName( _
-        ws, expiryHeaderCell, valueCell) Then
-        rejectReason = ceRejectNoEquipmentName
-        Exit Function
-    End If
-
-    ' 剩下的两类都返回 False，但原因不同：调用方据此把「解析失败」与「年份越窗」分流成
-    ' 两种文案。走到这里 expiryDate 只在 ceRejectNone / ceRejectYearOutOfWindow 下有效，
-    ' 解析失败本就不该有日期。
-    If rejectReason <> ceRejectNone Then Exit Function
-
-    TryGetCalibrationExpiryDateForValidationCached = True
-End Function
-
-' 自测用：把 TryGetCalibrationExpiryDateForValidation 的拒绝原因以稳定名字返回。
-' 为什么不让自测自己 Dim 一个 CalibrationExpiryRejectReason 局部变量：审查门禁用
-' VBComponents.AddFromString 把各模块动态装进工作簿，在这种装载方式下，只要别的模块里
-' 出现「以本模块 Public Enum 为类型的局部变量」，Excel 进程就会在运行该过程时直接崩溃
-' （2026-09-19 实测：RunReportPackageSeamSelfTests 必崩，Application.Run 返回
-' 0x800706BE「远程过程调用失败」；同一行改成 As Long 立即恢复 PASS）。
-' 因此枚举类型只在声明它的模块内部当类型用，跨模块一律走本函数返回的名字。
-Public Function CalibrationExpiryRejectReasonNameForTest( _
-    ByVal ws As Worksheet, _
-    ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range) As String
-
-    Dim expiryDate As Date
-    Dim reasonCode As CalibrationExpiryRejectReason
-
-    TryGetCalibrationExpiryDateForValidation _
-        ws, expiryHeaderCell, candidateCell, expiryDate, reasonCode
-    CalibrationExpiryRejectReasonNameForTest = _
-        CalibrationExpiryRejectReasonName(reasonCode)
-End Function
-
-' 拒绝原因的稳定外部名字。断言用名字而不是数值：数值改了断言照样过，名字改了
-' 断言立刻红，且失败消息能直接读懂。
-Private Function CalibrationExpiryRejectReasonName( _
-    ByVal reasonCode As CalibrationExpiryRejectReason) As String
-
-    Select Case reasonCode
-        Case ceRejectNone
-            CalibrationExpiryRejectReasonName = "NONE"
-        Case ceRejectInvalidInput
-            CalibrationExpiryRejectReasonName = "INVALID_INPUT"
-        Case ceRejectNoDateSemantic
-            CalibrationExpiryRejectReasonName = "NO_DATE_SEMANTIC"
-        Case ceRejectNoEquipmentName
-            CalibrationExpiryRejectReasonName = "NO_EQUIPMENT_NAME"
-        Case ceRejectParseFailed
-            CalibrationExpiryRejectReasonName = "PARSE_FAILED"
-        Case ceRejectYearOutOfWindow
-            CalibrationExpiryRejectReasonName = "YEAR_OUT_OF_WINDOW"
-        Case Else
-            CalibrationExpiryRejectReasonName = "UNKNOWN_" & CStr(CLng(reasonCode))
-    End Select
-End Function
-
-' 同一记录单区段可能有多个有效期表头，扫描窗会重叠。设备名判定依赖当前表头，不能缓存；
-' 单元格自身的日期分类只依赖值与格式，可按合并锚点缓存，避免拒绝路径为每个表头重复跑正则。
-Private Function ClassifyCalibrationExpiryCellCached( _
-    ByVal valueCell As Range, _
-    ByRef expiryDate As Date, _
-    ByVal parsedExpiryCache As Object) As CalibrationExpiryRejectReason
-
-    Dim cacheKey As String
-    Dim cachedValue As Variant
-    Dim parsedDate As Date
-    Dim reasonCode As CalibrationExpiryRejectReason
-    Dim dateSerial As Double
-
-    If parsedExpiryCache Is Nothing Then
-        ClassifyCalibrationExpiryCellCached = _
-            ClassifyCalibrationExpiryCell(valueCell, expiryDate)
-        Exit Function
-    End If
-
-    cacheKey = valueCell.Address(False, False)
-    If parsedExpiryCache.Exists(cacheKey) Then
-        cachedValue = parsedExpiryCache(cacheKey)
-        reasonCode = CLng(cachedValue(EXPIRY_CACHE_REASON_INDEX))
-        If reasonCode = ceRejectNone Or reasonCode = ceRejectYearOutOfWindow Then _
-            expiryDate = CDate(cachedValue(EXPIRY_CACHE_DATE_INDEX))
-        ClassifyCalibrationExpiryCellCached = reasonCode
-        Exit Function
-    End If
-
-    reasonCode = ClassifyCalibrationExpiryCell(valueCell, parsedDate)
-    If reasonCode = ceRejectNone Or reasonCode = ceRejectYearOutOfWindow Then
-        expiryDate = parsedDate
-        dateSerial = CDbl(parsedDate)
-    End If
-    parsedExpiryCache.Add cacheKey, Array(CLng(reasonCode), dateSerial)
-    ClassifyCalibrationExpiryCellCached = reasonCode
-End Function
-
-' 单元格取值分类：把「真实日期序列 / 日期格式的数值 / 文本」三条取值路径收成一个
-' 拒绝原因，并在取到日期时填好 expiryDate（年月精度按既有有效期语义取月末）。
-' 返回 ceRejectYearOutOfWindow 时 expiryDate 同样有效——调用方据此分流提示文案。
-' 本函数不判设备名：那是 CONTEXT.md L22 的独立条件，由调用方按自己的顺序施加。
-Private Function ClassifyCalibrationExpiryCell( _
-    ByVal valueCell As Range, _
-    ByRef expiryDate As Date) As CalibrationExpiryRejectReason
-
-    Dim rawDate As Date
-    Dim valueText As String
-    Dim textPrecision As Long
-    Dim textReason As CalibrationExpiryRejectReason
-
-    ClassifyCalibrationExpiryCell = ceRejectNoDateSemantic
-    If valueCell Is Nothing Then Exit Function
-    If IsError(valueCell.Value2) Or IsEmpty(valueCell.Value2) Then Exit Function
-
-    ' 真实日期序列与日期数字格式的数值：Excel 已按日期存值，不走文本形态判定。
-    If CalibrationExpiryCellHoldsDateValue(valueCell) Then
-        If Not TryParseCalibrationExpiryRawValue(valueCell.Value, rawDate) Then
-            ClassifyCalibrationExpiryCell = ceRejectParseFailed
-            Exit Function
-        End If
-
-        expiryDate = rawDate
-        If Not IsYearInProofWindow(rawDate) Then
-            ClassifyCalibrationExpiryCell = ceRejectYearOutOfWindow
-            Exit Function
-        End If
-
-        ClassifyCalibrationExpiryCell = ceRejectNone
-        Exit Function
-    End If
-
-    ' 数值但没有日期数字格式（普通数字、称重次数）：按 CONTEXT.md L22 维持静默。
-    If IsNumeric(valueCell.Value2) Then Exit Function
-
-    valueText = Trim$(CStr(valueCell.Value2))
-    If valueText = vbNullString Then Exit Function
-
-    textReason = ClassifyCalibrationExpiryText(valueText, rawDate, textPrecision)
-    If textReason = ceRejectNone Or textReason = ceRejectYearOutOfWindow Then _
-        expiryDate = ApplyCalibrationExpiryPrecision(rawDate, textPrecision)
-
-    ClassifyCalibrationExpiryCell = textReason
-End Function
-
-' 单元格是否按「日期」存值：vbDate 变体，或带「年」和「日」的数字格式的数值。
-' 后一条沿用既有数值日期口径，覆盖 .Value 未退化成 Date 的自定义日期格式。
-Private Function CalibrationExpiryCellHoldsDateValue( _
-    ByVal valueCell As Range) As Boolean
-
-    Dim formatText As String
-
-    If VarType(valueCell.Value) = vbDate Then
-        CalibrationExpiryCellHoldsDateValue = True
-        Exit Function
-    End If
-
-    If Not IsNumeric(valueCell.Value2) Then Exit Function
-
-    formatText = LCase$(CStr(valueCell.NumberFormat))
-    CalibrationExpiryCellHoldsDateValue = _
-        (InStr(1, formatText, "yy", vbTextCompare) > 0 Or _
-         InStr(1, formatText, U("5E74"), vbTextCompare) > 0) And _
-        (InStr(1, formatText, "d", vbTextCompare) > 0 Or _
-         InStr(1, formatText, U("65E5"), vbTextCompare) > 0)
-End Function
-
-' 年月精度（2=只精确到年月）沿用既有有效期语义：取当月最后一天
-' （2020年9月 → 2020-09-30）。其余精度原样返回。
-Private Function ApplyCalibrationExpiryPrecision( _
-    ByVal parsedDate As Date, _
-    ByVal datePrecision As Long) As Date
-
-    If datePrecision = PROOF_DATE_PRECISION_MONTH Then
-        ApplyCalibrationExpiryPrecision = _
-            DateSerial(Year(parsedDate), Month(parsedDate) + 1, 0)
-    Else
-        ApplyCalibrationExpiryPrecision = parsedDate
-    End If
-End Function
-
-' 2026-09-18 第二轮审查修复（P2 谓词单源化）：年份窗判定只有这一份实现，
-' 由 ClassifyCalibrationExpiryText、ClassifyCalibrationExpiryCell 与
-' TryParseCalibrationExpiryValue 在各自「已拿到日期」的那一刻施加。
-Private Function IsYearInProofWindow(ByVal candidate As Date) As Boolean
-
-    IsYearInProofWindow = Year(candidate) >= PROOF_MIN_YEAR And _
-                          Year(candidate) <= PROOF_MAX_YEAR
-End Function
-
-' 有效期表头所在行左侧最近的一个名称列，没有则返回 0。CONTEXT.md L28 规定设备
-' 名称取有效期列前方同一表头行的“名称/设备名称/仪器名称”列——边界判定与设备
-' 名称判定必须共用这一套列定位，否则会出现“能当表头、其下却永远取不到设备名”的表。
-' 多行表头常把名称列纵向合并，表头行落在合并区的非左上角格上，直接读只会得到空串：
-' 先归位到合并区左上角，这类真表在边界判定和设备名判定里才都认得出来。
-Private Function FindEquipmentNameHeaderColumn( _
-    ByVal ws As Worksheet, _
-    ByVal headerRow As Long, _
-    ByVal searchFromColumn As Long) As Long
-
-    Dim c As Long
-    Dim headerCell As Range
-
-    For c = searchFromColumn To 1 Step -1
-        Set headerCell = ws.Cells(headerRow, c)
-        If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-        If IsEquipmentNameHeaderText(NormalizeRecordTitleText( _
-            SafeRecordCalibrationCellText(headerCell))) Then
-            FindEquipmentNameHeaderColumn = c
-            Exit Function
-        End If
-    Next c
-End Function
-
-' 设备表边界判定：真正的设备表头在同一行左侧必须有名称列。没有名称列的“有效期”
-' 文本（如附注“有效期见附页”）即便被当成新表，其下方任何填写也取不到设备名、
-' 不会参与校准判断，只会把上一张表提前截断，因此不作为下一张表的开始。
-Public Function CalibrationHeaderHasNameColumn( _
-    ByVal ws As Worksheet, ByVal expiryHeaderCell As Range) As Boolean
-
-    Dim headerCell As Range
-
-    If ws Is Nothing Then Exit Function
-    If expiryHeaderCell Is Nothing Then Exit Function
-
-    Set headerCell = expiryHeaderCell
-    If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-
-    CalibrationHeaderHasNameColumn = _
-        (FindEquipmentNameHeaderColumn( _
-            ws, headerCell.Row, headerCell.Column - 1) > 0)
-End Function
-
-Private Function CalibrationExpiryRowHasEquipmentName( _
-    ByVal ws As Worksheet, _
-    ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range) As Boolean
-
-    Dim headerCell As Range
-    Dim nameCell As Range
-    Dim nameColumn As Long
-    Dim equipmentName As String
-
-    If ws Is Nothing Then Exit Function
-    If expiryHeaderCell Is Nothing Then Exit Function
-    If candidateCell Is Nothing Then Exit Function
-    If candidateCell.Row <= expiryHeaderCell.Row Then Exit Function
-
-    Set headerCell = expiryHeaderCell
-    If headerCell.MergeCells Then Set headerCell = headerCell.MergeArea.Cells(1, 1)
-
-    ' 同一表头行可能有多个名称列（如“名称”与“仪器名称”并存）：最近的一列在本行
-    ' 为空时继续向左找，保持“任一名称列填了就算有设备名”的原有口径。
-    nameColumn = FindEquipmentNameHeaderColumn( _
-        ws, headerCell.Row, headerCell.Column - 1)
-    Do While nameColumn > 0
-        Set nameCell = ws.Cells(candidateCell.Row, nameColumn)
-        If nameCell.MergeCells Then Set nameCell = nameCell.MergeArea.Cells(1, 1)
-        equipmentName = Trim$(SafeRecordCalibrationCellText(nameCell))
-        If equipmentName <> vbNullString Then
-            CalibrationExpiryRowHasEquipmentName = True
-            Exit Function
-        End If
-        nameColumn = FindEquipmentNameHeaderColumn(ws, headerCell.Row, nameColumn - 1)
-    Loop
-End Function
-
-Private Function IsEquipmentNameHeaderText( _
-    ByVal normalizedHeaderText As String) As Boolean
-
-    IsEquipmentNameHeaderText = _
-        (normalizedHeaderText = NormalizeRecordTitleText(U("540D,79F0"))) Or _
-        (InStr(1, normalizedHeaderText, _
-            NormalizeRecordTitleText(U("8BBE,5907,540D,79F0")), _
-            vbTextCompare) > 0) Or _
-        (InStr(1, normalizedHeaderText, _
-            NormalizeRecordTitleText(U("4EEA,5668,540D,79F0")), _
-            vbTextCompare) > 0)
-End Function
-
-' 公共有效期解析器：台账重开复判（modDeviceExpiryRefresh.TryReadCellDateSerial 的
-' vbString 分支）直接转发本函数，与扫描侧共用同一套「什么算日期、日期取哪一天」的口径；
-' 「1-2」「1/2」这类无年份串、以及 46647、2020.09 这类纯数字文本，两侧一律不得
-' 获得日期语义。
-' 2026-09-19 第四轮审查修复（对外契约一致）：年份窗过去只卡文本分支，
-' vbDate 与数值日期序列可以绕过——TryParseCalibrationExpiryValue(DateSerial(9999,8,19))
-' 为真而同义的 "9999-08-19" 为假。现在三条 Variant 分支都先取原始日期
-' （TryParseCalibrationExpiryRawValue），再由本函数统一施加同一道年份窗。
-Public Function TryParseCalibrationExpiryValue( _
-    ByVal sourceValue As Variant, _
-    ByRef expiryDate As Date) As Boolean
-
-    Dim rawDate As Date
-
-    If Not TryParseCalibrationExpiryRawValue(sourceValue, rawDate) Then Exit Function
-    If Not IsYearInProofWindow(rawDate) Then Exit Function
-
-    expiryDate = rawDate
-    TryParseCalibrationExpiryValue = True
-End Function
-
-' 原始值解析：只回答「这个 Variant 代表哪一天」，不施加业务年份窗——
-' 窗口由调用方在自己需要的那一刻施加，扫描侧才能把「解析成功但年份越窗」
-' 和「根本解析不了」分成两件事说（计划 §3.3）。
-' 文本分支取分类入口的结果：ceRejectNone 与 ceRejectYearOutOfWindow 都算「解析出来了」。
-Private Function TryParseCalibrationExpiryRawValue( _
-    ByVal sourceValue As Variant, _
-    ByRef parsedDate As Date) As Boolean
-
-    Dim sourceText As String
-    Dim textDate As Date
-    Dim textPrecision As Long
-    Dim textReason As CalibrationExpiryRejectReason
-
-    On Error GoTo InvalidDate
-
-    If IsError(sourceValue) Or IsEmpty(sourceValue) Then Exit Function
-
-    If VarType(sourceValue) <> vbString Then
-        If IsDate(sourceValue) Then
-            parsedDate = CDate(sourceValue)
-            TryParseCalibrationExpiryRawValue = True
-            Exit Function
-        End If
-
-        If IsNumeric(sourceValue) Then
-            If CDbl(sourceValue) > 1 And CDbl(sourceValue) < 100000 Then
-                parsedDate = CDate(CDbl(sourceValue))
-                TryParseCalibrationExpiryRawValue = True
-                Exit Function
-            End If
-        End If
-    End If
-
-    sourceText = Trim$(CStr(sourceValue))
-    If sourceText = vbNullString Then Exit Function
-
-    textReason = ClassifyCalibrationExpiryText(sourceText, textDate, textPrecision)
-    If textReason <> ceRejectNone And textReason <> ceRejectYearOutOfWindow Then _
-        Exit Function
-
-    parsedDate = ApplyCalibrationExpiryPrecision(textDate, textPrecision)
-    TryParseCalibrationExpiryRawValue = True
-    Exit Function
-
-InvalidDate:
-    TryParseCalibrationExpiryRawValue = False
-End Function
-
-Private Function SafeRecordCalibrationCellText( _
+Public Function ReadCellDisplayText( _
     ByVal targetCell As Range) As String
 
     On Error GoTo Failed
     If IsError(targetCell.Value) Then Exit Function
 
-    SafeRecordCalibrationCellText = Trim$(CStr(targetCell.Text))
-    If SafeRecordCalibrationCellText = vbNullString Then _
-        SafeRecordCalibrationCellText = Trim$(CStr(targetCell.Value2))
+    ReadCellDisplayText = Trim$(CStr(targetCell.Text))
+    If ReadCellDisplayText = vbNullString Then _
+        ReadCellDisplayText = Trim$(CStr(targetCell.Value2))
     Exit Function
 
 Failed:
-    SafeRecordCalibrationCellText = vbNullString
+    ReadCellDisplayText = vbNullString
 End Function
 
 ' Read the visible fields for one report vehicle. Consumers own result wording
@@ -12594,7 +12141,8 @@ Private Function TryParseDateValue( _
     If datesFound.Count > 0 Then
         ' 取第一个匹配：本函数服务报告日期链路（ReadDateFromAddress →
         ' TryGetReportTestEndForCalibration 取校准基准日），同一格里出现多个日期时
-        ' 以最先出现的为准。有效期入口 ClassifyCalibrationExpiryText 取最后一个，
+        ' 以最先出现的为准。有效期入口
+        ' modEquipmentTableScan.ClassifyCalibrationExpiryText 取最后一个，
         ' 两条链路口径不同是有意保留的（2026-09-18 审查裁定），不要顺手「统一」。
         parsedDate = CDate(datesFound(1))
         datePrecision = PROOF_DATE_PRECISION_DAY
@@ -12686,14 +12234,15 @@ End Function
 ' 2026年8月19日-2029-08-18 会按 2026-08-19 判定，一台实际有效到 2029-08-18 的设备
 ' 被报成「检测时设备已过期」，阻断正式出具并按过期设备发起一次计量系统查询与写回。
 ' 本函数只回答「原文里哪些位置在写日期、各代表哪一天」；「取第一个」（报告日期链路
-' TryParseDateValue）还是「取最后一个」（有效期入口 ClassifyCalibrationExpiryText）
+' TryParseDateValue）还是「取最后一个」
+' （有效期入口 modEquipmentTableScan.ClassifyCalibrationExpiryText）
 ' 由调用方按各自链路决定，不受写法影响，也不由两条正则的执行先后决定。
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：文本是否命中过「完整日期形态」，
 ' 与是否真的取到合法日期无关。调用方据此区分「压根不是在写日期」（无形态）与
 ' 「在写日期但月/日非法」（有形态、无结果，如 2026-13-45、2026年13月45日）。
 ' 只在命中时置 True、从不置回 False，便于调用方跨多个解析器累积同一个标志；
 ' 置位时机不受本轮修复影响：独立词元即置位，与它是否组出合法日期无关。
-Private Function ExtractDatesFromText( _
+Public Function ExtractDatesFromText( _
     ByVal sourceText As String, _
     Optional ByRef shapeMatched As Boolean) As Collection
 
@@ -12868,172 +12417,6 @@ InvalidDate:
     TryBuildValidDate = False
 End Function
 
-' 扫描侧与台账侧共用的文本日期分类入口（2026-09-19 第四轮审查修复：由原来的
-' Boolean 版 TryParseCalibrationExpiryText 改成返回结构化拒绝原因）。返回值口径：
-'   ceRejectNone            解析成功且年份落在 PROOF_MIN_YEAR..PROOF_MAX_YEAR 内；
-'   ceRejectNoDateSemantic  空串、纯数字，或没有命中任何受支持的日期形态；
-'   ceRejectParseFailed     命中了日期形态，但月、日或整体日期非法
-'                           （2026-13-45、2026年13月45日 都归这一类）；
-'   ceRejectYearOutOfWindow 日期本身解析成功，只是年份超出判定窗（9999-08-19）。
-' parsedDate 只在 ceRejectNone 与 ceRejectYearOutOfWindow 下有效；解析失败没有日期可填。
-' datePrecision 沿用本模块既有口径：2=只精确到年月（调用方按月末取日），3=精确到日。
-' 这是核心模块里唯一的有效期文本日期入口：单元格分类与
-' TryParseCalibrationExpiryValue（台账 TryReadCellDateSerial 转发）都走这里，
-' 同一格在扫描与台账复判两条路径上必须得到同一结论。
-' 判定顺序：中文/ISO 正则 → 中文年月 → 数字年月 → 无歧义的「日/月/四位年」。
-' 纯数字文本（IsNumeric，如 46647、2020.09、20200917）没有日期语义：扫描侧本来就
-' 由数值闸门挡下，这里用同一口径挡下，台账侧才不会比扫描侧放宽。
-' 「形态命中但没取到日期」靠各解析器的 shapeMatched 出参累积判定，不再由下游用
-' 前缀正则去猜——前缀正则只认 ASCII 分隔符，中文写法（2026年13月45日）会整类静默。
-Private Function ClassifyCalibrationExpiryText( _
-    ByVal sourceText As String, _
-    ByRef parsedDate As Date, _
-    ByRef datePrecision As Long) As CalibrationExpiryRejectReason
-
-    Dim datesFound As Collection
-    Dim candidateDate As Date
-    Dim shapeMatched As Boolean
-
-    datePrecision = 0
-    ClassifyCalibrationExpiryText = ceRejectNoDateSemantic
-    If Trim$(sourceText) = vbNullString Then Exit Function
-    If IsNumeric(sourceText) Then Exit Function
-
-    Set datesFound = ExtractDatesFromText(sourceText, shapeMatched)
-    If datesFound.Count > 0 Then
-        ' 取最后一个匹配（与报告日期链路 TryParseDateValue 取第一个不同，见该函数注释）：
-        ' 有效期列同一格里出现多个日期时以最晚一个为准。
-        candidateDate = CDate(datesFound(datesFound.Count))
-        datePrecision = PROOF_DATE_PRECISION_DAY
-    ElseIf TryParseYearMonth( _
-        sourceText, candidateDate, shapeMatched, scanPastInvalidMonth:=True) Then
-        datePrecision = PROOF_DATE_PRECISION_MONTH
-    ElseIf TryParseNumericYearMonth(sourceText, candidateDate, shapeMatched) Then
-        datePrecision = PROOF_DATE_PRECISION_MONTH
-    ElseIf TryParseUnambiguousTextDate(sourceText, candidateDate, shapeMatched) Then
-        datePrecision = PROOF_DATE_PRECISION_DAY
-    ElseIf shapeMatched Then
-        ClassifyCalibrationExpiryText = ceRejectParseFailed
-        Exit Function
-    Else
-        Exit Function
-    End If
-
-    parsedDate = candidateDate
-    If Not IsYearInProofWindow(candidateDate) Then
-        ClassifyCalibrationExpiryText = ceRejectYearOutOfWindow
-        Exit Function
-    End If
-
-    ClassifyCalibrationExpiryText = ceRejectNone
-End Function
-
-' 无歧义的「日/月/四位年」文本日期（如 9/17/2020、17/9/2020）：
-' 只接受月、日位置唯一可判定的写法——两段都 <= 12 时（如 3/4/2020）
-' 在 en-US 与 en-GB 会落到不同日期，语义并不明确，一律拒绝。
-' 全程不使用 CDate/IsDate 等区域相关解析，同一文本在任何机器上结果一致；
-' 「必须含四位年」只是必要条件，消除区域歧义靠的是这里的位置判定，
-' 而不是把区域解析的结论写死在门禁里。
-' 年份窗（PROOF_MIN_YEAR..PROOF_MAX_YEAR）2026-09-18 起由唯一调用方
-' ClassifyCalibrationExpiryText 统一收口，本函数不再自带窗口；
-' 「2020-09」这类数字年月由 TryParseNumericYearMonth 按年月语义处理，
-' 不经过本函数。
-' shapeMatched：只有「月日位置已唯一判定、但组出来的日期非法」（如 31/2/2020）才置
-' True——那是在写日期却写错了。两段都 <= 12 的歧义写法（3/4/2020）不置 True：
-' 它不是「日期非法」而是「没有明确日期语义」，按 CONTEXT.md L22 维持静默，
-' 口径与 2026-09-18 之前一致。
-Private Function TryParseUnambiguousTextDate( _
-    ByVal sourceText As String, _
-    ByRef parsedDate As Date, _
-    Optional ByRef shapeMatched As Boolean) As Boolean
-
-    Static regexObject As Object
-    Dim matches As Object
-    Dim firstValue As Long
-    Dim secondValue As Long
-    Dim yearValue As Long
-    Dim monthValue As Long
-    Dim dayValue As Long
-    Dim candidateDate As Date
-
-    If regexObject Is Nothing Then
-        Set regexObject = CreateObject("VBScript.RegExp")
-        regexObject.Global = False
-        regexObject.IgnoreCase = True
-        regexObject.Pattern = _
-            "^[ ]*([0-9]{1,2})[ ]*[-/.][ ]*([0-9]{1,2})[ ]*[-/.][ ]*([0-9]{4})[ ]*$"
-    End If
-
-    Set matches = regexObject.Execute(sourceText)
-    If matches.Count = 0 Then Exit Function
-
-    firstValue = CLng(matches(0).SubMatches(0))
-    secondValue = CLng(matches(0).SubMatches(1))
-    yearValue = CLng(matches(0).SubMatches(2))
-
-    If firstValue > 12 And secondValue <= 12 Then
-        dayValue = firstValue
-        monthValue = secondValue
-    ElseIf secondValue > 12 And firstValue <= 12 Then
-        monthValue = firstValue
-        dayValue = secondValue
-    Else
-        Exit Function
-    End If
-
-    ' 月日位置已唯一判定，无论日期本身是否合法，这里都是在写日期。
-    shapeMatched = True
-
-    On Error GoTo InvalidDate
-    candidateDate = DateSerial(yearValue, monthValue, dayValue)
-    If Year(candidateDate) <> yearValue Or Month(candidateDate) <> monthValue Or _
-       Day(candidateDate) <> dayValue Then Exit Function
-
-    parsedDate = candidateDate
-    TryParseUnambiguousTextDate = True
-    Exit Function
-
-InvalidDate:
-    TryParseUnambiguousTextDate = False
-End Function
-
-' 数字年月（2020-09、2020/9）与中文「2020年9月」同义：按年月语义返回当月 1 日，
-' 由调用方决定取月末还是别的精度。整串锚定，避免把「2020-09-17」这类完整日期
-' 或设备编号里的数字段误读成年月；不收「2020.09」——那是纯数字（小数）文本，
-' 由 ClassifyCalibrationExpiryText 的 IsNumeric 闸门挡下，与扫描侧口径一致。
-' 2026-09-17 复审（第三轮）：该分支不得并进共用的 TryParseYearMonth——
-' 报告检测日期链路 TryParseDateValue（TryGetReportTestEndForCalibration 取校准
-' 基准日）也调用 TryParseYearMonth，并入会连带改变基准日口径，超出本次修复范围。
-' shapeMatched：整串命中「四位年 + 分隔符 + 月」即置 True，月份越界（2026-13）
-' 因此归为「在写日期但月份非法」，而不是静默。
-Private Function TryParseNumericYearMonth( _
-    ByVal sourceText As String, _
-    ByRef parsedDate As Date, _
-    Optional ByRef shapeMatched As Boolean) As Boolean
-
-    Static regexNumeric As Object
-    Dim matches As Object
-    Dim yearValue As Long
-    Dim monthValue As Long
-
-    If regexNumeric Is Nothing Then
-        Set regexNumeric = CreateObject("VBScript.RegExp")
-        regexNumeric.Global = False
-        regexNumeric.IgnoreCase = True
-        regexNumeric.Pattern = "^[ ]*([0-9]{4})[-/]([0-9]{1,2})[ ]*$"
-    End If
-
-    Set matches = regexNumeric.Execute(sourceText)
-    If matches.Count = 0 Then Exit Function
-
-    shapeMatched = True
-    yearValue = CLng(matches(0).SubMatches(0))
-    monthValue = CLng(matches(0).SubMatches(1))
-    If monthValue < 1 Or monthValue > 12 Then Exit Function
-
-    parsedDate = DateSerial(yearValue, monthValue, 1)
-    TryParseNumericYearMonth = True
-End Function
 
 ' shapeMatched（2026-09-19 第四轮审查修复，可选出参）：命中「四位年 + 年 + 月 + 月」
 ' 形态即置 True，月份越界（2026年13月）因此归为「在写日期但月份非法」而不是静默。
@@ -13049,11 +12432,13 @@ End Function
 ' 结论相反。现在改成继续往后找：非独立词元跳过（既有行为），独立词元但月份不在 1..12
 ' 时也不返回，取到合法月份即返回该月，命中耗尽仍未取到才返回失败。
 ' 只要出现过独立词元就置形态命中标志，因此「全都写错」的填写仍归「命中日期形态但
-' 月份非法」（ceRejectParseFailed），继续出提示行，不得把漏检换成静默。
-' scanPastInvalidMonth 只由有效期分类入口启用，取值仍是第一个合法独立词元。报告日期链路
-' 保持原行为：首个独立词元月份越界即失败，避免把试验结束日期这个校准基准日的接受集合
-' 从阻断侧放宽。
-Private Function TryParseYearMonth( _
+' 月份非法」（EXPIRY_REJECT_PARSE_FAILED），继续出提示行，不得把漏检换成静默。
+' 本函数是与校准无关的通用年月词元工具：是否越过非法月份继续找由调用方决定。
+' scanPastInvalidMonth 只由有效期分类入口
+' （modEquipmentTableScan.ClassifyCalibrationExpiryText）启用，取值仍是第一个合法
+' 独立词元。报告日期链路保持原行为：首个独立词元月份越界即失败，避免把试验结束日期
+' 这个校准基准日的接受集合从阻断侧放宽。
+Public Function TryParseYearMonth( _
     ByVal sourceText As String, _
     ByRef parsedDate As Date, _
     Optional ByRef shapeMatched As Boolean, _
@@ -15406,7 +14791,7 @@ Private Function IsRecordTitleTextForReport( _
                     vbTextCompare) > 0
     End Select
 End Function
-Private Function NormalizeRecordTitleText( _
+Public Function NormalizeRecordTitleText( _
     ByVal valueText As String) As String
 
     valueText = LCase$(Trim$(valueText))

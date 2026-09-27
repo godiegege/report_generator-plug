@@ -129,7 +129,7 @@ Private mAdapterRegistry As Object ' Dictionary(adapterType -> adapterImplKey)
 ' 整轮查询预算只计"花在查询上的时间"：这条预算挡的是计量系统慢，不是记录单大。
 ' 记录单扫描是本机 Excel 遍历单元格，再慢也会自己结束，不该把查询额度吃掉；
 ' 反过来查询耗时也不计入记录单扫描预算（见
-' modDeviceExpiryRefresh.GetCalibrationScanElapsedMs）。两个预算各自只计自己
+' modEquipmentTableScan.GetCalibrationScanElapsedMs）。两个预算各自只计自己
 ' 那一类时间，互不侵占——共用一段墙钟时，一次慢查询会把扫描预算一并吃光。
 Private mBudgetTotalMs As Long
 Private mBudgetExpired As Boolean

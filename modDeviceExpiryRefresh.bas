@@ -12,8 +12,9 @@ Option Private Module
 '   06: 连续校对重试与缓存一致性
 '
 ' 关键约束：
-'   - 有效期识别复用 modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation，
-'     保持"日期语义 + 同行设备名称 + 最小年份"三重判定，不在本模块另建解析规则。
+'   - 过期设备只从 modEquipmentTableScan.ScanRecordSectionValidityCandidates 的区段扫描
+'     结果中取（议题 05）：区段遍历、有效期表头识别、隐藏判定、可打印范围、窗口与单元格
+'     判定都不在本模块另建，与记录单设备校准有效期检查认出同一批有效期单元格。
 '   - 受控模拟查询只能由 modQueryAdapter.EnableControlledAdapters 显式开启，
 '     任何异常都不得回退到"模拟成功"，否则会把虚构日期写进记录单并解除出具阻断。
 '   - 一轮校对调用一次 InitializeDeviceRefreshRound；整轮时间预算在那里启动，
@@ -191,21 +192,6 @@ Private Function IsExcludedNumberHeaderText( _
             Exit Function
         End If
     Next i
-End Function
-
-' ---- 设备名称表头判定 ----
-' 标签与 modEquipmentTableScan 的名称列判定相同，但入参按 NormalizeScanHeaderText
-' 归一化（保留换行），那边去换行、去冒号；两处口径对齐归议题 05。
-Private Function IsDeviceNameHeaderText( _
-    ByVal normalizedHeaderText As String) As Boolean
-
-    If normalizedHeaderText = vbNullString Then Exit Function
-
-    IsDeviceNameHeaderText = _
-        (normalizedHeaderText = DecodeU("540D,79F0")) Or _
-        (normalizedHeaderText = DecodeU("540D,79F0") & ":") Or _
-        (InStr(1, normalizedHeaderText, DecodeU("8BBE,5907,540D,79F0"), vbTextCompare) > 0) Or _
-        (InStr(1, normalizedHeaderText, DecodeU("4EEA,5668,540D,79F0"), vbTextCompare) > 0)
 End Function
 
 ' ============ 公开接口 ============
@@ -760,8 +746,8 @@ Private Sub AppendSharedWrittenCellVerdicts( _
 
     If mRoundWrittenCells.Count = 0 Then Exit Sub
 
-    ' 有效输出范围整段取一次：与设备扫描同源，超出范围的历史记录不参与复判
-    Set printableRange = GetPrintableSearchRange(recordWs)
+    ' 有效输出范围整段取一次：与区段扫描同源，超出范围的历史记录不参与复判
+    Set printableRange = modEquipmentTableScan.GetSectionPrintableRange(recordWs)
     If printableRange Is Nothing Then Exit Sub
 
     Set processed = CreateObject("Scripting.Dictionary")
@@ -882,8 +868,8 @@ Private Function IsLedgerEntryDeviceUnchanged( _
     IsLedgerEntryDeviceUnchanged = True
 End Function
 
-' 台账复判复用设备扫描的范围口径：隐藏行列不参与，有效输出范围之外的也不参与。
-' 历史记录不得凭旧行号绕开当前工作簿的可见性与打印范围设置。
+' 台账复判复用区段扫描的范围口径：隐藏行列不参与（只看锚点，与扫描一致），有效输出
+' 范围之外的也不参与。历史记录不得凭旧行号绕开当前工作簿的可见性与打印范围设置。
 Private Function IsCellInProofreadScope( _
     ByVal printableRange As Range, _
     ByVal valueCell As Range) As Boolean
@@ -892,7 +878,7 @@ Private Function IsCellInProofreadScope( _
 
     If printableRange Is Nothing Then Exit Function
     If valueCell Is Nothing Then Exit Function
-    If modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns(valueCell) Then Exit Function
+    If modEquipmentTableScan.AnchorHasHiddenRowsOrColumns(valueCell) Then Exit Function
 
     On Error Resume Next
     Set visiblePart = Intersect(printableRange, valueCell)
@@ -2083,6 +2069,7 @@ Private Function ResolveSectionHeaders( _
     Dim printableRange As Range
     Dim sectionRange As Range
     Dim currentCell As Range
+    Dim headerText As String
     Dim normalizedText As String
     Dim rank As Long
 
@@ -2101,7 +2088,8 @@ Private Function ResolveSectionHeaders( _
     Set nameHeaders = New Collection
     Set expiryHeaders = New Collection
 
-    Set printableRange = GetPrintableSearchRange(ws)
+    ' 范围与区段扫描同源：有效期候选只会出自这一范围，设备列也只在这里找。
+    Set printableRange = modEquipmentTableScan.GetSectionPrintableRange(ws)
     If Not printableRange Is Nothing Then
         On Error Resume Next
         Set sectionRange = Intersect( _
@@ -2109,11 +2097,15 @@ Private Function ResolveSectionHeaders( _
         On Error GoTo 0
     End If
 
+    ' 编号列表头本身沿用原有的归一化与隐藏口径。名称列与有效期表头改用扫描模块的口径
+    ' （议题 05）：有效期表头是并排设备表的切分标记，必须与区段扫描认出的表头是同一批——
+    ' 否则换行表头所在表的旁边那张表会失去表界，其设备越界读到隔壁表的编号列。因此并排表
+    ' 里取哪一列编号会随之变化（这是修正），名称列新认换行写法也会改变记录里的设备名称。
     If Not sectionRange Is Nothing Then
         For Each currentCell In sectionRange.Cells
             If Not IsError(currentCell.Value2) Then
-                normalizedText = modEquipmentTableScan.NormalizeScanHeaderText( _
-                    modEquipmentTableScan.SafeReadCellText(currentCell))
+                headerText = modEquipmentTableScan.SafeReadCellText(currentCell)
+                normalizedText = modEquipmentTableScan.NormalizeScanHeaderText(headerText)
                 If normalizedText <> vbNullString Then
                     rank = DeviceNumberHeaderRank(normalizedText)
                     If rank > 0 Then
@@ -2122,14 +2114,15 @@ Private Function ResolveSectionHeaders( _
                             numberHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, rank)
                         End If
-                    ElseIf IsDeviceNameHeaderText(normalizedText) Then
+                    ElseIf modEquipmentTableScan.IsEquipmentNameHeaderRawText(headerText) Then
                         If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
                             currentCell) Then
                             nameHeaders.Add Array( _
                                 currentCell.Row, currentCell.Column, 1)
                         End If
-                    ElseIf modEquipmentTableScan.IsCalibrationHeaderText(normalizedText) Then
-                        If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
+                    ElseIf modEquipmentTableScan.IsCalibrationValidityHeaderCell( _
+                        ws, currentCell, sectionStartRow, sectionEndRow) Then
+                        If Not modEquipmentTableScan.AnchorHasHiddenRowsOrColumns( _
                             currentCell) Then
                             expiryHeaders.Add Array( _
                                 currentCell.Row, _
@@ -2584,7 +2577,14 @@ End Function
 
 ' ============ 收集过期设备（票据 02/03） ============
 
-' 扫描记录单区段，收集所有过期设备信息
+' 收集区段内所有过期设备信息。议题 05 起不再自己遍历区段：区段遍历、有效期表头识别
+' （含设备上下文判定）、隐藏判定、可打印范围、扫描窗口与预算、单元格判定和跨表头去重
+' 都由 modEquipmentTableScan.ScanRecordSectionValidityCandidates 回答，与记录单设备
+' 校准有效期检查消费同一份扫描结果，两条路径认出同一批有效期单元格。
+' 本过程只取“已识别日期”的候选：解析失败、年份越窗、无日期语义、无设备名称的填写
+' 都不自动更新（与此前只收 TryGetCalibrationExpiryDateForValidation 成功者的口径一致），
+' 由有效期检查按原因登记提示；未知原因同样不收，不会落穿成已识别日期。
+' 扫描未完成时已产出的候选照常处理，未扫描范围由调用方登记“扫描未完成”保留阻断。
 Private Function CollectExpiredDevicesInSection( _
     ByVal ws As Worksheet, _
     ByVal sectionStartRow As Long, _
@@ -2598,152 +2598,39 @@ Private Function CollectExpiredDevicesInSection( _
     Optional ByVal recordFormCategory As String = vbNullString) As Collection
 
     Dim results As New Collection
-    Dim printableRange As Range
-    Dim sectionRange As Range
-    Dim currentCell As Range
-    Dim headerCell As Range
-    Dim seenHeaders As Object
-    Dim seenDateCells As Object
-    Dim headerKey As String
-
-    Set printableRange = GetPrintableSearchRange(ws)
-    If printableRange Is Nothing Then
-        Set CollectExpiredDevicesInSection = results
-        Exit Function
-    End If
-
-    On Error Resume Next
-    Set sectionRange = Intersect( _
-        printableRange, ws.Rows(CStr(sectionStartRow) & ":" & CStr(sectionEndRow)))
-    On Error GoTo 0
-    If sectionRange Is Nothing Then
-        Set CollectExpiredDevicesInSection = results
-        Exit Function
-    End If
-
-    Set seenHeaders = CreateObject("Scripting.Dictionary")
-    seenHeaders.CompareMode = vbTextCompare
-    Set seenDateCells = CreateObject("Scripting.Dictionary")
-    seenDateCells.CompareMode = vbTextCompare
-
-    For Each currentCell In sectionRange.Cells
-        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-            scanTimedOut = True
-            Exit For
-        End If
-
-        Set headerCell = currentCell
-        If currentCell.MergeCells Then _
-            Set headerCell = currentCell.MergeArea.Cells(1, 1)
-
-        headerKey = headerCell.Address(False, False)
-        If Not seenHeaders.Exists(headerKey) Then
-            seenHeaders.Add headerKey, True
-
-            If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns(headerCell) Then
-                If IsCalibrationHeaderInSection(ws, headerCell, sectionStartRow, sectionEndRow) Then
-                    CollectExpiredFromHeader ws, headerCell, _
-                        sectionStartRow, sectionEndRow, _
-                        reportName, reportNumber, reportTestEnd, _
-                        sectionRange.Column + sectionRange.Columns.Count - 1, _
-                        seenDateCells, results, scanWindowTruncated, scanTimedOut, _
-                        scanWindowDiagnostic, recordFormCategory
-                End If
-            End If
-        End If
-    Next currentCell
+    Dim scanResult As Object
+    Dim scanEvent As Object
 
     Set CollectExpiredDevicesInSection = results
+
+    ' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），静默跳过。
+    Set scanResult = modEquipmentTableScan.ScanRecordSectionValidityCandidates( _
+        ws, sectionStartRow, sectionEndRow)
+    If scanResult Is Nothing Then Exit Function
+
+    For Each scanEvent In scanResult("Events")
+        Select Case CStr(scanEvent("Event"))
+            Case modEquipmentTableScan.SCAN_EVENT_WINDOW_TRUNCATED
+                ' 扫描模块保证每区段至多一条截断诊断：记下截断的表头和它的实际窗口
+                ' 末行，光有 DOWN_ROWS 这个常量定位不到是哪张表被截断。
+                scanWindowTruncated = True
+                scanWindowDiagnostic = "HEADER=" & _
+                    scanEvent("HeaderCell").Address(False, False) & "; " & _
+                    modEquipmentTableScan.FormatScanWindowDiagnostic( _
+                        CLng(scanEvent("WindowLastRow")))
+            Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE
+                If CLng(scanEvent("RejectReason")) = _
+                   modEquipmentTableScan.EXPIRY_REJECT_NONE Then
+                    CollectExpiredFromCandidate ws, scanEvent("HeaderCell"), _
+                        scanEvent("ValueCell"), CDate(scanEvent("ExpiryDate")), _
+                        sectionStartRow, sectionEndRow, _
+                        reportName, reportNumber, reportTestEnd, results, recordFormCategory
+                End If
+        End Select
+    Next scanEvent
+
+    If Not CBool(scanResult("Complete")) Then scanTimedOut = True
 End Function
-
-' 判断是否是有效期表头
-Private Function IsCalibrationHeaderInSection( _
-    ByVal ws As Worksheet, _
-    ByVal headerCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long) As Boolean
-
-    If IsError(headerCell.Value2) Then Exit Function
-
-    IsCalibrationHeaderInSection = modEquipmentTableScan.IsCalibrationHeaderText( _
-        modEquipmentTableScan.NormalizeScanHeaderText(CStr(headerCell.Value2)))
-End Function
-
-
-' 从有效期表头收集过期设备信息
-Private Sub CollectExpiredFromHeader( _
-    ByVal ws As Worksheet, _
-    ByVal headerCell As Range, _
-    ByVal sectionStartRow As Long, _
-    ByVal sectionEndRow As Long, _
-    ByVal reportName As String, _
-    ByVal reportNumber As String, _
-    ByVal reportTestEnd As Date, _
-    ByVal sectionLastCol As Long, _
-    ByRef seenDateCells As Object, _
-    ByRef results As Collection, _
-    ByRef scanWindowTruncated As Boolean, _
-    ByRef scanTimedOut As Boolean, _
-    ByRef scanWindowDiagnostic As String, _
-    Optional ByVal recordFormCategory As String = vbNullString)
-
-    Dim firstCol As Long
-    Dim lastCol As Long
-    Dim scanLastRow As Long
-    Dim scanLastCol As Long
-    Dim headerWindowTruncated As Boolean
-    Dim r As Long
-    Dim c As Long
-
-    firstCol = headerCell.Column
-    lastCol = headerCell.Column
-    If headerCell.MergeCells Then
-        firstCol = headerCell.MergeArea.Column
-        lastCol = headerCell.MergeArea.Column + headerCell.MergeArea.Columns.Count - 1
-    End If
-
-    ' 检查表头本身
-    CollectExpiredFromCell ws, headerCell, headerCell, sectionStartRow, sectionEndRow, _
-        reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
-
-    modEquipmentTableScan.ResolveCalibrationScanWindow ws, headerCell, _
-        sectionEndRow, sectionLastCol, scanLastRow, scanLastCol, headerWindowTruncated, scanTimedOut
-    If scanTimedOut Then Exit Sub
-    If headerWindowTruncated Then
-        scanWindowTruncated = True
-        ' 一个区段只出一条截断警告：记下第一处截断的表头和它的实际窗口末行，
-        ' 光有 DOWN_ROWS 这个常量定位不到是哪张表被截断。
-        If scanWindowDiagnostic = vbNullString Then
-            scanWindowDiagnostic = "HEADER=" & headerCell.Address(False, False) & _
-                "; DOWN_ROWS=" & CStr(modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-                "; SCAN_LAST_ROW=" & CStr(scanLastRow)
-        End If
-    End If
-
-    ' 向右扫描
-    For c = lastCol + 1 To scanLastCol
-        If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-            scanTimedOut = True
-            Exit Sub
-        End If
-        CollectExpiredFromCell ws, headerCell, ws.Cells(headerCell.Row, c), _
-            sectionStartRow, sectionEndRow, _
-            reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
-    Next c
-
-    ' 向下扫描
-    For r = headerCell.Row + 1 To scanLastRow
-        For c = firstCol To lastCol
-            If modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
-                scanTimedOut = True
-                Exit Sub
-            End If
-            CollectExpiredFromCell ws, headerCell, ws.Cells(r, c), _
-                sectionStartRow, sectionEndRow, _
-                reportName, reportNumber, reportTestEnd, seenDateCells, results, recordFormCategory
-        Next c
-    Next r
-End Sub
 
 ' 判定单元格是否属于"更换了设备但仍残留旧设备自动写回的未来有效期"：
 ' 若单元格在工作簿写回台账中有记录，且当前行的设备身份（QueryNumber / DeviceNumber）与
@@ -2796,43 +2683,25 @@ Private Function IsCellHoldingReplacedDeviceOldDate( _
     End If
 End Function
 
-' 检查单个单元格是否是过期设备
-Private Sub CollectExpiredFromCell( _
+' 一个已识别日期的有效期候选（值单元格为合并区锚点，跨表头已去重）：过期，或更换设备后
+' 残留旧写回日期时，登记为待查询设备。日期语义、同行设备名称与年份窗已由扫描模块判定。
+Private Sub CollectExpiredFromCandidate( _
     ByVal ws As Worksheet, _
     ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range, _
+    ByVal valueCell As Range, _
+    ByVal expiryDate As Date, _
     ByVal sectionStartRow As Long, _
     ByVal sectionEndRow As Long, _
     ByVal reportName As String, _
     ByVal reportNumber As String, _
     ByVal reportTestEnd As Date, _
-    ByRef seenDateCells As Object, _
-    ByRef results As Collection, _
-    Optional ByVal recordFormCategory As String = vbNullString)
+    ByVal results As Collection, _
+    ByVal recordFormCategory As String)
 
-    Dim valueCell As Range
-    Dim cellKey As String
-    Dim expiryDate As Date
     Dim deviceName As String
     Dim deviceNumber As String
     Dim deviceInfo As Object
     Dim isDeviceReplacedWithOldWrittenDate As Boolean
-
-    Set valueCell = candidateCell
-    If candidateCell.MergeCells Then _
-        Set valueCell = candidateCell.MergeArea.Cells(1, 1)
-
-    cellKey = valueCell.Address(False, False)
-    If seenDateCells.Exists(cellKey) Then Exit Sub
-    If modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns(valueCell) Then Exit Sub
-    If IsError(valueCell.Value) Then Exit Sub
-
-    ' 复用现有校对的有效期判定：日期语义 + 同行设备名称 + 最小年份
-    ' 普通数字、称重次数和无设备名称的行不会进入本功能
-    If Not modEquipmentTableScan.TryGetCalibrationExpiryDateForValidation( _
-        ws, expiryHeaderCell, valueCell, expiryDate) Then Exit Sub
-
-    seenDateCells.Add cellKey, True
 
     isDeviceReplacedWithOldWrittenDate = IsCellHoldingReplacedDeviceOldDate( _
         ws, valueCell, expiryHeaderCell, expiryDate, _
@@ -3928,27 +3797,4 @@ End Function
 ' 四个模块共用同一份缓存，解码口径要改也只落一处。
 Private Function DecodeU(ByVal hexUnits As String) As String
     DecodeU = modEmissionReportCore.DecodeUnicodeText(hexUnits)
-End Function
-
-
-Private Function GetPrintableSearchRange(ByVal ws As Worksheet) As Range
-    Dim printAreaText As String
-    Dim usedRange As Range
-
-    On Error Resume Next
-    printAreaText = Trim$(ws.PageSetup.PrintArea)
-    If Len(printAreaText) > 0 Then
-        Set GetPrintableSearchRange = ws.Range(printAreaText)
-        If Err.Number = 0 Then
-            On Error GoTo 0
-            Exit Function
-        End If
-    End If
-    Err.Clear
-    On Error GoTo 0
-
-    Set usedRange = ws.UsedRange
-    If Not usedRange Is Nothing Then
-        Set GetPrintableSearchRange = usedRange
-    End If
 End Function

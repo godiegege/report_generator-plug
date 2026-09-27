@@ -5,6 +5,8 @@ Option Private Module
 ' 设备表扫描：记录单区段中“哪些单元格是有效期填写、扫描是否完整”的共享规则。
 ' 设备有效期自动更新（modDeviceExpiryRefresh）与记录单设备校准有效期检查
 ' （modEmissionReportCore）都调用本模块，二者之间不再互相调用校准规则。
+' 两者都只消费区段扫描结果（ScanRecordSectionValidityCandidates，议题 04/05），
+' 对同一区段认出同一批有效期单元格。
 ' 本模块对报告核心的依赖仅限与校准无关的通用工具：Unicode 解码、单元格显示文本，
 ' 以及日期词元抽取（ExtractDatesFromText / TryParseYearMonth）。有效期检查侧的表头
 ' 文本归一化（NormalizeValidityHeaderText）自议题 04 起由本模块私有实现，不再回调
@@ -179,10 +181,11 @@ Private Function CalibrationHeaderLabels() As Variant
         U("6709,6548,5230,671F"))
 End Function
 
-' 有效期表头的文本判定，供自动更新的区段扫描与设备表边界判定共用同一口径。
-' 议题 03 是纯搬迁，沿用自动更新侧的现有口径（裸“有效期”无条件认作表头、认
-' “有效到期”）；有效期检查侧的识别（IsCalibrationValidityHeaderCell，见下文）
-' 议题 04 已一并迁入本模块，两套口径的统一归议题 05。
+' 设备表边界的“下一张表”文本判定，只由 ResolveCalibrationScanWindow 使用，且须配合
+' 同行左侧名称列（CalibrationHeaderHasNameColumn）才开新表。它不是有效期表头识别：
+' 区段扫描认哪些表头，唯一口径是 IsCalibrationValidityHeaderCell（议题 05 起自动更新
+' 也不再用本函数认表头）。窗口是两条路径共用的实现，规格说明要求其语义不变，因此保留
+' 原口径。名称易与有效期表头识别混淆，改名留给收口议题 06。
 Public Function IsCalibrationHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
@@ -209,8 +212,8 @@ Public Function IsCalibrationHeaderText( _
 End Function
 
 ' 表头文本归一化：去空白、全角冒号与逗号转半角，保留换行、不转小写。
-' 与有效期检查侧的 NormalizeValidityHeaderText（去换行、去冒号、转小写）口径不同，
-' 本函数沿用自动更新侧的现有口径，统一归议题 05。
+' 只服务窗口边界的“下一张表”判定与自动更新的设备编号列定位（编号读取口径不变）；
+' 有效期表头与名称列的识别一律用 NormalizeValidityHeaderText（去换行、去冒号、转小写）。
 Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
     Dim result As String
     result = Trim$(sourceText)
@@ -224,8 +227,8 @@ Public Function NormalizeScanHeaderText(ByVal sourceText As String) As String
 End Function
 
 ' 隐藏判定：合并区内任一行或列隐藏即视为隐藏（看整个合并区）。
-' 有效期检查侧的同类判定（ValidityAnchorHasHiddenRowsOrColumns，见下文）只看锚点
-' 单元格，口径不同，名字也刻意区分；自动更新侧的口径统一归议题 05。
+' 只服务窗口边界与自动更新的设备编号/名称列定位；区段扫描（两条路径共用）判隐藏只看
+' 锚点，见 AnchorHasHiddenRowsOrColumns，名字刻意区分。
 Public Function MergedAreaHasHiddenRowsOrColumns(ByVal target As Range) As Boolean
     Dim cell As Range
 
@@ -608,8 +611,14 @@ Private Function CalibrationExpiryRowHasEquipmentName( _
     Loop
 End Function
 
-' 有效期检查侧的名称列表头口径（归一化用本模块 NormalizeValidityHeaderText，去换行、
-' 去冒号）。自动更新模块 IsDeviceNameHeaderText 标签相同但保留换行，口径对齐归议题 05。
+' 名称列表头口径（归一化用本模块 NormalizeValidityHeaderText，去换行、去冒号）。
+' 自动更新读取设备名称、切分并排设备表时经 IsEquipmentNameHeaderRawText（入参为未归一化
+' 的单元格文本）共用本口径（议题 05），不再保留一份保留换行的私有副本。
+Public Function IsEquipmentNameHeaderRawText(ByVal headerText As String) As Boolean
+    IsEquipmentNameHeaderRawText = _
+        IsEquipmentNameHeaderText(NormalizeValidityHeaderText(headerText))
+End Function
+
 Private Function IsEquipmentNameHeaderText( _
     ByVal normalizedHeaderText As String) As Boolean
 
@@ -866,11 +875,12 @@ Private Function NormalizeValidityHeaderText( _
     NormalizeValidityHeaderText = valueText
 End Function
 
-' ---- 区段扫描结果（议题 04）----
+' ---- 区段扫描结果（议题 04/05）----
 '
-' 有效期检查不再自己遍历区段：本模块回答“这个区段里有哪些有效期候选、各自判定结果、
-' 扫描是否完整、窗口是否截断”，调用方只保留自己的业务动作（按试验结束日期的过期
-' 判定与校对结果登记）。
+' 有效期检查与设备有效期自动更新都不再自己遍历区段：本模块回答“这个区段里有哪些
+' 有效期候选、各自判定结果、扫描是否完整、窗口是否截断”，调用方只保留自己的业务动作
+' （有效期检查：按试验结束日期的过期判定与校对结果登记；自动更新：取已识别日期的
+' 过期设备去查询、写回、登记台账）。
 ' 输入：记录单工作表、区段起止行。返回一个字典：
 '   "Complete"    扫描是否完整。扫描预算在任一环节耗尽即为 False，否则为 True；
 '   "HeaderCount" 识别到的有效期表头数（含因预算耗尽而中断遍历的那一个）；
@@ -891,9 +901,9 @@ End Function
 ' 由消费方按口径决定；无效输入（错误值）在过滤阶段已排除，不产出候选。
 ' 区段遍历、有效期表头识别（含设备上下文判定）、隐藏行列判定与可打印范围都按有效期
 ' 检查侧的现有语义实现；表头识别原样迁自报告核心 IsCalibrationValidityHeaderCell，
-' 出具门槛判定在现有夹具上逐条不变。自动更新与共享窗口边界
-' （ResolveCalibrationScanWindow）仍用 IsCalibrationHeaderText 的自动更新侧口径，
-' 口径统一归议题 05。
+' 出具门槛判定在现有夹具上逐条不变。议题 05 起自动更新也消费本结果，两条路径对同一
+' 区段认出同一批有效期单元格。共享窗口边界（ResolveCalibrationScanWindow）的“下一张
+' 表”判定仍用 IsCalibrationHeaderText + 名称列，窗口语义不变。
 ' 本过程只读：不写校对结果表、不弹窗、不修改记录单、不发起查询。
 ' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），调用方静默跳过。
 
@@ -916,7 +926,7 @@ Public Function ScanRecordSectionValidityCandidates( _
     Dim sectionLastCol As Long
     Dim truncationReported As Boolean
 
-    Set printableRange = GetValiditySectionPrintableRange(ws)
+    Set printableRange = GetSectionPrintableRange(ws)
     If printableRange Is Nothing Then Exit Function
 
     On Error Resume Next
@@ -950,7 +960,7 @@ Public Function ScanRecordSectionValidityCandidates( _
         If Not seenHeaders.Exists(headerCell.Address(False, False)) Then
             seenHeaders.Add headerCell.Address(False, False), True
 
-            If Not ValidityAnchorHasHiddenRowsOrColumns(headerCell) Then
+            If Not AnchorHasHiddenRowsOrColumns(headerCell) Then
                 If IsCalibrationValidityHeaderCell( _
                     ws, headerCell, startRow, endRow) Then
 
@@ -1067,7 +1077,7 @@ Private Sub AppendValiditySectionCandidate( _
             Exit Sub
     End If
 
-    If ValidityAnchorHasHiddenRowsOrColumns(valueCell) Then Exit Sub
+    If AnchorHasHiddenRowsOrColumns(valueCell) Then Exit Sub
     If IsError(valueCell.Value) Then Exit Sub
     If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
 
@@ -1136,20 +1146,31 @@ Private Function BuildValidityTruncationEvent( _
     Set BuildValidityTruncationEvent = item
 End Function
 
-' 有效期检查侧的隐藏判定口径（原报告核心 AreaHasHiddenRowsOrColumns 在校准路径上的
-' 用法）：只看单元格（合并区锚点）所在行列是否隐藏。与 MergedAreaHasHiddenRowsOrColumns
-' （自动更新侧，看整个合并区）刻意区分；自动更新侧的口径统一归议题 05。
-Private Function ValidityAnchorHasHiddenRowsOrColumns( _
+' 窗口截断诊断串（DOWN_ROWS 常量 + 截断表头的实际窗口末行）。有效期检查与自动更新登记
+' 同一串，文案只在这里改；截断只由下行上限触发，因此不输出 RIGHT_COLS。
+Public Function FormatScanWindowDiagnostic(ByVal windowLastRow As Long) As String
+    FormatScanWindowDiagnostic = _
+        "DOWN_ROWS=" & CStr(RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
+        "; SCAN_LAST_ROW=" & CStr(windowLastRow)
+End Function
+
+' 区段扫描的隐藏判定（取有效期检查侧口径，原报告核心 AreaHasHiddenRowsOrColumns 在
+' 校准路径上的用法）：只看单元格（合并区锚点）所在行列是否隐藏，合并表头只隐藏非锚点列
+' 时照常识别。议题 05 起自动更新同样消费区段扫描结果，台账复判与并排设备表切分
+' 也用这一判定，与扫描结果的取舍一致。与 MergedAreaHasHiddenRowsOrColumns（看整个
+' 合并区，只剩窗口边界与设备编号/名称列定位在用）刻意区分。
+Public Function AnchorHasHiddenRowsOrColumns( _
     ByVal anchorCell As Range) As Boolean
 
-    ValidityAnchorHasHiddenRowsOrColumns = _
+    AnchorHasHiddenRowsOrColumns = _
         anchorCell.EntireRow.Hidden Or anchorCell.EntireColumn.Hidden
 End Function
 
-' 有效期检查侧的可打印范围口径（原报告核心 GetPrintableSearchRange →
+' 区段扫描的可打印范围（取有效期检查侧口径，原报告核心 GetPrintableSearchRange →
 ' GetEffectiveReportOutputRange）：PageSetup.PrintArea，未设置时用 UsedRange；
-' 工作表不可见时返回 Nothing，调用方对整个区段静默跳过。
-Private Function GetValiditySectionPrintableRange(ByVal ws As Worksheet) As Range
+' 工作表不可见或打印区无效时返回 Nothing，调用方对整个区段静默跳过。
+' 自动更新的设备列定位与台账复判取同一范围，不另留私有实现（议题 05）。
+Public Function GetSectionPrintableRange(ByVal ws As Worksheet) As Range
 
     Dim printAreaText As String
     Dim outputRange As Range
@@ -1167,17 +1188,18 @@ Private Function GetValiditySectionPrintableRange(ByVal ws As Worksheet) As Rang
     ' 未显式设置 PrintArea 时 Excel 打印 UsedRange，以此作为有效的页面布局输出范围。
     If outputRange Is Nothing Then Set outputRange = ws.UsedRange
     If outputRange Is Nothing Then Exit Function
-    Set GetValiditySectionPrintableRange = outputRange
+    Set GetSectionPrintableRange = outputRange
     Exit Function
 
 InvalidOutputRange:
-    Set GetValiditySectionPrintableRange = Nothing
+    Set GetSectionPrintableRange = Nothing
 End Function
 
-' 有效期检查侧的表头识别（议题 04 原样迁自报告核心 IsCalibrationValidityHeaderCell）：
+' 有效期表头识别（议题 04 原样迁自报告核心 IsCalibrationValidityHeaderCell）：
 ' 归一化用本模块 NormalizeValidityHeaderText（去换行、去冒号、转小写）；裸“有效期 /
-' 有效日期 / 到期日期”必须周边有设备上下文才认作表头。自动更新侧与共享窗口边界用的
-' IsCalibrationHeaderText 是另一套口径，统一归议题 05。
+' 有效日期 / 到期日期”必须周边有设备上下文才认作表头。议题 05 起这是有效期表头的唯一
+' 识别口径：区段扫描、自动更新切分并排设备表都用它。窗口边界的“下一张表”判定
+' （IsCalibrationHeaderText + 名称列）是另一回事，见 ResolveCalibrationScanWindow。
 Public Function IsCalibrationValidityHeaderCell( _
     ByVal ws As Worksheet, _
     ByVal headerCell As Range, _

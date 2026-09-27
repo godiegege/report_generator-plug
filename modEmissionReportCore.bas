@@ -7853,9 +7853,8 @@ Public Sub ScanCalibrationValidityInRecordSection( _
                     "CALIBRATION_SCAN_WINDOW_TRUNCATED", _
                     recordWs.Name & "!" & _
                         scanEvent("HeaderCell").Address(False, False), _
-                    "DOWN_ROWS=" & CStr( _
-                        modEquipmentTableScan.RECORD_CALIBRATION_SCAN_DOWN_ROWS) & _
-                        "; SCAN_LAST_ROW=" & CStr(scanEvent("WindowLastRow")), 1, _
+                    modEquipmentTableScan.FormatScanWindowDiagnostic( _
+                        CLng(scanEvent("WindowLastRow"))), 1, _
                     U("6709,6548,671F,626B,63CF,7A97,53E3,5DF2,5230,8FBE,4E0A,9650,FF1B,8D85,51FA,8303,56F4,7684,8BBE,5907,4E0D,4F1A,88AB,81EA,52A8,66F4,65B0,FF0C,8BF7,4EBA,5DE5,786E,8BA4,3002"), _
                     issueLog, issueCount
             Case modEquipmentTableScan.SCAN_EVENT_CANDIDATE
@@ -8214,6 +8213,102 @@ Failed:
     RunCalibrationScanBoundarySelfTests = "FAIL: " & failureText
 End Function
 
+' 议题 05：自动更新与台账复判的范围改用扫描模块的 GetSectionPrintableRange，工作表不可见
+' 或打印区无效时返回 Nothing、区段整段不做。这不会在生产路径上丢阻断：正式校对先用同口径
+' 的 GetEffectiveReportOutputRange 定位记录单标题，记录单不可见时找不到标题，根本不会调用
+' 区段级的自动更新与复判。本自测走正式校对入口：可见记录单作阳性对照（查询一次、写回），
+' 隐藏后同一夹具不发起查询、不改动单元格。打印区无效无法经 PageSetup 构造，不单独覆盖。
+Public Function RunHiddenRecordSheetRefreshSelfTests() As String
+    Dim fixture As Workbook
+    Dim failureText As String
+    Dim visibleQueries As Long
+    Dim visibleExpiry As Date
+    Dim hiddenQueries As Long
+    Dim hiddenExpiry As Date
+
+    On Error GoTo Failed
+    Set fixture = BuildHiddenRecordSheetFixture(False)
+    RunHiddenRecordSheetProofreading fixture, visibleQueries, visibleExpiry
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildHiddenRecordSheetFixture(True)
+    RunHiddenRecordSheetProofreading fixture, hiddenQueries, hiddenExpiry
+    CloseBaselineFixture fixture
+
+    AssertProofreadingCacheCondition visibleQueries = 1, _
+        "可见记录单：正式校对应查询过期设备一次，实际 " & CStr(visibleQueries)
+    AssertProofreadingCacheCondition visibleExpiry = DateAdd("yyyy", 1, Date), _
+        "可见记录单：正式校对应写回有效期，实际 " & Format$(visibleExpiry, "yyyy-mm-dd")
+    AssertProofreadingCacheCondition hiddenQueries = 0, _
+        "隐藏记录单：正式校对不应进入自动更新，实际查询 " & CStr(hiddenQueries)
+    AssertProofreadingCacheCondition hiddenExpiry = DateSerial(2020, 1, 1), _
+        "隐藏记录单：不应改动有效期，实际 " & Format$(hiddenExpiry, "yyyy-mm-dd")
+
+    modQueryAdapter.EnableRealAdapters
+    RunHiddenRecordSheetRefreshSelfTests = "PASS"
+    Exit Function
+Failed:
+    failureText = CStr(Err.Number) & " - " & Err.Description
+    On Error Resume Next
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    If Not fixture Is Nothing Then fixture.Close SaveChanges:=False
+    On Error GoTo 0
+    RunHiddenRecordSheetRefreshSelfTests = "FAIL: " & failureText
+End Function
+
+' 夹具与 RunDeviceRefreshWorkflowSelfTests 同构的最小版本：RDE 报告（试验结束 2024-06-15）
+' 与“新记录单”里一台过期设备 DEV-001（2020-01-01）。
+Private Function BuildHiddenRecordSheetFixture( _
+    ByVal hideRecordSheet As Boolean) As Workbook
+
+    Dim fixture As Workbook
+    Dim reportWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+
+    Set fixture = Workbooks.Add(xlWBATWorksheet)
+    Set BuildHiddenRecordSheetFixture = fixture
+    Set reportWs = fixture.Worksheets(1)
+    reportWs.Name = "RDE"
+    reportWs.Range("B1").Value2 = "TEST-HIDDEN-RECORD"
+    reportWs.Range("A2:B2").Value = Array("VIN", "LS5A2DME5TA200024")
+    reportWs.Range("C113").NumberFormat = "yyyy-mm-dd"
+    reportWs.Range("C113").Value = DateSerial(2024, 6, 15)
+    Set recordWs = fixture.Worksheets.Add(After:=reportWs)
+    recordWs.Name = "新记录单"
+    recordWs.Range("A1").Value2 = "RDE记录单"
+    recordWs.Range("A2:B2").Value = reportWs.Range("A2:B2").Value
+    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
+    recordWs.Range("A4:B4").Value = Array("DEV-001", "底盘测功机")
+    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    recordWs.Columns("C").ColumnWidth = 20
+    Set settingsWs = fixture.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = SETTINGS_SHEET
+    settingsWs.Range("A13").Value2 = "RDE"
+    settingsWs.Range("D13").Value2 = "'RDE'!B1"
+    If hideRecordSheet Then recordWs.Visible = xlSheetHidden
+End Function
+
+' 受控查询 + 受控写回夹具下走正式校对入口（入口结束时会关闭写回夹具，每次调用前重开）。
+Private Sub RunHiddenRecordSheetProofreading( _
+    ByVal fixture As Workbook, _
+    ByRef queryCount As Long, _
+    ByRef expiryAfter As Date)
+
+    Dim issueLog As String
+    Dim issueCount As Long
+
+    modQueryAdapter.EnableControlledAdapters
+    ' 先清零查询计数：入口若没走到自动更新就不会开新一轮，计数不能沿用上一次调用的值。
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+    RunReportProofreadingIfRequired fixture, issueLog, issueCount
+    queryCount = modDeviceExpiryRefresh.GetControlledQueryCount()
+    expiryAfter = CDate(fixture.Worksheets("新记录单").Range("C4").Value)
+End Sub
+
 ' 两条扫描路径都只看公开行为：自动更新看 ExecuteDeviceExpiryRefresh 返回的问题集合，
 ' 有效期校验走区段级入口 ScanCalibrationValidityInRecordSection、只看写进报告校对表
 ' 的结果行，不调私有扫描过程，也不断言它的内部计数（技术设计 §14）。
@@ -8331,7 +8426,8 @@ End Sub
 
 ' 议题 02：在现有区段级入口上固定有效期检查写入校对结果表 D:H 列的登记行。
 ' 期望文本全部按字面写出，不引用生产常量或格式化函数，重构改动文案时基线必然失败。
-' 两条路径的口径分叉（换行表头、带冒号表头等）由议题 05 处理，本组测试不改变它们。
+' 议题 05 让自动更新向有效期检查对齐（换行表头、带冒号表头等），本组基线逐条不变；
+' 对齐后的两条路径由一致性测试 11–16 守护。
 
 Public Function RunCalibrationValidityBaselineSelfTests() As String
     Dim fixture As Workbook
@@ -8406,8 +8502,9 @@ End Function
 ' 接受的日期都设为已过期，让“考察过的单元格集合”等于“逐格可见的集合”；再混入文本型
 ' 日期，使两条路径在日期解析上的分叉也会表现为集合不同。被拒绝的日期（非法、越窗）
 ' 两条路径都不逐格输出，只由基线覆盖。
-' 合并表头只隐藏非锚点列时两条路径当前判定不同（自动更新整张表跳过，有效期检查照常
-' 识别），属于口径分叉，只在基线里固定有效期检查的行为，这里只收锚点列隐藏的一致情形。
+' 议题 05 起两条路径消费同一份扫描结果；11–16 是 04 完成时两条路径判定不同的表头
+' （换行、冒号、缺上下文的裸“有效期”、“有效到期”、合并表头只隐藏非锚点列），
+' 用来在口径再次分叉时失败。
 Public Function RunCalibrationValidityParitySelfTests() As String
     Dim fixture As Workbook
     Dim failureText As String
@@ -8461,6 +8558,36 @@ Public Function RunCalibrationValidityParitySelfTests() As String
 
     Set fixture = BuildBaselineHiddenColumnHeaderFixture("C")
     AssertParityCellsAgree "一致性 10：合并表头锚点列隐藏", fixture, "H13"
+    CloseBaselineFixture fixture
+
+    ' 议题 05：以下五种表头在 04 完成时两条路径判定不同，自动更新改为消费扫描结果后
+    ' 向有效期检查对齐。
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "有效" & vbLf & "期"
+    AssertParityCellsAgree "一致性 11：单元格内换行的有效期表头", fixture, "C4"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "有效：期"
+    AssertParityCellsAgree "一致性 12：冒号断开的有效期表头", fixture, "C4"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "校准有效期："
+    AssertParityCellsAgree "一致性 13：带冒号的校准有效期表头", fixture, "C4"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineNoContextHeaderFixture()
+    AssertParityCellsAgree "一致性 14：缺少设备上下文的裸有效期文本", fixture, "（空）"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineSingleTableFixture()
+    fixture.Worksheets(1).Range("C3").Value2 = "有效到期"
+    AssertParityCellsAgree "一致性 15：不含校准/检定的有效到期表头", fixture, "（空）"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineHiddenColumnHeaderFixture("D")
+    AssertParityCellsAgree "一致性 16：合并表头非锚点列隐藏", fixture, "C4,H13"
     CloseBaselineFixture fixture
 
     Set fixture = Nothing
@@ -8665,6 +8792,22 @@ Private Function BuildBaselineBudgetExhaustedFixture() As Workbook
     recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
     SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
     Set BuildBaselineBudgetExhaustedFixture = wb
+End Function
+
+' 裸“有效期”表头周边没有设备上下文（“设备/仪器/计量器具/校准/检定”等）：表头行只有
+' 裸“编号”“名称”，设备名也不含上下文词。同行左侧有名称列、下方设备带名称和编号，
+' 表头一旦被认下就会查询并写回，所以“（空）”确实表示表头未被识别。
+Private Function BuildBaselineNoContextHeaderFixture() As Workbook
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+
+    Set wb = BuildBaselineFixture()
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Range("A3:C3").Value = Array("编号", "名称", "有效期")
+    recordWs.Columns("C").ColumnWidth = 14
+    recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
+    Set BuildBaselineNoContextHeaderFixture = wb
 End Function
 
 ' 设备行带过期日期，但所在列的表头不是有效期表头：两条路径都不应考察它，

@@ -28,6 +28,10 @@ function Invoke-Test([string]$entry) {
     catch { return "RUN-ERROR: $($_.Exception.Message)" }
 }
 
+function Test-Passed([string]$value) {
+    return $value -match 'PASS' -and $value -notmatch 'FAIL|ERROR'
+}
+
 function Add-Result([string]$name, [bool]$passed, [string]$detail) {
     $results.Add([pscustomobject]@{ test = $name; passed = $passed; detail = $detail })
     Write-Host "$name : $(if ($passed) { 'PASS' } else { 'FAIL' })"
@@ -36,11 +40,11 @@ function Add-Result([string]$name, [bool]$passed, [string]$detail) {
 
 function Find-Line([object]$code, [string]$anchor) {
     $lines = $code.Lines(1, $code.CountOfLines) -split '\r?\n'
-    $matches = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+    $lineNumbers = @(for ($i = 0; $i -lt $lines.Count; $i++) {
         if ($lines[$i].Contains($anchor)) { $i + 1 }
     })
-    if ($matches.Count -ne 1) { throw "Expected one mutation anchor: $anchor" }
-    return $matches[0]
+    if ($lineNumbers.Count -ne 1) { throw "Expected one mutation anchor: $anchor" }
+    return $lineNumbers[0]
 }
 
 try {
@@ -99,7 +103,7 @@ public class Issue02Window {
     }
     foreach ($test in $tests) {
         $value = Invoke-Test $test
-        $passed = $value -match 'PASS' -and $value -notmatch 'FAIL|ERROR'
+        $passed = Test-Passed $value
         Add-Result $test $passed $value
         if (-not $passed) { throw "Test failed: $test" }
     }
@@ -111,14 +115,16 @@ public class Issue02Window {
                 anchor = '    normalizedText = NormalizeRecordTitleText(headerText)'
                 insert = "    Exit Function 'ISSUE02_MUTATION"
                 entry = 'RunCalibrationValidityBaselineSelfTests'
-                failure = '^FAIL:.*case 1'
+                # Chinese case-name prefix of baseline case 01, escaped to keep this file ASCII.
+                failure = '^FAIL:.*\u57FA\u7EBF 01\uFF1A'
             },
             @{
                 name = 'refresh-header'; module = 'modDeviceExpiryRefresh'
                 anchor = 'DecodeU("6709,6548,5230,671F"))'
                 insert = '    CalibrationHeaderLabels = Array("unused") ''ISSUE02_MUTATION'
                 entry = 'RunCalibrationValidityParitySelfTests'
-                failure = '^FAIL:.*single table'
+                # Chinese case-name prefix of parity case 01, escaped to keep this file ASCII.
+                failure = '^FAIL:.*\u4E00\u81F4\u6027 01\uFF1A'
             }
         )
         foreach ($mutation in $mutations) {
@@ -137,25 +143,31 @@ public class Issue02Window {
                 $code.DeleteLines($line, 1)
             }
             $value = Invoke-Test $mutation.entry
-            Add-Result ($mutation.name + '-restored') ($value -eq 'PASS') $value
+            Add-Result ($mutation.name + '-restored') (Test-Passed $value) $value
         }
     }
 } catch {
     Add-Result 'harness' $false $_.Exception.Message
 } finally {
-    foreach ($name in $bridgeNames) {
-        if ($null -eq $bridgeSaved[$name]) {
-            Remove-ItemProperty -LiteralPath $bridgeKey -Name $name -ErrorAction SilentlyContinue
-        } else {
-            Set-ItemProperty -LiteralPath $bridgeKey -Name $name -Value $bridgeSaved[$name]
-        }
-    }
+    # Shut Excel down first so a failed registry restore cannot leave the process running.
     if ($null -ne $book) {
         try { $book.Close($false) } catch { Add-Result 'close' $false $_.Exception.Message }
     }
     if ($null -ne $excel) {
         try { $excel.Quit() } catch { Add-Result 'quit' $false $_.Exception.Message }
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel)
+    }
+    foreach ($name in $bridgeNames) {
+        try {
+            if ($null -eq $bridgeSaved[$name]) {
+                Remove-ItemProperty -LiteralPath $bridgeKey -Name $name `
+                    -ErrorAction SilentlyContinue
+            } else {
+                Set-ItemProperty -LiteralPath $bridgeKey -Name $name -Value $bridgeSaved[$name]
+            }
+        } catch {
+            Add-Result "restore-$name" $false $_.Exception.Message
+        }
     }
     Set-Content -LiteralPath $stopFile -Value 'stop' -Encoding ascii
     if ($null -ne $watchdog -and -not $watchdog.WaitForExit(3000)) {

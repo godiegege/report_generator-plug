@@ -134,6 +134,8 @@ Private Const PROOF_BUTTON_NAME As String = "btnReportProofreading"
 Private Const REPORT_GENERATE_BUTTON_NAME As String = "btnGenerateFinalReports"
 Private Const SINGLE_REPORT_BUTTON_NAME As String = "btnGenerateSingleReport"
 Private Const PDF_OUTPUT_BUTTON_NAME As String = "btnSelectPdfOutputFolder"
+
+' 有效期基线与一致性自测的夹具参数（仅自测使用）。
 Private Const BASELINE_REPORT_NAME As String = "Report"
 Private Const BASELINE_REPORT_NUMBER As String = "TEST-BASELINE"
 Private Const BASELINE_SECTION_START_ROW As Long = 1
@@ -8315,11 +8317,9 @@ Private Sub AssertCalibrationScanBoundaryCase( _
     End If
 End Sub
 
-' Issue 02: freeze registered D:H rows at the existing section-level entry points.
-' Keep these literal expectations independent of production constants and formatters.
-' Parity fixtures use expired dates so every accepted date has an observable location.
-' Invalid dates stay in the baseline: refresh emits no per-cell event for rejected dates.
-' Divergent header rules are covered by issue 05, not changed here.
+' 议题 02：在现有区段级入口上固定有效期检查写入校对结果表 D:H 列的登记行。
+' 期望文本全部按字面写出，不引用生产常量或格式化函数，重构改动文案时基线必然失败。
+' 两条路径的口径分叉（换行表头、带冒号表头等）由议题 05 处理，本组测试不改变它们。
 
 Public Function RunCalibrationValidityBaselineSelfTests() As String
     Dim fixture As Workbook
@@ -8372,6 +8372,10 @@ Public Function RunCalibrationValidityBaselineSelfTests() As String
     AssertBaselineNoHeaderRows fixture
     CloseBaselineFixture fixture
 
+    Set fixture = BuildBaselineHiddenColumnHeaderFixture("D")
+    AssertBaselineHiddenColumnHeaderRows fixture
+    CloseBaselineFixture fixture
+
     Set fixture = Nothing
     RunCalibrationValidityBaselineSelfTests = "PASS"
     Exit Function
@@ -8385,6 +8389,13 @@ Failed:
     RunCalibrationValidityBaselineSelfTests = "FAIL: " & failureText
 End Function
 
+' 两条路径对外只逐格暴露“过期”的单元格：自动更新只为过期设备生成更新记录，有效期
+' 检查只为过期日期登记错误行，未过期的单元格没有逐格结果。所以一致性夹具里凡是会被
+' 接受的日期都设为已过期，让“考察过的单元格集合”等于“逐格可见的集合”；再混入文本型
+' 日期，使两条路径在日期解析上的分叉也会表现为集合不同。被拒绝的日期（非法、越窗）
+' 两条路径都不逐格输出，只由基线覆盖。
+' 合并表头只隐藏非锚点列时两条路径当前判定不同（自动更新整张表跳过，有效期检查照常
+' 识别），属于口径分叉，只在基线里固定有效期检查的行为，这里只收锚点列隐藏的一致情形。
 Public Function RunCalibrationValidityParitySelfTests() As String
     Dim fixture As Workbook
     Dim failureText As String
@@ -8397,42 +8408,47 @@ Public Function RunCalibrationValidityParitySelfTests() As String
 
     Set fixture = BuildBaselineSingleTableFixture()
     fixture.Worksheets(1).Range("A5").Value2 = "DEV-SAME-EXPIRED-2"
-    fixture.Worksheets(1).Range("C5").Value = DateSerial(2020, 1, 1)
-    AssertParityCellsAgree "single table", fixture, "C4,C5"
+    SetBaselineExpiryText fixture.Worksheets(1).Range("C5"), "2020-01-01"
+    AssertParityCellsAgree "一致性 01：单张设备表（含文本日期）", fixture, "C4,C5"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineSideBySideFixture()
-    AssertParityCellsAgree "side-by-side tables", fixture, "C4,G5"
+    SetBaselineExpiryText fixture.Worksheets(1).Range("G5"), "2020年1月1日"
+    AssertParityCellsAgree "一致性 02：并排两张设备表（含文本日期）", fixture, "C4,G5"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineAnnotationFixture()
-    AssertParityCellsAgree "annotation", fixture, "C6"
+    AssertParityCellsAgree "一致性 03：附注类有效期文本", fixture, "C6"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineMergedHeaderFixture()
-    AssertParityCellsAgree "merged headers", fixture, "C6,C9"
+    AssertParityCellsAgree "一致性 04：合并表头", fixture, "C6,C9"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineHiddenRowFixture()
     fixture.Worksheets(1).Range("A4").Value2 = "DEV-SAME-EXPIRED-1"
-    fixture.Worksheets(1).Range("C4").Value = DateSerial(2020, 1, 1)
-    AssertParityCellsAgree "hidden row", fixture, "C4"
+    SetBaselineExpiryDate fixture.Worksheets(1).Range("C4"), DateSerial(2020, 1, 1)
+    AssertParityCellsAgree "一致性 05：隐藏行", fixture, "C4"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineNoNameFixture()
-    AssertParityCellsAgree "missing name", fixture, "(empty)"
+    AssertParityCellsAgree "一致性 06：无设备名称", fixture, "（空）"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineWindowTruncationFixture()
-    AssertParityCellsAgree "window truncation", fixture, "C4"
+    AssertParityCellsAgree "一致性 07：窗口截断", fixture, "C4"
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineBudgetExhaustedFixture()
-    AssertParityCellsAgree "exhausted budget", fixture, "(empty)", True
+    AssertParityCellsAgree "一致性 08：扫描预算耗尽", fixture, "（空）", True
     CloseBaselineFixture fixture
 
     Set fixture = BuildBaselineNoHeaderFixture()
-    AssertParityCellsAgree "missing header", fixture, "(empty)"
+    AssertParityCellsAgree "一致性 09：无有效期表头", fixture, "（空）"
+    CloseBaselineFixture fixture
+
+    Set fixture = BuildBaselineHiddenColumnHeaderFixture("C")
+    AssertParityCellsAgree "一致性 10：合并表头锚点列隐藏", fixture, "H13"
     CloseBaselineFixture fixture
 
     Set fixture = Nothing
@@ -8462,6 +8478,16 @@ Private Function BuildBaselineFixture() As Workbook
     Set BuildBaselineFixture = wb
 End Function
 
+Private Sub SetBaselineExpiryDate(ByVal target As Range, ByVal expiryDate As Date)
+    target.NumberFormat = "yyyy-mm-dd"
+    target.Value = expiryDate
+End Sub
+
+Private Sub SetBaselineExpiryText(ByVal target As Range, ByVal expiryText As String)
+    target.NumberFormat = "@"
+    target.Value2 = expiryText
+End Sub
+
 Private Function BuildBaselineSingleTableFixture() As Workbook
     Dim wb As Workbook
     Dim recordWs As Worksheet
@@ -8471,11 +8497,9 @@ Private Function BuildBaselineSingleTableFixture() As Workbook
     recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
-    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
     recordWs.Range("A5:B5").Value = Array("DEV-VALID-1", "排放分析仪")
-    recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C5").Value = DateSerial(2027, 6, 1)
+    SetBaselineExpiryDate recordWs.Range("C5"), DateSerial(2027, 6, 1)
     Set BuildBaselineSingleTableFixture = wb
 End Function
 
@@ -8490,11 +8514,9 @@ Private Function BuildBaselineSideBySideFixture() As Workbook
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Columns("G").ColumnWidth = 14
     recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
-    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
     recordWs.Range("E5:F5").Value = Array("DEV-SAME-EXPIRED-2", "排放分析仪")
-    recordWs.Range("G5").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("G5").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("G5"), DateSerial(2020, 1, 1)
     Set BuildBaselineSideBySideFixture = wb
 End Function
 
@@ -8508,8 +8530,7 @@ Private Function BuildBaselineAnnotationFixture() As Workbook
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("C4").Value2 = "有效期见附页"
     recordWs.Range("A6:B6").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
-    recordWs.Range("C6").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C6").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C6"), DateSerial(2020, 1, 1)
     Set BuildBaselineAnnotationFixture = wb
 End Function
 
@@ -8527,15 +8548,37 @@ Private Function BuildBaselineMergedHeaderFixture() As Workbook
     recordWs.Range("C5").Value2 = "有效期"
     recordWs.Range("A5").Value2 = "设备编号"
     recordWs.Range("A6:B6").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
-    recordWs.Range("C6").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C6").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C6"), DateSerial(2020, 1, 1)
     recordWs.Range("A8:B8").Value = Array("设备编号", "设备名称")
     recordWs.Range("C8:D8").Merge
     recordWs.Range("C8").Value2 = "有效期"
     recordWs.Range("A9:B9").Value = Array("DEV-SAME-EXPIRED-2", "排放分析仪")
-    recordWs.Range("C9").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C9").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C9"), DateSerial(2020, 1, 1)
     Set BuildBaselineMergedHeaderFixture = wb
+End Function
+
+' 上表的有效期表头合并 C3:D3，按 hiddenColumn 隐藏其中一列；下方另起一张完全可见的
+' 设备表，让“上表被整张跳过”与“什么都没扫到”可以区分开。
+Private Function BuildBaselineHiddenColumnHeaderFixture( _
+    ByVal hiddenColumn As String) As Workbook
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+
+    Set wb = BuildBaselineFixture()
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Range("A3:B3").Value = Array("设备编号", "设备名称")
+    recordWs.Range("C3:D3").Merge
+    recordWs.Range("C3").Value2 = "有效期"
+    recordWs.Columns("C").ColumnWidth = 14
+    recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
+    recordWs.Range("F12:H12").Value = Array("设备编号", "设备名称", "有效期")
+    recordWs.Columns("H").ColumnWidth = 14
+    recordWs.Range("F13:G13").Value = Array("DEV-SAME-EXPIRED-2", "排放分析仪")
+    SetBaselineExpiryDate recordWs.Range("H13"), DateSerial(2020, 1, 1)
+    recordWs.Columns(hiddenColumn).Hidden = True
+    Set BuildBaselineHiddenColumnHeaderFixture = wb
 End Function
 
 Private Function BuildBaselineHiddenRowFixture() As Workbook
@@ -8547,11 +8590,9 @@ Private Function BuildBaselineHiddenRowFixture() As Workbook
     recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("A4:B4").Value = Array("DEV-VALID-1", "电子天平")
-    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C4").Value = DateSerial(2027, 6, 1)
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2027, 6, 1)
     recordWs.Range("A5:B5").Value = Array("DEV-SAME-EXPIRED-1", "排放分析仪")
-    recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C5").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C5"), DateSerial(2020, 1, 1)
     recordWs.Rows(5).Hidden = True
     Set BuildBaselineHiddenRowFixture = wb
 End Function
@@ -8565,11 +8606,9 @@ Private Function BuildBaselineSuspectDateFixture() As Workbook
     recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("B4").Value2 = "电子天平"
-    recordWs.Range("C4").NumberFormat = "@"
-    recordWs.Range("C4").Value2 = "2026-13-45"
+    SetBaselineExpiryText recordWs.Range("C4"), "2026-13-45"
     recordWs.Range("B5").Value2 = "排放分析仪"
-    recordWs.Range("C5").NumberFormat = "@"
-    recordWs.Range("C5").Value2 = "9999-08-19"
+    SetBaselineExpiryText recordWs.Range("C5"), "9999-08-19"
     Set BuildBaselineSuspectDateFixture = wb
 End Function
 
@@ -8582,30 +8621,24 @@ Private Function BuildBaselineNoNameFixture() As Workbook
     recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("A4").Value2 = "DEV-NO-NAME-1"
-    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
-    recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C5").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C5"), DateSerial(2020, 1, 1)
     Set BuildBaselineNoNameFixture = wb
 End Function
 
 Private Function BuildBaselineWindowTruncationFixture() As Workbook
     Dim wb As Workbook
     Dim recordWs As Worksheet
-    Dim farRow As Long
 
     Set wb = BuildBaselineFixture()
     Set recordWs = wb.Worksheets(1)
     recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
-    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
-    farRow = 50
-    recordWs.Range("A" & CStr(farRow) & ":B" & CStr(farRow)).Value = _
-        Array("DEV-SAME-EXPIRED-2", "排放分析仪")
-    recordWs.Range("C" & CStr(farRow)).NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C" & CStr(farRow)).Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
+    ' 第 50 行在表头向下 40 行的扫描窗口之外。
+    recordWs.Range("A50:B50").Value = Array("DEV-SAME-EXPIRED-2", "排放分析仪")
+    SetBaselineExpiryDate recordWs.Range("C50"), DateSerial(2020, 1, 1)
     Set BuildBaselineWindowTruncationFixture = wb
 End Function
 
@@ -8618,44 +8651,52 @@ Private Function BuildBaselineBudgetExhaustedFixture() As Workbook
     recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "有效期")
     recordWs.Columns("C").ColumnWidth = 14
     recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
-    recordWs.Range("C4").NumberFormat = "yyyy-mm-dd"
-    recordWs.Range("C4").Value = DateSerial(2020, 1, 1)
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
     Set BuildBaselineBudgetExhaustedFixture = wb
 End Function
 
+' 设备行带过期日期，但所在列的表头不是有效期表头：两条路径都不应考察它，
+' 一致性测试的空集合因此有意义，而不是“夹具里本就没有日期”。
 Private Function BuildBaselineNoHeaderFixture() As Workbook
     Dim wb As Workbook
     Dim recordWs As Worksheet
 
     Set wb = BuildBaselineFixture()
     Set recordWs = wb.Worksheets(1)
-    recordWs.Range("A3:B3").Value = Array("项目", "数值")
-    recordWs.Range("A4:B4").Value = Array("称重次数", 3)
+    recordWs.Range("A3:C3").Value = Array("设备编号", "设备名称", "记录日期")
+    recordWs.Columns("C").ColumnWidth = 14
+    recordWs.Range("A4:B4").Value = Array("DEV-SAME-EXPIRED-1", "电子天平")
+    SetBaselineExpiryDate recordWs.Range("C4"), DateSerial(2020, 1, 1)
     Set BuildBaselineNoHeaderFixture = wb
 End Function
 
-Private Sub RunBaselineValidityCheck( _
+Private Function RunBaselineValidityCheck( _
     ByVal fixture As Workbook, _
     ByVal reportTestEndFound As Boolean, _
-    ByVal reportTestEnd As Date, _
-    ByRef resultWs As Worksheet, _
-    ByRef lastOutputRow As Long)
+    ByVal reportTestEnd As Date) As Worksheet
 
-    Dim recordWs As Worksheet
+    Dim resultWs As Worksheet
     Dim outputRow As Long
     Dim issueLog As String
     Dim issueCount As Long
 
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
-    Set recordWs = fixture.Worksheets(1)
     Set resultWs = PrepareProofreadingSheet(fixture)
     outputRow = 5
-    ScanCalibrationValidityInRecordSection recordWs, _
+    ScanCalibrationValidityInRecordSection fixture.Worksheets(1), _
         BASELINE_SECTION_START_ROW, BASELINE_SECTION_END_ROW, _
         BASELINE_REPORT_NAME, BASELINE_REPORT_NUMBER, _
         reportTestEndFound, reportTestEnd, resultWs, outputRow, issueLog, issueCount
-    lastOutputRow = outputRow - 1
-End Sub
+    Set RunBaselineValidityCheck = resultWs
+End Function
+
+' 行数直接从校对结果表读：第 4 行是列标题，其下每条登记都写有检查类型（D 列）。
+Private Function CountRegisteredProofRows(ByVal resultWs As Worksheet) As Long
+    Dim lastRow As Long
+
+    lastRow = resultWs.Cells(resultWs.Rows.Count, "D").End(xlUp).Row
+    If lastRow > 4 Then CountRegisteredProofRows = lastRow - 4
+End Function
 
 Private Function BaselineCellLocation( _
     ByVal fixture As Workbook, ByVal cellAddress As String) As String
@@ -8668,13 +8709,6 @@ Private Function BaselineSectionLocation(ByVal fixture As Workbook) As String
         CStr(BASELINE_SECTION_START_ROW) & ":" & CStr(BASELINE_SECTION_END_ROW)
 End Function
 
-Private Function BaselineExpiredResultText(ByVal expiryDateText As String) As String
-    BaselineExpiredResultText = _
-        "设备校准/检定有效期已早于车辆试验结束日期。判定基准日期：2026-01-01" & _
-        "（来源：" & BASELINE_REPORT_NAME & "）；有效期至：" & expiryDateText & _
-        "。请更换为试验时处于有效期内的设备记录，或核对原始记录。"
-End Function
-
 Private Function BaselineRow( _
     ByVal checkType As String, _
     ByVal locationText As String, _
@@ -8685,10 +8719,20 @@ Private Function BaselineRow( _
     BaselineRow = Array(checkType, locationText, currentContent, levelText, resultText)
 End Function
 
+' 夹具里的过期设备统一填 2020-01-01（序列值 43831），判定基准日期 2026-01-01。
+Private Function BaselineExpiredRow( _
+    ByVal fixture As Workbook, ByVal cellAddress As String) As Variant
+
+    BaselineExpiredRow = BaselineRow("原始记录设备有效期", _
+        BaselineCellLocation(fixture, cellAddress), "43831", "错误", _
+        "设备校准/检定有效期已早于车辆试验结束日期。判定基准日期：2026-01-01" & _
+        "（来源：" & BASELINE_REPORT_NAME & "）；有效期至：2020-01-01" & _
+        "。请更换为试验时处于有效期内的设备记录，或核对原始记录。")
+End Function
+
 Private Sub AssertBaselineRows( _
     ByVal caseName As String, _
     ByVal resultWs As Worksheet, _
-    ByVal lastOutputRow As Long, _
     ByVal expectedRows As Variant)
 
     Dim registeredCount As Long
@@ -8700,12 +8744,11 @@ Private Sub AssertBaselineRows( _
     Dim columnName As Variant
 
     columnName = Array("D", "E", "F", "G", "H")
-    registeredCount = lastOutputRow - 4
+    registeredCount = CountRegisteredProofRows(resultWs)
     expectedCount = UBound(expectedRows) - LBound(expectedRows) + 1
     AssertProofreadingCacheCondition registeredCount = expectedCount, _
-        caseName & ": row count; expected " & CStr(expectedCount) & _
-        "; actual " & CStr(registeredCount) & " rows."
-    If registeredCount <> expectedCount Then Exit Sub
+        caseName & "：登记行数不符；期望 " & CStr(expectedCount) & _
+        " 行，实际 " & CStr(registeredCount) & " 行。"
 
     For rowIndex = 0 To expectedCount - 1
         For fieldIndex = 0 To 4
@@ -8714,9 +8757,9 @@ Private Sub AssertBaselineRows( _
             expectedText = CStr(expectedRows(rowIndex)(fieldIndex))
             AssertProofreadingCacheCondition _
                 StrComp(actualText, expectedText, vbBinaryCompare) = 0, _
-                caseName & ": row " & CStr(rowIndex + 1) & " column " & _
-                CStr(columnName(fieldIndex)) & " differs." & vbCrLf & _
-                "  expected: " & expectedText & vbCrLf & "  actual: " & actualText
+                caseName & "：第 " & CStr(rowIndex + 1) & " 行 " & _
+                CStr(columnName(fieldIndex)) & " 列不符。" & vbCrLf & _
+                "  期望：" & expectedText & vbCrLf & "  实际：" & actualText
         Next fieldIndex
     Next rowIndex
 End Sub
@@ -8728,60 +8771,34 @@ Private Sub CloseBaselineFixture(ByRef fixture As Workbook)
 End Sub
 
 Private Sub AssertBaselineSingleTableRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 1: single table", resultWs, lastOutputRow, Array( _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "C4"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")))
+    AssertBaselineRows "基线 01：单张设备表", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
+        BaselineExpiredRow(fixture, "C4"))
 End Sub
 
 Private Sub AssertBaselineSideBySideRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 2: side-by-side tables", resultWs, lastOutputRow, Array( _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "C4"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")), _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "G5"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")))
+    AssertBaselineRows "基线 02：并排两张设备表", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
+        BaselineExpiredRow(fixture, "C4"), _
+        BaselineExpiredRow(fixture, "G5"))
 End Sub
 
 Private Sub AssertBaselineAnnotationRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 3: annotation", resultWs, lastOutputRow, Array( _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "C6"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")))
+    AssertBaselineRows "基线 03：附注类有效期文本", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
+        BaselineExpiredRow(fixture, "C6"))
 End Sub
 
 Private Sub AssertBaselineMergedHeaderRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 4: merged headers", resultWs, lastOutputRow, Array( _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "C6"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")), _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "C9"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")))
+    AssertBaselineRows "基线 04：合并表头", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
+        BaselineExpiredRow(fixture, "C6"), _
+        BaselineExpiredRow(fixture, "C9"))
 End Sub
 
 Private Sub AssertBaselineHiddenRowRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 5: hidden row", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 05：隐藏行", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
         BaselineRow("原始记录设备有效期", BaselineSectionLocation(fixture), _
             "已核查1个有效期；基准日期按优先顺序选择", "通过", _
             "设备校准/检定有效期均已按“设备实际使用日期>原始记录检测结束日期" & _
@@ -8789,12 +8806,8 @@ Private Sub AssertBaselineHiddenRowRows(ByVal fixture As Workbook)
 End Sub
 
 Private Sub AssertBaselineSuspectDateRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 6: rejected dates", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 06：非法日期与年份越窗", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
         BaselineRow("原始记录设备有效期", BaselineSectionLocation(fixture), _
             "已找到有效期字段，但未识别到日期", "错误", _
             "已找到设备校准/检定有效期字段，但没有识别到有效日期；" & _
@@ -8811,12 +8824,8 @@ Private Sub AssertBaselineSuspectDateRows(ByVal fixture As Workbook)
 End Sub
 
 Private Sub AssertBaselineNoNameRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 7: missing name", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 07：无设备名称", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
         BaselineRow("原始记录设备有效期", BaselineSectionLocation(fixture), _
             "已找到有效期字段，但未识别到日期", "错误", _
             "已找到设备校准/检定有效期字段，但没有识别到有效日期；" & _
@@ -8824,29 +8833,22 @@ Private Sub AssertBaselineNoNameRows(ByVal fixture As Workbook)
 End Sub
 
 Private Sub AssertBaselineWindowTruncationRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 8: window truncation", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 08：窗口截断", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
         BaselineRow("CALIBRATION_SCAN_WINDOW_TRUNCATED", _
             BaselineCellLocation(fixture, "C3"), _
             "DOWN_ROWS=40; SCAN_LAST_ROW=43", "警告", _
             "有效期扫描窗口已到达上限；超出范围的设备不会被自动更新，请人工确认。"), _
-        BaselineRow("原始记录设备有效期", BaselineCellLocation(fixture, "C4"), _
-            "43831", "错误", BaselineExpiredResultText("2020-01-01")))
+        BaselineExpiredRow(fixture, "C4"))
 End Sub
 
 Private Sub AssertBaselineBudgetExhaustedRows(ByVal fixture As Workbook)
     Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
 
     modDeviceExpiryRefresh.BeginForcedScanBudgetExpiredFixture
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
+    Set resultWs = RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1))
     modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
-    AssertBaselineRows "case 9: exhausted budget", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 09：扫描预算耗尽", resultWs, Array( _
         BaselineRow("CALIBRATION_SCAN_TIMEOUT", BaselineSectionLocation(fixture), _
             "SCAN_BUDGET=30000ms", _
             "错误", _
@@ -8854,36 +8856,38 @@ Private Sub AssertBaselineBudgetExhaustedRows(ByVal fixture As Workbook)
 End Sub
 
 Private Sub AssertBaselineMissingTestDateRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, False, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 10: missing test date", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 10：试验结束日期缺失", _
+        RunBaselineValidityCheck(fixture, False, DateSerial(2026, 1, 1)), Array( _
         BaselineRow("原始记录设备有效期", BASELINE_REPORT_NAME, vbNullString, _
             "错误", _
             "关联报告车辆试验结束日期缺失或不可解析，设备校准有效期检查已阻断正式出具。"))
 End Sub
 
 Private Sub AssertBaselineNoHeaderRows(ByVal fixture As Workbook)
-    Dim resultWs As Worksheet
-    Dim lastOutputRow As Long
-
-    RunBaselineValidityCheck fixture, True, DateSerial(2026, 1, 1), _
-        resultWs, lastOutputRow
-    AssertBaselineRows "case 11: missing header", resultWs, lastOutputRow, Array( _
+    AssertBaselineRows "基线 11：无有效期表头", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
         BaselineRow("原始记录设备有效期", BaselineSectionLocation(fixture), _
             "未识别到校准/检定有效期字段", "警告", _
             "本次报告对应原始记录中未找到可识别的设备校准/检定有效期字段，请人工确认。"))
 End Sub
 
+' 合并表头 C3:D3 只隐藏非锚点列 D：有效期检查按锚点 C3 判隐藏，照常识别上表。
+Private Sub AssertBaselineHiddenColumnHeaderRows(ByVal fixture As Workbook)
+    AssertBaselineRows "基线 12：合并表头含隐藏列", _
+        RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1)), Array( _
+        BaselineExpiredRow(fixture, "C4"), _
+        BaselineExpiredRow(fixture, "H13"))
+End Sub
+
+' 先跑有效期检查、再跑自动更新：有效期检查只写校对结果表、不改记录单，自动更新却
+' 可能写回有效期。顺序反过来时，受控适配器一旦返回新日期，写回就会改变有效期检查
+' 看到的内容，被误报成两条路径分叉。
 Private Sub AssertParityCellsAgree( _
     ByVal caseName As String, _
     ByVal fixture As Workbook, _
     ByVal expectedAddresses As String, _
     Optional ByVal forceBudgetExhausted As Boolean = False)
 
-    Dim recordWs As Worksheet
     Dim issues As Collection
     Dim issue As Variant
     Dim updateCells As Object
@@ -8893,21 +8897,35 @@ Private Sub AssertParityCellsAgree( _
     Dim checkTruncated As Long
     Dim checkTimeout As Long
     Dim resultWs As Worksheet
-    Dim outputRow As Long
-    Dim issueLog As String
-    Dim issueCount As Long
+    Dim locationText As String
     Dim r As Long
 
     Set updateCells = CreateObject("Scripting.Dictionary")
     Set validationCells = CreateObject("Scripting.Dictionary")
-    Set recordWs = fixture.Worksheets(1)
 
     If forceBudgetExhausted Then _
         modDeviceExpiryRefresh.BeginForcedScanBudgetExpiredFixture
 
+    Set resultWs = RunBaselineValidityCheck(fixture, True, DateSerial(2026, 1, 1))
+    For r = 5 To 4 + CountRegisteredProofRows(resultWs)
+        locationText = CStr(resultWs.Cells(r, "E").Value2)
+        Select Case CStr(resultWs.Cells(r, "D").Value2)
+            Case "原始记录设备有效期"
+                If CStr(resultWs.Cells(r, "G").Value2) = "错误" And _
+                    IsPerCellExpiryLocation(locationText) Then
+
+                    validationCells(Split(locationText, "!")(1)) = True
+                End If
+            Case "CALIBRATION_SCAN_WINDOW_TRUNCATED"
+                checkTruncated = checkTruncated + 1
+            Case "CALIBRATION_SCAN_TIMEOUT"
+                checkTimeout = checkTimeout + 1
+        End Select
+    Next r
+
     modDeviceExpiryRefresh.InitializeDeviceRefreshRound
     Set issues = modDeviceExpiryRefresh.ExecuteDeviceExpiryRefresh( _
-        recordWs, BASELINE_SECTION_START_ROW, BASELINE_SECTION_END_ROW, _
+        fixture.Worksheets(1), BASELINE_SECTION_START_ROW, BASELINE_SECTION_END_ROW, _
         BASELINE_REPORT_NAME, BASELINE_REPORT_NUMBER, DateSerial(2026, 1, 1))
     For Each issue In issues
         Select Case CStr(issue("Code"))
@@ -8919,44 +8937,23 @@ Private Sub AssertParityCellsAgree( _
                 updateTimeout = updateTimeout + 1
         End Select
     Next issue
-    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
-    Set resultWs = PrepareProofreadingSheet(fixture)
-    outputRow = 5
-    ScanCalibrationValidityInRecordSection recordWs, _
-        BASELINE_SECTION_START_ROW, BASELINE_SECTION_END_ROW, _
-        BASELINE_REPORT_NAME, BASELINE_REPORT_NUMBER, True, DateSerial(2026, 1, 1), _
-        resultWs, outputRow, issueLog, issueCount
-    For r = 5 To outputRow - 1
-        Select Case CStr(resultWs.Cells(r, "D").Value2)
-            Case "原始记录设备有效期"
-                If CStr(resultWs.Cells(r, "G").Value2) = "错误" And _
-                    IsPerCellExpiryLocation(CStr(resultWs.Cells(r, "E").Value2)) Then
-
-                    validationCells(Split(CStr(resultWs.Cells(r, "E").Value2), "!")(1)) = True
-                End If
-            Case "CALIBRATION_SCAN_WINDOW_TRUNCATED"
-                checkTruncated = checkTruncated + 1
-            Case "CALIBRATION_SCAN_TIMEOUT"
-                checkTimeout = checkTimeout + 1
-        End Select
-    Next r
 
     modDeviceExpiryRefresh.EndForcedScanBudgetExpiredFixture
     AssertProofreadingCacheCondition _
         JoinSortedLocationSet(updateCells) = JoinSortedLocationSet(validationCells), _
-        caseName & ": expiry cell sets differ." & vbCrLf & _
-        "  refresh: " & JoinSortedLocationSet(updateCells) & vbCrLf & _
-        "  validation: " & JoinSortedLocationSet(validationCells)
+        caseName & "：两条路径的有效期单元格集合不同。" & vbCrLf & _
+        "  自动更新：" & JoinSortedLocationSet(updateCells) & vbCrLf & _
+        "  有效期检查：" & JoinSortedLocationSet(validationCells)
     AssertProofreadingCacheCondition _
         JoinSortedLocationSet(validationCells) = expectedAddresses, _
-        caseName & ": expected cells " & expectedAddresses & _
-        "; actual " & JoinSortedLocationSet(validationCells)
+        caseName & "：期望单元格 " & expectedAddresses & _
+        "；实际 " & JoinSortedLocationSet(validationCells)
     AssertProofreadingCacheCondition updateTruncated = checkTruncated, _
-        caseName & ": truncation counts differ; refresh " & CStr(updateTruncated) & _
-        "; validation " & CStr(checkTruncated) & "."
+        caseName & "：截断警告数不同；自动更新 " & CStr(updateTruncated) & _
+        "，有效期检查 " & CStr(checkTruncated) & "。"
     AssertProofreadingCacheCondition updateTimeout = checkTimeout, _
-        caseName & ": timeout counts differ; refresh " & CStr(updateTimeout) & _
-        "; validation " & CStr(checkTimeout) & "."
+        caseName & "：扫描超时数不同；自动更新 " & CStr(updateTimeout) & _
+        "，有效期检查 " & CStr(checkTimeout) & "。"
 End Sub
 
 Private Function JoinSortedLocationSet(ByVal locations As Object) As String
@@ -8967,7 +8964,7 @@ Private Function JoinSortedLocationSet(ByVal locations As Object) As String
     Dim keysVariant As Variant
 
     If locations.Count = 0 Then
-        JoinSortedLocationSet = "(empty)"
+        JoinSortedLocationSet = "（空）"
         Exit Function
     End If
 
@@ -8988,7 +8985,7 @@ Private Function JoinSortedLocationSet(ByVal locations As Object) As String
     JoinSortedLocationSet = Join(keys, ",")
 End Function
 
-' Exclude section summaries and report names; accept multi-letter cell columns too.
+' 只收单个单元格地址（列字母可多于一位），排除区段汇总行和报告名这类位置。
 Private Function IsPerCellExpiryLocation(ByVal locationText As String) As Boolean
     Dim matcher As Object
 

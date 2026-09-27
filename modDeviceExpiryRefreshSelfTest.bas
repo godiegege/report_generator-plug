@@ -65,8 +65,8 @@ Public Function RunAllDeviceExpiryTests() As String
         "适配器与预算验证: " & ticketResult & vbCrLf & vbCrLf & _
         "正式校对流程验证: " & workflowResult & vbCrLf & vbCrLf & _
         "扫描窗口边界验证: " & boundaryResult & vbCrLf & vbCrLf & _
-        "Calibration validity baseline: " & baselineResult & vbCrLf & vbCrLf & _
-        "Calibration scan parity: " & parityResult
+        "有效期检查基线验证: " & baselineResult & vbCrLf & vbCrLf & _
+        "有效期扫描一致性验证: " & parityResult
 End Function
 
 ' 票据 07 测试统一入口

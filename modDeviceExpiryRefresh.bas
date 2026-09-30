@@ -421,7 +421,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
 
     ' 第二步：本区段待查编号一次查完——桥接在一个子进程里复用同一会话，
     ' 握手与两层认证只做一次；结果预填本轮缓存，下面的逐台循环照旧从缓存取。
-    PrefetchDeviceQueries expiredDevices, recordFormCategory
+    PrefetchDeviceQueries expiredDevices
 
     ' 第三步：按查询编号去重，逐台应用（受整轮预算控制）
     ' 查询编号通常就是出厂编号；微粒计数分析仪取括号前主体，RDE 区段按主机前缀归组
@@ -430,9 +430,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
     For deviceIndex = 1 To expiredDevices.Count
         Set deviceInfo = expiredDevices(deviceIndex)
         deviceNumber = CStr(deviceInfo("DeviceNumber"))
-        queryNumber = ResolveDeviceQueryNumber(deviceNumber, recordFormCategory, _
-            LedgerOptionalText(deviceInfo, "DeviceName"))
-        deviceInfo("QueryNumber") = queryNumber
+        queryNumber = CStr(deviceInfo("QueryNumber"))
 
         budgetExhausted = False
 
@@ -2674,10 +2672,34 @@ Private Function CollectExpiredDevicesInSection( _
     If Not CBool(scanResult("Complete")) Then scanTimedOut = True
 End Function
 
+' 读取候选行的设备身份：名称、出厂编号，以及据此得出的查询编号。
+' 以本设备所属的有效期表头为锚点取号，避免并排设备表串列。
+Private Sub ReadDeviceIdentityAtRow( _
+    ByVal ws As Worksheet, _
+    ByVal valueCell As Range, _
+    ByVal expiryHeaderCell As Range, _
+    ByVal sectionStartRow As Long, _
+    ByVal sectionEndRow As Long, _
+    ByVal recordFormCategory As String, _
+    ByRef deviceName As String, _
+    ByRef deviceNumber As String, _
+    ByRef queryNumber As String)
+
+    deviceName = ReadDeviceNameAtRow(ws, valueCell.Row, _
+        sectionStartRow, sectionEndRow, _
+        expiryHeaderCell.Row, expiryHeaderCell.Column)
+    deviceNumber = ReadDeviceNumber(ws, valueCell.Row, _
+        sectionStartRow, sectionEndRow, _
+        expiryHeaderCell.Row, expiryHeaderCell.Column)
+    queryNumber = ResolveDeviceQueryNumber(deviceNumber, recordFormCategory, deviceName)
+End Sub
+
 ' 判定单元格是否属于"更换了设备但仍残留旧设备自动写回的未来有效期"：
 ' 若单元格在工作簿写回台账中有记录，且当前行的设备身份（QueryNumber / DeviceNumber）与
 ' 台账已不一致，且单元格现值仍等于旧台账的写回日期，则该日期并非新设备的真实校准依据，
 ' 绝不能按"未过期"放行，必须强制将新设备加入待查询集合进行刷新核对。
+' 需要比对身份时会读取当前行的设备身份，经 ByRef 交回并置 identityRead，
+' 调用方据此复用，不再重读一遍。
 Private Function IsCellHoldingReplacedDeviceOldDate( _
     ByVal ws As Worksheet, _
     ByVal valueCell As Range, _
@@ -2685,14 +2707,17 @@ Private Function IsCellHoldingReplacedDeviceOldDate( _
     ByVal expiryDate As Date, _
     ByVal sectionStartRow As Long, _
     ByVal sectionEndRow As Long, _
-    ByVal recordFormCategory As String) As Boolean
+    ByVal recordFormCategory As String, _
+    ByRef currentDeviceName As String, _
+    ByRef currentDeviceNumber As String, _
+    ByRef currentQueryNumber As String, _
+    ByRef identityRead As Boolean) As Boolean
 
     Dim roundKey As String
     Dim ledgerEntry As Object
     Dim ledgerQueryNumber As String
-    Dim currentDeviceNumber As String
-    Dim currentQueryNumber As String
 
+    identityRead = False
     If mRoundWrittenCells Is Nothing Then Exit Function
     If mRoundWrittenCells.Count = 0 Then Exit Function
 
@@ -2706,14 +2731,12 @@ Private Function IsCellHoldingReplacedDeviceOldDate( _
     ' 仅当单元格现值仍等于旧台账登记的写回日期时，才属于残留旧写回日期
     If DateDiff("d", expiryDate, CDate(ledgerEntry("WrittenDate"))) <> 0 Then Exit Function
 
-    currentDeviceNumber = ReadDeviceNumber(ws, valueCell.Row, _
-        sectionStartRow, sectionEndRow, _
-        expiryHeaderCell.Row, expiryHeaderCell.Column)
+    ReadDeviceIdentityAtRow ws, valueCell, expiryHeaderCell, _
+        sectionStartRow, sectionEndRow, recordFormCategory, _
+        currentDeviceName, currentDeviceNumber, currentQueryNumber
+    identityRead = True
     If currentDeviceNumber = vbNullString Then Exit Function
 
-    currentQueryNumber = ResolveDeviceQueryNumber(currentDeviceNumber, recordFormCategory, _
-        ReadDeviceNameAtRow(ws, valueCell.Row, sectionStartRow, sectionEndRow, _
-            expiryHeaderCell.Row, expiryHeaderCell.Column))
     ledgerQueryNumber = LedgerOptionalText(ledgerEntry, "QueryNumber")
     If ledgerQueryNumber = vbNullString And ledgerEntry.Exists("DeviceNumber") Then
         ledgerQueryNumber = CStr(ledgerEntry("DeviceNumber"))
@@ -2744,27 +2767,30 @@ Private Sub CollectExpiredFromCandidate( _
 
     Dim deviceName As String
     Dim deviceNumber As String
+    Dim queryNumber As String
+    Dim identityRead As Boolean
     Dim deviceInfo As Object
     Dim isDeviceReplacedWithOldWrittenDate As Boolean
 
     isDeviceReplacedWithOldWrittenDate = IsCellHoldingReplacedDeviceOldDate( _
         ws, valueCell, expiryHeaderCell, expiryDate, _
-        sectionStartRow, sectionEndRow, recordFormCategory)
+        sectionStartRow, sectionEndRow, recordFormCategory, _
+        deviceName, deviceNumber, queryNumber, identityRead)
 
     ' 过期判断或更换设备残留旧写回日期判断
     If expiryDate < reportTestEnd Or isDeviceReplacedWithOldWrittenDate Then
-        ' 以本设备所属的有效期表头为锚点取号，避免并排设备表串列
-        deviceName = ReadDeviceNameAtRow(ws, valueCell.Row, _
-            sectionStartRow, sectionEndRow, _
-            expiryHeaderCell.Row, expiryHeaderCell.Column)
-        deviceNumber = ReadDeviceNumber(ws, valueCell.Row, _
-            sectionStartRow, sectionEndRow, _
-            expiryHeaderCell.Row, expiryHeaderCell.Column)
+        ' 查询编号在这里一次算定，批量预取与逐台循环都直接取用
+        If Not identityRead Then
+            ReadDeviceIdentityAtRow ws, valueCell, expiryHeaderCell, _
+                sectionStartRow, sectionEndRow, recordFormCategory, _
+                deviceName, deviceNumber, queryNumber
+        End If
 
         Set deviceInfo = CreateObject("Scripting.Dictionary")
         deviceInfo.CompareMode = vbTextCompare
         deviceInfo("DeviceName") = deviceName
         deviceInfo("DeviceNumber") = deviceNumber
+        deviceInfo("QueryNumber") = queryNumber
         deviceInfo("CellAddress") = ws.Name & "!" & valueCell.Address(False, False)
         Set deviceInfo("CellRef") = valueCell
         Set deviceInfo("HeaderRef") = expiryHeaderCell
@@ -3088,9 +3114,7 @@ End Function
 ' 去重按查询编号（RDE 同一套设备、同一主体编号的微粒计数分析仪共用一次查询），已在缓存里的不再查；
 ' 编号为空的设备行不参与批量，由逐台路径按"未识别到设备编号"处理。
 ' 预算已经耗尽时不发起批量：逐台循环里的预算检查点会按原口径登记并保留阻断。
-Private Sub PrefetchDeviceQueries( _
-    ByVal expiredDevices As Collection, _
-    ByVal recordFormCategory As String)
+Private Sub PrefetchDeviceQueries(ByVal expiredDevices As Collection)
 
     Dim deviceInfo As Object
     Dim deviceIndex As Long
@@ -3108,9 +3132,7 @@ Private Sub PrefetchDeviceQueries( _
     pending.CompareMode = vbTextCompare
     For deviceIndex = 1 To expiredDevices.Count
         Set deviceInfo = expiredDevices(deviceIndex)
-        queryNumber = ResolveDeviceQueryNumber( _
-            CStr(deviceInfo("DeviceNumber")), recordFormCategory, _
-            LedgerOptionalText(deviceInfo, "DeviceName"))
+        queryNumber = CStr(deviceInfo("QueryNumber"))
         If queryNumber <> vbNullString Then
             If Not mRoundDeviceCache.Exists(queryNumber) Then
                 If Not pending.Exists(queryNumber) Then pending.Add queryNumber, deviceInfo

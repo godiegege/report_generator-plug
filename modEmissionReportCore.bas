@@ -2868,130 +2868,17 @@ End Sub
 ' locale-safe
 '====================================================================
 
+'--------------------------------------------------------------------
+' 兼容入口：旧按报告编号导出 PDF 宏入口。
+' 根据 ADR-0001 统一转入报告包执行模块，确保生成统一批次、
+' 产物清单与终态记录。
+'--------------------------------------------------------------------
 Public Sub ExportNumberedPdfReports()
 
-    Dim exportLog As String
-    Dim exportCount As Long
-    Dim pdfOutputFolder As String
-    Dim oldScreenUpdating As Boolean
-    Dim oldDisplayAlerts As Boolean
-    Dim stateCaptured As Boolean
-    Dim failureNumber As Long
-    Dim failureText As String
-    Dim oldCalculation As XlCalculation
-    Dim validationLog As String
-    Dim linkResidualLog As String
-    Dim proofLog As String
-    Dim formulaIssueCount As Long
-    Dim proofIssueCount As Long
-    Dim proofErrorCount As Long
-    Dim proofMileageIssueCount As Long
+    Dim packageResult As Object
 
-    If ThisWorkbook.Path = vbNullString Then
-        MsgBox U("8BF7,5148,4FDD,5B58,5F53,524D,0058,004C,0053,004D,6587,4EF6,3002"), vbExclamation
-        Exit Sub
-    End If
-
-    pdfOutputFolder = PickFolder(U("8BF7,9009,62E9,0050,0044,0046,62A5,544A,8F93,51FA,6587,4EF6,5939"))
-    If pdfOutputFolder = vbNullString Then Exit Sub
-
-    On Error GoTo ExportError
-
-    oldScreenUpdating = Application.ScreenUpdating
-    oldDisplayAlerts = Application.DisplayAlerts
-    oldCalculation = Application.Calculation
-    stateCaptured = True
-
-    Application.ScreenUpdating = False
-    Application.DisplayAlerts = False
-    Application.StatusBar = U("6B63,5728,6309,62A5,544A,7F16,53F7,5BFC,51FA,0050,0044,0046,2026,2026")
-
-    Application.Calculation = xlCalculationAutomatic
-    RunFullRecalculation
-    WaitForCalculationComplete
-
-    If WorksheetExists(ThisWorkbook, LinkMapSheetName()) Then
-        If Not ValidateNoResidualReplacedLinks( _
-            ThisWorkbook, linkResidualLog) Then
-
-            Err.Raise vbObjectError + 1821, , _
-                U("62A5,544A,751F,6210,524D,68C0,53D1,73B0,65E7,94FE,63A5,6B8B,7559,FF0C,5DF2,505C,6B62,751F,6210,3002") & vbCrLf & _
-                BuildLogPreview(linkResidualLog)
-        End If
-    End If
-
-    formulaIssueCount = RunPreExportValidation(ThisWorkbook, validationLog)
-
-    If Trim$(validationLog) <> vbNullString Or formulaIssueCount > 0 Then
-        Err.Raise vbObjectError + 1220, , _
-            U("62A5,544A,5B58,5728,5FC5,586B,9879,6216,516C,5F0F,9519,8BEF,FF0C,5DF2,505C,6B62,751F,6210,FF1A") & _
-            vbCrLf & BuildLogPreview(validationLog)
-    End If
-
-    Application.Calculation = xlCalculationManual
-    RunReportProofreadingIfRequired ThisWorkbook, proofLog, proofIssueCount
-    proofErrorCount = CountProofreadingErrors(ThisWorkbook)
-    proofMileageIssueCount = CountMileageProofreadingIssues(ThisWorkbook)
-
-    If proofErrorCount > 0 Then
-        Err.Raise vbObjectError + 1221, , _
-            U("7B2C,4E8C,6B21,81EA,68C0,53D1,73B0") & " " & CStr(proofErrorCount) & _
-            U("0020,9879,963B,65AD,9519,8BEF,3002,65E5,671F,51B2,7A81,3001,65E5,671F,91CC,7A0B,7269,7406,903B,8F91,9519,8BEF,53CA,5176,4ED6,975E,91CC,7A0B,9519,8BEF,5FC5,987B,5B8C,5168,89E3,51B3,540E,624D,53EF,751F,6210,62A5,544A,3002")
-    End If
-
-    If proofIssueCount > 0 Then
-        Application.ScreenUpdating = True
-        If Not ConfirmNonBlockingProofIssues( _
-            proofIssueCount, proofMileageIssueCount, _
-            U("5BFC,51FA,0050,0044,0046")) Then
-            Application.StatusBar = False
-            Application.ScreenUpdating = oldScreenUpdating
-            Application.DisplayAlerts = oldDisplayAlerts
-            Application.Calculation = oldCalculation
-            Exit Sub
-        End If
-        Application.ScreenUpdating = False
-    End If
-
-    exportCount = ExportReportsByReportNumber( _
-        ThisWorkbook, pdfOutputFolder, exportLog)
-
-    If exportCount = 0 Then
-        Err.Raise vbObjectError + 1211, , _
-            U("6CA1,6709,751F,6210,4EFB,4F55,0050,0044,0046,3002") & vbCrLf & BuildLogPreview(exportLog)
-    End If
-
-    Application.StatusBar = False
-    Application.ScreenUpdating = oldScreenUpdating
-    Application.DisplayAlerts = oldDisplayAlerts
-    Application.Calculation = oldCalculation
-
-    MsgBox U("0050,0044,0046,5BFC,51FA,5B8C,6210,3002") & vbCrLf & vbCrLf & _
-           U("0050,0044,0046,6587,4EF6,5939,FF1A") & vbCrLf & pdfOutputFolder & vbCrLf & _
-           U("5DF2,751F,6210,0050,0044,0046,6570,91CF,FF1A") & CStr(exportCount) & vbCrLf & vbCrLf & _
-           U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & BuildLogPreview(exportLog), _
-           vbInformation, U("5B8C,6210")
-    Exit Sub
-
-ExportError:
-    failureNumber = Err.Number
-    failureText = Err.Description
-
-    On Error Resume Next
-    Application.StatusBar = False
-    If stateCaptured Then
-        Application.ScreenUpdating = oldScreenUpdating
-        Application.DisplayAlerts = oldDisplayAlerts
-        Application.Calculation = oldCalculation
-    End If
-    On Error GoTo 0
-
-    MsgBox U("0050,0044,0046,5BFC,51FA,5931,8D25,FF1A") & vbCrLf & _
-           CStr(failureNumber) & " - " & failureText & _
-           IIf(exportLog = vbNullString, vbNullString, _
-               vbCrLf & vbCrLf & U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & _
-               BuildLogPreview(exportLog)), _
-           vbCritical, U("9519,8BEF")
+    Set packageResult = modReportPackage.ExecuteReportPackage( _
+        ThisWorkbook, "BATCH")
 End Sub
 Private Function ExportReportsByReportNumber( _
     ByVal wb As Workbook, _
@@ -5576,6 +5463,24 @@ Public Function RunMultiVehicleReportSelfTests() As String
         U("62A5,544A,7F16,53F7,4E0D,5F97,53C2,4E0E,6837,8F66,69FD,4F4D,5224,5B9A,3002")
     exhaustWs.Range("B1").Value2 = reportNumberBefore
 
+    ' Blank sample count with two filled slots must block.
+    exhaustWs.Range("F68").Value2 = vbNullString
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, summaryText, U("5DF2,586B,6837,8F66,6570"), vbTextCompare) > 0, _
+        "Blank sample count with two filled slots must block."
+
+    ' Unparseable sample count (4) with two filled slots must block.
+    exhaustWs.Range("F68").Value2 = "4" & U("8F86")
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, summaryText, U("5DF2,586B,6837,8F66,6570"), vbTextCompare) > 0, _
+        "Unparseable sample count with two filled slots must block."
+
     mMultiVehicleSelfTestStep = "partial-fill"
     ClearMultiVehicleExhaustSlots exhaustWs
     exhaustWs.Range("F68").Value2 = U("8D30,8F86")
@@ -5631,6 +5536,16 @@ Public Function RunMultiVehicleReportSelfTests() As String
         U("540C,4E00,62A5,544A,5185,4E24,4E2A,69FD,4F4D,0056,0049,004E,76F8,540C,65F6,5FC5") & _
         U("987B,963B,65AD,FF0C,5F53,524D,884C,6570,FF1A") & _
         CStr(slotRows) & U("FF1B,6587,6848,FF1A") & summaryText
+
+    ' Non-breaking space in VIN must not bypass duplicate check.
+    FillMultiVehicleExhaustSlot exhaustWs, 2, DateSerial(2025, 3, 21), _
+        DateSerial(2025, 3, 2), MULTI_VEHICLE_VIN_1 & ChrW$(&H00A0), 1300
+    slotRows = RunMultiVehicleSlotRound(fixture, exhaustName)
+    summaryText = ProofreadingResultFieldForCheckType( _
+        fixture, MultiVehicleSlotCheckType(), "H")
+    AssertMultiVehicleCondition slotRows = 1 And _
+        InStr(1, summaryText, U("0056,0049,004E,76F8,540C"), vbTextCompare) > 0, _
+        "Same VIN with non-breaking space must still block as duplicate."
 
     mMultiVehicleSelfTestStep = "layout-partial"
     ClearMultiVehicleExhaustSlots exhaustWs
@@ -10134,15 +10049,13 @@ Private Sub CheckSlotCompleteness( _
     Next index
 
     sampleCount = ReadConfiguredSampleCount(ws)
-    If sampleCount > 0 Then
-        If sampleCount <> filledNumbers.Count Then
-            slotIssues.Add CreateSlotIntegrityIssue( _
-                "MULTI_VEHICLE_SLOT_COUNT_MISMATCH", 2, reportName, _
-                U("5DF2,586B,6837,8F66,6570,003D") & CStr(filledNumbers.Count) & _
-                U("FF1B,6837,54C1,6570,91CF,003D") & CStr(sampleCount), _
-                U("5DF2,586B,6837,8F66,6570,4E0E,8868,5934,6837,54C1,6570,91CF") & _
-                U("4E0D,4E00,81F4,FF0C,5DF2,963B,65AD,3002"))
-        End If
+    If sampleCount <= 0 Or sampleCount <> filledNumbers.Count Then
+        slotIssues.Add CreateSlotIntegrityIssue( _
+            "MULTI_VEHICLE_SLOT_COUNT_MISMATCH", 2, reportName, _
+            U("5DF2,586B,6837,8F66,6570,003D") & CStr(filledNumbers.Count) & _
+            U("FF1B,6837,54C1,6570,91CF,003D") & CStr(sampleCount), _
+            U("5DF2,586B,6837,8F66,6570,4E0E,8868,5934,6837,54C1,6570,91CF") & _
+            U("4E0D,4E00,81F4,FF0C,5DF2,963B,65AD,3002"))
     End If
 
     For Each vehicleInfo In vehicles
@@ -11140,6 +11053,8 @@ Private Function NormalizeVinForProof(ByVal sourceText As String) As String
     normalizedText = Replace(normalizedText, vbCr, vbNullString)
     normalizedText = Replace(normalizedText, vbLf, vbNullString)
     normalizedText = Replace(normalizedText, "-", vbNullString)
+    normalizedText = Replace(normalizedText, Chr$(160), vbNullString)
+    normalizedText = Replace(normalizedText, U("00A0"), vbNullString)
     normalizedText = Replace(normalizedText, U("3000"), vbNullString)
     normalizedText = Replace(normalizedText, U("FF0D"), vbNullString)
 
@@ -21147,6 +21062,8 @@ Public Sub ExecuteBatchReportPackageCore(ByVal packageResult As Object)
     Dim stateCaptured As Boolean
     Dim failureNumber As Long
     Dim failureText As String
+    Dim restoreFailureText As String
+    Dim failureDetail As String
 
     On Error GoTo ErrorHandler
 
@@ -21262,6 +21179,7 @@ Public Sub ExecuteBatchReportPackageCore(ByVal packageResult As Object)
         "PDF_FOLDER", pdfOutputFolder, "GENERATED"
     modReportPackage.MarkReportPackageCompleted packageResult, _
         "PDFCount=" & CStr(pdfCount) & "; OutputFolder=" & pdfOutputFolder
+    PersistDeliveryWorkbookLog ThisWorkbook
 
     MsgBox U("62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
            U("5F53,524D,5DE5,4F5C,7C3F,6309,73B0,6709,683C,5F0F,76F4,63A5,751F,6210,0050,0044,0046,FF0C,672A,518D,6B21,66FF,6362,94FE,63A5,6216,63D2,5165,56FE,7247,3002") & _
@@ -21276,21 +21194,28 @@ ErrorHandler:
     failureNumber = Err.Number
     failureText = Err.Description
 
-    modReportPackage.MarkReportPackageFailed packageResult, _
-        "BATCH_EXECUTION_FAILURE", CStr(failureNumber) & " - " & failureText
-
     On Error Resume Next
     Application.StatusBar = False
+    Err.Clear
     If stateCaptured Then
-        Application.ScreenUpdating = oldScreenUpdating
-        Application.DisplayAlerts = oldDisplayAlerts
-        Application.Calculation = oldCalculation
         modOfficeSafety.RestoreExcelState officeState
+        If Err.Number <> 0 Then
+            restoreFailureText = Err.Description
+        End If
     End If
     On Error GoTo 0
 
+    failureDetail = CStr(failureNumber) & " - " & failureText
+    If restoreFailureText <> vbNullString Then
+        failureDetail = failureDetail & "; " & restoreFailureText
+    End If
+
+    modReportPackage.MarkReportPackageFailed packageResult, _
+        "BATCH_EXECUTION_FAILURE", failureDetail
+    PersistDeliveryWorkbookLogQuietly ThisWorkbook
+
     MsgBox U("62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & _
-           CStr(failureNumber) & " - " & failureText & _
+           failureDetail & _
            IIf(exportLog = vbNullString, vbNullString, _
                vbCrLf & vbCrLf & U("5B9E,9645,5BFC,51FA,65E5,5FD7,FF1A") & vbCrLf & _
                BuildLogPreview(exportLog)), _
@@ -21333,6 +21258,8 @@ Public Sub ExecuteSingleReportPackageCore(ByVal packageResult As Object)
     Dim i As Long
     Dim failureNumber As Long
     Dim failureText As String
+    Dim restoreFailureText As String
+    Dim failureDetail As String
     Dim oldCalculation As XlCalculation
     Dim oldScreenUpdating As Boolean
     Dim oldDisplayAlerts As Boolean
@@ -21521,6 +21448,7 @@ Public Sub ExecuteSingleReportPackageCore(ByVal packageResult As Object)
         "PDF", pdfPath, "GENERATED"
     modReportPackage.MarkReportPackageCompleted packageResult, _
         "PDFCount=1; PDFPath=" & pdfPath
+    PersistDeliveryWorkbookLog ThisWorkbook
 
     MsgBox U("5355,4EFD,62A5,544A,751F,6210,5B8C,6210,3002") & vbCrLf & vbCrLf & _
            U("62A5,544A,5DE5,4F5C,8868,FF1A") & reportSheetName & vbCrLf & _
@@ -21533,19 +21461,28 @@ ErrorHandler:
     failureNumber = Err.Number
     failureText = Err.Description
 
-    modReportPackage.MarkReportPackageFailed packageResult, _
-        "SINGLE_EXECUTION_FAILURE", CStr(failureNumber) & " - " & failureText
-
     On Error Resume Next
     Application.StatusBar = False
-    Application.ScreenUpdating = oldScreenUpdating
-    Application.DisplayAlerts = oldDisplayAlerts
-    Application.Calculation = oldCalculation
-    If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
+    Err.Clear
+    If Not officeState Is Nothing Then
+        modOfficeSafety.RestoreExcelState officeState
+        If Err.Number <> 0 Then
+            restoreFailureText = Err.Description
+        End If
+    End If
     On Error GoTo 0
 
+    failureDetail = CStr(failureNumber) & " - " & failureText
+    If restoreFailureText <> vbNullString Then
+        failureDetail = failureDetail & "; " & restoreFailureText
+    End If
+
+    modReportPackage.MarkReportPackageFailed packageResult, _
+        "SINGLE_EXECUTION_FAILURE", failureDetail
+    PersistDeliveryWorkbookLogQuietly ThisWorkbook
+
     MsgBox U("5355,4EFD,62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & _
-           failureNumber & " - " & failureText, _
+           failureDetail, _
            vbCritical, U("751F,6210,5355,4EFD,62A5,544A")
 End Sub
 
@@ -21874,6 +21811,7 @@ UserCancelled:
 
 ErrorHandler:
     Dim errorText As String
+    Dim restoreFailureText As String
 
     errorText = U("62A5,544A,751F,6210,5931,8D25,FF1A") & vbCrLf & Err.Number & " - " & Err.Description
 
@@ -21883,6 +21821,24 @@ ErrorHandler:
         RestoreQueryCredentialCellsAndSavedState wbTemplate, capturedCredentials, _
             templateWasSaved, credentialCleanupChanges
     End If
+
+    If appStateChanged Then
+        RestoreApplicationState oldCalculation, oldScreenUpdating, _
+            oldEnableEvents, oldDisplayAlerts
+    End If
+    If Not officeState Is Nothing Then
+        Err.Clear
+        modOfficeSafety.RestoreExcelState officeState
+        If Err.Number <> 0 Then
+            restoreFailureText = Err.Description
+        End If
+    End If
+    On Error GoTo 0
+
+    If restoreFailureText <> vbNullString Then
+        errorText = errorText & "; " & restoreFailureText
+    End If
+
     ' 工作版已生成时，失败终态先写进工作版并保存，交付的工作版才带完整批次失败记录；
     ' 副本关闭前解除交付登记，避免向已关闭的工作簿写日志
     If finalWorkingCreated And Not wbReport Is Nothing Then
@@ -21893,13 +21849,6 @@ ErrorHandler:
     modReportPackage.DetachReportPackageDeliveryWorkbook packageResult
     If Not wbReport Is Nothing Then wbReport.Close SaveChanges:=False
     DeleteFileIfExists tempWorkingPath
-
-    If appStateChanged Then
-        RestoreApplicationState oldCalculation, oldScreenUpdating, _
-            oldEnableEvents, oldDisplayAlerts
-    End If
-    If Not officeState Is Nothing Then modOfficeSafety.RestoreExcelState officeState
-    On Error GoTo 0
 
     modReportPackage.MarkReportPackageFailed packageResult, _
         "CUSTOM_LINK_EXECUTION_FAILURE", errorText

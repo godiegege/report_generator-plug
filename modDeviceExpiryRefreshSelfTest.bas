@@ -1713,6 +1713,26 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
         CStr(modDeviceExpiryRefresh.GetControlledQueryCount())
     CloseFixture fixtureWorkbook
 
+    ' 纵向合并设备名称：第二行的设备名称单元格属于合并区域非首格，必须读出合并区域首格名称
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "S2101234094000060(CPC编号：C100184611）", "微粒计数分析仪", DateSerial(2020, 1, 1))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    AppendDeviceRow recordSheet, 3, "S2100772706000050（CPC编号：C100174904）", _
+        vbNullString, DateSerial(2020, 2, 1)
+    recordSheet.Range("B2:B3").Merge
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    deviceRefreshResult = RunRefresh(recordSheet, resultSheet, "R-PN-MERGED", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not deviceRefreshResult, "纵向合并微粒计数分析仪：全部更新有效后不应阻断"
+    summaryText = CStr(resultSheet.Cells(6, "H").Value2)
+    AssertTest InStr(1, summaryText, "查询编号：S2100772706000050（微粒计数分析仪", _
+        vbTextCompare) > 0, _
+        "纵向合并设备名称第二行必须正确识别微粒计数分析仪并截取查询编号，当前=" & summaryText
+    CloseFixture fixtureWorkbook
+
     ' ------- 全部通过 ----------------
     modQueryAdapter.EnableRealAdapters
     RunDeviceExpiryRefreshSelfTests = "PASS"
@@ -2316,6 +2336,24 @@ Public Function RunBudgetControlledTests() As String
         CStr(modQueryAdapter.GetRoundElapsedMs()) & "ms"
     AssertTest scanElapsedAfter - scanElapsedBefore < 300, _
         "查询耗时不得计入记录单扫描预算，扫描时钟多走了 " & _
+        CStr(scanElapsedAfter - scanElapsedBefore) & "ms"
+
+    ' 非扫描与非查询操作（如样车读取、写回等）耗时同样不得计入记录单扫描预算
+    scanElapsedBefore = modEquipmentTableScan.GetCalibrationScanElapsedMs()
+    BusyWaitMs 400
+    scanElapsedAfter = modEquipmentTableScan.GetCalibrationScanElapsedMs()
+    AssertTest scanElapsedAfter - scanElapsedBefore < 100, _
+        "非扫描操作耗时不得计入记录单扫描预算，当前多走了 " & _
+        CStr(scanElapsedAfter - scanElapsedBefore) & "ms"
+
+    ' 扫描计时段内的耗时必须计入扫描预算
+    scanElapsedBefore = modEquipmentTableScan.GetCalibrationScanElapsedMs()
+    modEquipmentTableScan.BeginCalibrationScanSegment
+    BusyWaitMs 300
+    modEquipmentTableScan.EndCalibrationScanSegment
+    scanElapsedAfter = modEquipmentTableScan.GetCalibrationScanElapsedMs()
+    AssertTest scanElapsedAfter - scanElapsedBefore >= 200, _
+        "扫描计时段内的耗时必须计入扫描预算，当前仅记录 " & _
         CStr(scanElapsedAfter - scanElapsedBefore) & "ms"
 
     RunBudgetControlledTests = "PASS"

@@ -2593,7 +2593,7 @@ Private Function PureZeroPaddingCount(ByVal formatText As String) As Long
     PureZeroPaddingCount = zeroCount
 End Function
 
-' 读取设备行中的设备名称（仅用于结果展示，不参与查询）
+' 读取设备行中的设备名称，用于结果展示与查询编号判定
 Private Function ReadDeviceNameAtRow( _
     ByVal ws As Worksheet, _
     ByVal deviceRow As Long, _
@@ -2604,6 +2604,7 @@ Private Function ReadDeviceNameAtRow( _
 
     Dim headers As Object
     Dim nameCol As Long
+    Dim targetCell As Range
 
     Set headers = ResolveSectionHeaders(ws, sectionStartRow, sectionEndRow)
     If headers Is Nothing Then Exit Function
@@ -2612,7 +2613,10 @@ Private Function ReadDeviceNameAtRow( _
         headers, "NameHeaders", deviceRow, anchorHeaderRow, anchorHeaderColumn)
     If nameCol = 0 Then Exit Function
 
-    ReadDeviceNameAtRow = modEquipmentTableScan.SafeReadCellText(ws.Cells(deviceRow, nameCol))
+    Set targetCell = ws.Cells(deviceRow, nameCol)
+    If targetCell.MergeCells Then Set targetCell = targetCell.MergeArea.Cells(1, 1)
+
+    ReadDeviceNameAtRow = modEquipmentTableScan.SafeReadCellText(targetCell)
 End Function
 
 ' ============ 收集过期设备（票据 02/03） ============

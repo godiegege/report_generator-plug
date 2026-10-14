@@ -52,8 +52,12 @@ Private Const EXPIRY_DATE_PRECISION_DAY As Long = 3
 Private Const EXPIRY_CACHE_REASON_INDEX As Long = 0
 Private Const EXPIRY_CACHE_DATE_INDEX As Long = 1
 
-' ---- 本轮扫描起点：整轮共用一个扫描截止时间 ----
-Private mScanRoundStartTime As Double
+' ---- 本轮扫描计时段状态 ----
+' 扫描预算只计花在遍历记录单单元格上的时间，查询耗时、样车读取、结果登记与写回等
+' 其他校对操作耗时均不占用它，两者各自计时、互不侵占。
+Private mScanElapsedMs As Double
+Private mScanSegmentStart As Double
+Private mScanSegmentDepth As Long
 Private mScanRoundStarted As Boolean
 ' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
 Private mForcedScanBudgetExpired As Boolean
@@ -61,14 +65,16 @@ Private mForcedScanBudgetExpired As Boolean
 ' 一轮校对开始时由 modDeviceExpiryRefresh.InitializeDeviceRefreshRound 调用一次，
 ' 与整轮查询预算同时起算、各自计时。强制耗尽夹具跨轮保留，不在这里清除。
 Public Sub InitializeCalibrationScanRound()
-    mScanRoundStarted = False
-    EnsureScanRoundClock
+    mScanElapsedMs = 0#
+    mScanSegmentStart = 0#
+    mScanSegmentDepth = 0
+    mScanRoundStarted = True
 End Sub
 
 ' 扫描预算按“轮”计，不按“趟”计：一轮校对会对每个区段各跑一遍设备刷新扫描和
 ' 有效期校验扫描，各自重新计时会让总扫描时间随区段数线性放大，预算就形同虚设。
 ' 与整轮查询预算相互独立：查询预算耗尽时扫描仍须继续，否则同轮已缓存的结果用不上；
-' 反过来查询花掉的时间也不算进扫描预算（见 GetCalibrationScanElapsedMs）。
+' 反过来查询花掉的时间以及样车读取、写回等其他校对操作耗时也不算进扫描预算。
 Public Function IsCalibrationScanBudgetExpired() As Boolean
     If mForcedScanBudgetExpired Then
         IsCalibrationScanBudgetExpired = True
@@ -79,21 +85,45 @@ Public Function IsCalibrationScanBudgetExpired() As Boolean
         (GetCalibrationScanElapsedMs() >= RECORD_CALIBRATION_SCAN_BUDGET_MS)
 End Function
 
-' 本轮已用的扫描时间（毫秒）：墙钟耗时扣掉花在查询上的那一部分。
-' 两者共用一段墙钟时，一次慢查询会把扫描预算一并吃光：扫描随即在第一个单元格
-' 就判超时，headerCount 停在 0，于是“没来得及扫到有效期表头”被写成
-' “记录单里没有有效期字段”——记录单里明明有那一列，这是假阴性。
+' 本轮已用的扫描时间（毫秒）：仅累计记录单单元格扫描耗时。
 Public Function GetCalibrationScanElapsedMs() As Long
+    Dim totalMs As Double
+
+    totalMs = mScanElapsedMs
+    If mScanSegmentDepth > 0 Then
+        totalMs = totalMs + ElapsedMsSince(mScanSegmentStart)
+    End If
+    If totalMs < 0 Then totalMs = 0
+    GetCalibrationScanElapsedMs = CLng(totalMs)
+End Function
+
+' 开始扫描计时段，嵌套调用按最外层计时
+Public Sub BeginCalibrationScanSegment()
+    If mScanSegmentDepth = 0 Then mScanSegmentStart = Timer
+    mScanSegmentDepth = mScanSegmentDepth + 1
+End Sub
+
+' 结束当前扫描计时段，把耗时累计进整轮扫描预算
+Public Sub EndCalibrationScanSegment()
+    If mScanSegmentDepth = 0 Then Exit Sub
+
+    mScanSegmentDepth = mScanSegmentDepth - 1
+    If mScanSegmentDepth > 0 Then Exit Sub
+
+    mScanElapsedMs = mScanElapsedMs + ElapsedMsSince(mScanSegmentStart)
+End Sub
+
+' 当前是否处在扫描计时段内
+Public Function IsCalibrationScanSegmentOpen() As Boolean
+    IsCalibrationScanSegmentOpen = (mScanSegmentDepth > 0)
+End Function
+
+Private Function ElapsedMsSince(ByVal startTick As Double) As Double
     Dim elapsedSec As Double
-    Dim scanMs As Double
 
-    EnsureScanRoundClock
-    elapsedSec = Timer - mScanRoundStartTime
+    elapsedSec = Timer - startTick
     If elapsedSec < 0 Then elapsedSec = elapsedSec + 86400# ' 跨午夜
-
-    scanMs = elapsedSec * 1000# - CDbl(modQueryAdapter.GetRoundElapsedMs())
-    If scanMs < 0 Then scanMs = 0
-    GetCalibrationScanElapsedMs = CLng(scanMs)
+    ElapsedMsSince = elapsedSec * 1000#
 End Function
 
 ' 受控夹具：把本轮扫描预算强制判为已耗尽，供自测复现“扫描未完成”的结果登记。
@@ -108,7 +138,6 @@ End Sub
 
 Public Sub EnsureScanRoundClock()
     If mScanRoundStarted Then Exit Sub
-    mScanRoundStartTime = Timer
     mScanRoundStarted = True
 End Sub
 
@@ -139,10 +168,14 @@ Public Sub ResolveCalibrationScanWindow( _
     windowTruncated = False
     Set seen = CreateObject("Scripting.Dictionary")
 
+    BeginCalibrationScanSegment
+    On Error GoTo WindowFailed
+
     For r = headerCell.Row + 1 To sectionEndRow
         For c = firstCol To lastCol
             If IsCalibrationScanBudgetExpired() Then
                 scanTimedOut = True
+                EndCalibrationScanSegment
                 Exit Sub
             End If
             Set valueCell = ws.Cells(r, c)
@@ -169,6 +202,12 @@ BoundaryFound:
     scanLastRow = headerCell.Row + RECORD_CALIBRATION_SCAN_DOWN_ROWS
     windowTruncated = (lastEquipmentRow > scanLastRow)
     If lastEquipmentRow < scanLastRow Then scanLastRow = lastEquipmentRow
+    EndCalibrationScanSegment
+    Exit Sub
+
+WindowFailed:
+    EndCalibrationScanSegment
+    Err.Raise Err.Number, Err.Source, Err.Description
 End Sub
 
 ' ---- 设备表边界的“下一张表”标签（不是有效期表头识别口径）----
@@ -938,6 +977,9 @@ Public Function ScanRecordSectionValidityCandidates( _
     If sectionRange Is Nothing Then Exit Function
     sectionLastCol = sectionRange.Column + sectionRange.Columns.Count - 1
 
+    BeginCalibrationScanSegment
+    On Error GoTo ScanFailed
+
     Set scanEvents = New Collection
     Set seenHeaders = CreateObject("Scripting.Dictionary")
     seenHeaders.CompareMode = vbTextCompare
@@ -976,11 +1018,18 @@ Public Function ScanRecordSectionValidityCandidates( _
         End If
     Next currentCell
 
+    EndCalibrationScanSegment
+
     Set result = CreateObject("Scripting.Dictionary")
     result.Add "Complete", scanComplete
     result.Add "HeaderCount", headerCount
     result.Add "Events", scanEvents
     Set ScanRecordSectionValidityCandidates = result
+    Exit Function
+
+ScanFailed:
+    EndCalibrationScanSegment
+    Err.Raise Err.Number, Err.Source, Err.Description
 End Function
 
 ' 单个有效期表头的窗口内遍历（议题 04 迁自报告核心原有的逐表头遍历）：

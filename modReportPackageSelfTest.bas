@@ -23,6 +23,13 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim collisionResult As Object
     Dim deliveryWorkbook As Workbook
     Dim deliveryResult As Object
+    Dim mockOfficeState As Object
+    Dim mockRestoreFailure As String
+    Dim combinedFailureDetail As String
+    Dim recoveryTestResult As Object
+    Dim logSheetBefore As Worksheet
+    Dim lastLogStatus As String
+    Dim lastRowIndex As Long
     Dim originalScreenUpdating As Boolean
     Dim originalStatusBar As Variant
     Dim failureNumber As Long
@@ -172,6 +179,51 @@ Public Function RunReportPackageSeamSelfTests() As String
         "Excel ScreenUpdating must be restored after the Office safety round trip."
     AssertEqual CStr(originalStatusBar), CStr(Application.StatusBar), _
         "Excel StatusBar must be restored after the Office safety round trip."
+
+    Set mockOfficeState = modOfficeSafety.CaptureExcelState()
+    mockOfficeState("AutomationSecurity") = 0
+    mockOfficeState("Calculation") = "INVALID"
+    mockRestoreFailure = vbNullString
+    On Error Resume Next
+    Err.Clear
+    modOfficeSafety.RestoreExcelState mockOfficeState
+    If Err.Number <> 0 Then mockRestoreFailure = Err.Description
+    On Error GoTo TestFailed
+
+    AssertTrue mockRestoreFailure <> vbNullString, _
+        "Corrupted office state must cause RestoreExcelState to report a restore failure."
+    AssertTrue InStr(1, mockRestoreFailure, "Calculation", vbTextCompare) > 0, _
+        "Restore failure description must identify Calculation as unrestored."
+
+    combinedFailureDetail = "1004 - Main calculation error; " & mockRestoreFailure
+    Set recoveryTestResult = modReportPackage.StartReportPackage(fixtureWorkbook, "BATCH")
+    modReportPackage.MarkReportPackageFailed recoveryTestResult, _
+        "BATCH_EXECUTION_FAILURE", combinedFailureDetail
+
+    AssertEqual "FAILED_RECOVERABLE", CStr(recoveryTestResult("Status")), _
+        "Package with recovery failure must expose FAILED_RECOVERABLE."
+    AssertTrue InStr(1, CStr(recoveryTestResult("Detail")), "Main calculation error") > 0, _
+        "Package detail must retain the primary execution error."
+    AssertTrue InStr(1, CStr(recoveryTestResult("Detail")), "Calculation") > 0, _
+        "Package detail must record the secondary recovery failure."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        fixtureWorkbook, CStr(recoveryTestResult("BatchId")), "FAILED_RECOVERABLE"), _
+        "Package log row must record the recovery failure alongside the primary error."
+
+    ' 验证旧出具兼容入口：ExportNumberedPdfReports 必须转入报告包模块并记录日志 (ADR-0001)
+    modEmissionReportCore.ExportNumberedPdfReports
+    Set logSheetBefore = Nothing
+    On Error Resume Next
+    Set logSheetBefore = ThisWorkbook.Worksheets(modReportPackage.ReportPackageLogSheetName())
+    On Error GoTo TestFailed
+    AssertTrue Not logSheetBefore Is Nothing, _
+        "Calling ExportNumberedPdfReports must create the report package log sheet."
+    lastRowIndex = logSheetBefore.Cells(logSheetBefore.Rows.Count, "A").End(xlUp).Row
+    AssertTrue lastRowIndex >= 2, _
+        "ExportNumberedPdfReports must append at least one log row to the report package log."
+    lastLogStatus = CStr(logSheetBefore.Cells(lastRowIndex, "D").Value2)
+    AssertEqual "BLOCKED", lastLogStatus, _
+        "ExportNumberedPdfReports on unsaved workbook must be handled by report package seam with BLOCKED status."
 
     Set energyParameterWorkbook = CreateEnergyParameterFixture
     AssertEqual "67/13000/251", _

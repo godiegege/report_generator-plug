@@ -243,6 +243,7 @@ Private mPdfConfigCache As Object
 Private mRecordFormPageSetupKey As String
 Private mReportProofreadChangeTracker As clsReportProofreadChangeTracker
 Private mWritingProofreadingResults As Boolean
+Private mProofOutputRangeCache As Object
 Private mProofreadingSessionRefreshByWorkbook As Object
 Private mPendingCustomLinksPackage As Object
 Private Const REPORT_DATA_CHANGED_MARKER As String = "__ReportDataChangedAt"
@@ -2088,8 +2089,13 @@ Private Function CheckFormulaErrors( _
     Dim errSrc As String
     Dim errDesc As String
 
+    Dim createdOutputRangeCache As Boolean
     On Error GoTo CheckFailed
     Set mPdfConfigCache = CreateObject("Scripting.Dictionary")
+    If mProofOutputRangeCache Is Nothing Then
+        Set mProofOutputRangeCache = CreateObject("Scripting.Dictionary")
+        createdOutputRangeCache = True
+    End If
     PrepopulatePdfConfigCache wb
 
     For Each ws In wb.Worksheets
@@ -2155,6 +2161,7 @@ NextFormulaErrorCell:
     Next ws
 
     Set mPdfConfigCache = Nothing
+    If createdOutputRangeCache Then Set mProofOutputRangeCache = Nothing
     CheckFormulaErrors = countAll
     Exit Function
 
@@ -2163,6 +2170,7 @@ CheckFailed:
     errSrc = Err.Source
     errDesc = Err.Description
     Set mPdfConfigCache = Nothing
+    If createdOutputRangeCache Then Set mProofOutputRangeCache = Nothing
     On Error GoTo 0
     Err.Raise errNum, errSrc, errDesc
 End Function
@@ -7890,6 +7898,8 @@ Public Sub RunReportProofreading( _
 
     On Error GoTo ProofreadingFailed
     mWritingProofreadingResults = True
+    Set mProofOutputRangeCache = CreateObject("Scripting.Dictionary")
+    modEquipmentTableScan.BeginRoundPrintableRangeCache
 
     issueLog = vbNullString
     issueCount = 0
@@ -8101,6 +8111,8 @@ NextConfigRow:
 CleanExit:
     modQueryAdapter.EndControlledWritebackFixture
     modQueryAdapter.ClearCredentialCache
+    Set mProofOutputRangeCache = Nothing
+    modEquipmentTableScan.EndRoundPrintableRangeCache
     mWritingProofreadingResults = False
     Exit Sub
 
@@ -8109,6 +8121,8 @@ ProofreadingFailed:
     failureDescription = Err.Description
     modQueryAdapter.EndControlledWritebackFixture
     modQueryAdapter.ClearCredentialCache
+    Set mProofOutputRangeCache = Nothing
+    modEquipmentTableScan.EndRoundPrintableRangeCache
     mWritingProofreadingResults = False
     Err.Raise failureNumber, "RunReportProofreading", failureDescription
 End Sub
@@ -16980,10 +16994,21 @@ Private Function GetReportOutputRangeIgnoringVisibility( _
 
     Dim printAreaText As String
     Dim outputRange As Range
+    Dim cacheKey As String
 
     On Error GoTo InvalidOutputRange
 
     If ws Is Nothing Then Exit Function
+
+    If Not mProofOutputRangeCache Is Nothing Then
+        cacheKey = CStr(ObjPtr(ws))
+        If mProofOutputRangeCache.Exists(cacheKey) Then
+            If IsObject(mProofOutputRangeCache(cacheKey)) Then
+                Set GetReportOutputRangeIgnoringVisibility = mProofOutputRangeCache(cacheKey)
+            End If
+            Exit Function
+        End If
+    End If
 
     printAreaText = Trim$(ws.PageSetup.PrintArea)
     If printAreaText <> vbNullString Then
@@ -16993,12 +17018,27 @@ Private Function GetReportOutputRangeIgnoringVisibility( _
     ' When no explicit PrintArea is configured, Excel prints the used range.
     ' Treat that as the effective Page Layout output area.
     If outputRange Is Nothing Then Set outputRange = ws.UsedRange
-    If outputRange Is Nothing Then Exit Function
+    If outputRange Is Nothing Then
+        If Not mProofOutputRangeCache Is Nothing Then
+            mProofOutputRangeCache.Add cacheKey, False
+        End If
+        Exit Function
+    End If
 
+    If Not mProofOutputRangeCache Is Nothing Then
+        mProofOutputRangeCache.Add cacheKey, outputRange
+    End If
     Set GetReportOutputRangeIgnoringVisibility = outputRange
     Exit Function
 
 InvalidOutputRange:
+    If Not mProofOutputRangeCache Is Nothing Then
+        If cacheKey <> vbNullString Then
+            If Not mProofOutputRangeCache.Exists(cacheKey) Then
+                mProofOutputRangeCache.Add cacheKey, False
+            End If
+        End If
+    End If
     Set GetReportOutputRangeIgnoringVisibility = Nothing
 End Function
 

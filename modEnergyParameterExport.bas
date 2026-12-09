@@ -252,9 +252,15 @@ Public Function ExportEnergyParameterDocument( _
     Dim col2Texts As Object
     Dim col3Texts As Object
     Dim tableIndexed As Boolean
+    Dim tableIsRectangular As Boolean
+    Dim tableLazyCells As Boolean
+    Dim tableUniformColor As Long
+    Dim tableKnownNonRed As Boolean
     Dim hasBulkTexts As Boolean
     Dim hasKnownCol2Text As Boolean
     Dim knownCol2Text As String
+    Dim col2WriteOk As Boolean
+    Dim cleanCol2Candidate As String
     Dim col3BlankFast As Boolean
     Dim failureNumber As Long
     Dim failureText As String
@@ -332,6 +338,10 @@ Public Function ExportEnergyParameterDocument( _
 
     For Each tbl In wordDoc.Tables
         tableTouched = False
+        tableIsRectangular = False
+        tableLazyCells = False
+        tableUniformColor = WD_COLOR_UNDEFINED
+        tableKnownNonRed = False
         originalColumnWidths = Empty
         Set col1Cells = Nothing
         Set col2Cells = Nothing
@@ -349,7 +359,7 @@ Public Function ExportEnergyParameterDocument( _
             tbl, docHasFields, col1Cells, col2Cells, col3Cells, _
             col1Texts, col2Texts, col3Texts, rowCount, hasBulkTexts, _
             tableFieldHiddenCount, tableHasNonFormText, tableFieldCount, _
-            tableFieldsHiddenOk)
+            tableFieldsHiddenOk, tableIsRectangular, tableLazyCells)
 
         totalTableFieldsVisited = totalTableFieldsVisited + tableFieldCount
         If tableHasNonFormText Then docHasNonFormTextBodyFields = True
@@ -360,7 +370,15 @@ Public Function ExportEnergyParameterDocument( _
             tableFieldsHiddenOk And (tableFieldCount = tableFieldHiddenCount))
 
         If tableIndexed Then
-            If col3Cells.Count = 0 Then
+            If tableLazyCells And hasBulkTexts Then
+                If col3Texts.Count = 0 Then
+                    skipThirdColumn = True
+                ElseIf IsThirdColumnRemarkHeaderFromTexts(col3Texts) Then
+                    skipThirdColumn = True
+                Else
+                    skipThirdColumn = Not HasAnyBlankColumnText(col3Texts, rowCount)
+                End If
+            ElseIf col3Cells.Count = 0 Then
                 skipThirdColumn = True
             ElseIf hasBulkTexts Then
                 skipThirdColumn = IsThirdColumnRemarkHeaderFromTexts(col3Texts)
@@ -408,7 +426,7 @@ Public Function ExportEnergyParameterDocument( _
 
                     ' Unrecognised rows and unrelated Word tables are left intact.
                     If mapped Then
-                        If tableIndexed Then
+                        If tableIndexed And Not tableLazyCells Then
                             If col2Cells.Exists(rowIndex) Then Set valueCell2 = col2Cells(rowIndex)
                         Else
                             Call TryGetWordTableCell(tbl, rowIndex, 2, valueCell2)
@@ -416,8 +434,18 @@ Public Function ExportEnergyParameterDocument( _
 
                         If Not valueCell2 Is Nothing Then
                             If Not tableTouched Then
-                                originalColumnWidths = CaptureTableColumnWidths(tbl)
+                                originalColumnWidths = CaptureTableColumnWidths( _
+                                    tbl, IIf(tableIndexed, tableIsRectangular, True))
                                 LockWordTableLayout tbl
+                                If tableIndexed And tableIsRectangular Then
+                                    tableUniformColor = GetUniformRangeFontColor(tbl.Range)
+                                    tableKnownNonRed = _
+                                        (tableUniformColor <> WD_COLOR_UNDEFINED And _
+                                         tableUniformColor <> WD_COLOR_RED)
+                                Else
+                                    tableUniformColor = WD_COLOR_UNDEFINED
+                                    tableKnownNonRed = False
+                                End If
                                 tableTouched = True
                             End If
 
@@ -428,9 +456,24 @@ Public Function ExportEnergyParameterDocument( _
                                 knownCol2Text = vbNullString
                             End If
 
-                            If TrySetWordCellText( _
-                                valueCell2, valueText, highlightRed, cellWriteWarning, _
-                                docHasContentControls, hasKnownCol2Text, knownCol2Text) Then
+                            col2WriteOk = False
+                            If hasKnownCol2Text And Not docHasContentControls And _
+                               tableKnownNonRed And Not highlightRed And _
+                               knownCol2Text <> vbNullString Then
+                                cleanCol2Candidate = SanitizeWordCellValueText(valueText)
+                                If StrComp(knownCol2Text, cleanCol2Candidate, vbBinaryCompare) = 0 Then
+                                    col2WriteOk = True
+                                End If
+                            End If
+
+                            If Not col2WriteOk Then
+                                col2WriteOk = TrySetWordCellText( _
+                                    valueCell2, valueText, highlightRed, cellWriteWarning, _
+                                    docHasContentControls, hasKnownCol2Text, knownCol2Text, _
+                                    tableKnownNonRed)
+                            End If
+
+                            If col2WriteOk Then
 
                                 If issueText <> vbNullString Then
                                     errorCount = errorCount + 1
@@ -458,7 +501,14 @@ Public Function ExportEnergyParameterDocument( _
                             If Not skipThirdColumn Then
                                 If tableIndexed And hasBulkTexts Then
                                     col3BlankFast = False
-                                    If col3Cells.Exists(rowIndex) Then
+                                    If tableLazyCells Then
+                                        If col3Texts.Exists(rowIndex) Then
+                                            col3BlankFast = (TrimParameterText(CleanWordCellText(CStr(col3Texts(rowIndex)))) = vbNullString)
+                                        End If
+                                        If col3BlankFast Then
+                                            Call TryGetWordTableCell(tbl, rowIndex, 3, valueCell3)
+                                        End If
+                                    ElseIf col3Cells.Exists(rowIndex) Then
                                         If col3Texts.Exists(rowIndex) Then
                                             col3BlankFast = (TrimParameterText(CleanWordCellText(CStr(col3Texts(rowIndex)))) = vbNullString)
                                         Else
@@ -466,21 +516,24 @@ Public Function ExportEnergyParameterDocument( _
                                         End If
                                         If col3BlankFast Then
                                             Set valueCell3 = col3Cells(rowIndex)
-                                            If Not TrySetWordCellText( _
-                                                valueCell3, valueText, highlightRed, cellWriteWarning, _
-                                                docHasContentControls, True, vbNullString) Then
+                                        End If
+                                    End If
+                                    If col3BlankFast And Not valueCell3 Is Nothing Then
+                                        If Not TrySetWordCellText( _
+                                            valueCell3, valueText, highlightRed, cellWriteWarning, _
+                                            docHasContentControls, True, vbNullString, _
+                                            tableKnownNonRed) Then
 
-                                                structureErrorCount = structureErrorCount + 1
-                                                If structureErrorCount <= 10 Then
-                                                    AppendLine structureErrorList, _
-                                                        rawLabelText & " (Col3)" & U("FF1A") & _
-                                                        cellWriteWarning
-                                                End If
+                                            structureErrorCount = structureErrorCount + 1
+                                            If structureErrorCount <= 10 Then
+                                                AppendLine structureErrorList, _
+                                                    rawLabelText & " (Col3)" & U("FF1A") & _
+                                                    cellWriteWarning
                                             End If
                                         End If
                                     End If
                                 Else
-                                    If tableIndexed Then
+                                    If tableIndexed And Not tableLazyCells Then
                                         If col3Cells.Exists(rowIndex) Then Set valueCell3 = col3Cells(rowIndex)
                                     Else
                                         Call TryGetWordTableCell(tbl, rowIndex, 3, valueCell3)
@@ -490,7 +543,8 @@ Public Function ExportEnergyParameterDocument( _
                                         If ShouldWriteThirdValueCell(valueCell3) Then
                                             If Not TrySetWordCellText( _
                                                 valueCell3, valueText, highlightRed, cellWriteWarning, _
-                                                docHasContentControls) Then
+                                                docHasContentControls, False, vbNullString, _
+                                                tableKnownNonRed) Then
 
                                                 structureErrorCount = structureErrorCount + 1
                                                 If structureErrorCount <= 10 Then
@@ -580,10 +634,13 @@ Public Function ExportEnergyParameterDocument( _
         FinalizeWordSessionAfterSave wordApp, wordDoc, createdWord, _
             True, maintenanceWarning
     Else
+        ' Close the saved document before restoring Pagination/Spellcheck options
+        ' so Word does not synchronously repaginate and spellcheck a doc being discarded.
+        CloseWordDocumentQuietly wordDoc, maintenanceWarning
+        Set wordDoc = Nothing
         RestoreWordPersistentOptions wordApp, wordOptionsCaptured, _
             oldWordPagination, oldWordCheckSpelling, oldWordCheckGrammar, maintenanceWarning
-        FinalizeWordSessionAfterSave wordApp, wordDoc, createdWord, _
-            False, maintenanceWarning
+        QuitWordApplicationQuietly wordApp, createdWord, maintenanceWarning
         If Not createdWord Then
             RestoreWordApplicationState wordApp, wordStateCaptured, _
                 oldWordDisplayAlerts, oldWordScreenUpdating, maintenanceWarning, _
@@ -624,9 +681,11 @@ ErrorHandler:
         failureText = failureText & U("FF1B") & restoreFailureText
     End If
 
+    CloseWordDocumentQuietly wordDoc, maintenanceWarning
+    Set wordDoc = Nothing
     RestoreWordPersistentOptions wordApp, wordOptionsCaptured, _
         oldWordPagination, oldWordCheckSpelling, oldWordCheckGrammar, maintenanceWarning
-    FinalizeWordSessionAfterSave wordApp, wordDoc, createdWord, False, maintenanceWarning
+    QuitWordApplicationQuietly wordApp, createdWord, maintenanceWarning
     If (Not createdWord) And (Not wordApp Is Nothing) Then
         RestoreWordApplicationState wordApp, wordStateCaptured, _
             oldWordDisplayAlerts, oldWordScreenUpdating, maintenanceWarning, _
@@ -744,6 +803,55 @@ Private Sub RestoreWordApplicationState( _
     On Error GoTo 0
 End Sub
 
+Private Sub CloseWordDocumentQuietly( _
+    ByVal wordDoc As Object, _
+    ByRef warningLog As String)
+
+    Dim errNum As Long
+    Dim errDesc As String
+
+    If wordDoc Is Nothing Then Exit Sub
+
+    On Error Resume Next
+    Err.Clear
+    wordDoc.Close False
+    If Err.Number <> 0 Then
+        errNum = Err.Number
+        errDesc = Err.Description
+        Err.Clear
+        AppendLine warningLog, _
+            U("5173,95ED,0057,006F,0072,0064,6587,6863,5931,8D25,FF1A") & _
+            CStr(errNum) & " - " & errDesc
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
+Private Sub QuitWordApplicationQuietly( _
+    ByVal wordApp As Object, _
+    ByVal createdWord As Boolean, _
+    ByRef warningLog As String)
+
+    Dim errNum As Long
+    Dim errDesc As String
+
+    If (Not createdWord) Or (wordApp Is Nothing) Then Exit Sub
+
+    On Error Resume Next
+    Err.Clear
+    wordApp.Quit
+    If Err.Number <> 0 Then
+        errNum = Err.Number
+        errDesc = Err.Description
+        Err.Clear
+        AppendLine warningLog, _
+            U("9000,51FA,0057,006F,0072,0064,8FDB,7A0B,5931,8D25,FF1A") & _
+            CStr(errNum) & " - " & errDesc
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
 Private Sub FinalizeWordSessionAfterSave( _
     ByVal wordApp As Object, _
     ByVal wordDoc As Object, _
@@ -781,30 +889,8 @@ Private Sub FinalizeWordSessionAfterSave( _
             End If
         End If
     Else
-        If Not wordDoc Is Nothing Then
-            Err.Clear
-            wordDoc.Close False
-            If Err.Number <> 0 Then
-                errNum = Err.Number
-                errDesc = Err.Description
-                Err.Clear
-                AppendLine warningLog, _
-                    U("5173,95ED,0057,006F,0072,0064,6587,6863,5931,8D25,FF1A") & _
-                    CStr(errNum) & " - " & errDesc
-            End If
-        End If
-        If createdWord And Not wordApp Is Nothing Then
-            Err.Clear
-            wordApp.Quit
-            If Err.Number <> 0 Then
-                errNum = Err.Number
-                errDesc = Err.Description
-                Err.Clear
-                AppendLine warningLog, _
-                    U("9000,51FA,0057,006F,0072,0064,8FDB,7A0B,5931,8D25,FF1A") & _
-                    CStr(errNum) & " - " & errDesc
-            End If
-        End If
+        CloseWordDocumentQuietly wordDoc, warningLog
+        QuitWordApplicationQuietly wordApp, createdWord, warningLog
     End If
     Err.Clear
     On Error GoTo 0
@@ -1239,11 +1325,61 @@ BulkFailed:
     TryPopulateBulkTableTexts = False
 End Function
 
-' Indexes a non-nested Word table in one linear pass over wordTable.Range.Cells without
-' calling Range.Information() (which forces full synchronous Word pagination).
+Private Function SafeWordRangeFirstColumnIndex(ByVal targetRange As Object) As Long
+    Dim cellCount As Long
+
+    SafeWordRangeFirstColumnIndex = -1
+    On Error Resume Next
+    Err.Clear
+    cellCount = CLng(targetRange.Cells.Count)
+    If Err.Number = 0 And cellCount > 0 Then
+        SafeWordRangeFirstColumnIndex = CLng(targetRange.Cells(1).ColumnIndex)
+        If Err.Number <> 0 Then SafeWordRangeFirstColumnIndex = -1
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Function HasAnyBlankColumnText( _
+    ByVal colTexts As Object, _
+    ByVal maxRow As Long) As Boolean
+
+    Dim r As Long
+
+    If colTexts Is Nothing Then
+        HasAnyBlankColumnText = True
+        Exit Function
+    End If
+
+    For r = 1 To maxRow
+        If Not colTexts.Exists(r) Then
+            HasAnyBlankColumnText = True
+            Exit Function
+        End If
+        If TrimParameterText(CleanWordCellText(CStr(colTexts(r)))) = vbNullString Then
+            HasAnyBlankColumnText = True
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Function GetUniformRangeFontColor(ByVal targetRange As Object) As Long
+    GetUniformRangeFontColor = WD_COLOR_UNDEFINED
+    On Error Resume Next
+    Err.Clear
+    GetUniformRangeFontColor = CLng(targetRange.Font.Color)
+    If Err.Number <> 0 Then
+        GetUniformRangeFontColor = WD_COLOR_UNDEFINED
+        Err.Clear
+    End If
+    On Error GoTo 0
+End Function
+
+' Indexes a non-nested Word table without calling Range.Information() (which forces full
+' synchronous Word pagination). On rectangular unmerged tables (Rows.Count * Columns.Count
+' = Range.Cells.Count), builds coordinates in memory, hides column-1 FORMTEXT fields via
+' field.Result.Cells(1).ColumnIndex, and bulk-reads texts without enumerating Range.Cells.
 ' Rejects tables with nested sub-tables so callers fall back to outer TryGetWordTableCell.
-' Hides column-1 FORMTEXT fields via integer Range.Start/End interval checks and bulk-reads
-' clean cell texts via single-token guided parsing.
 Private Function IndexWordTableFast( _
     ByVal wordTable As Object, _
     ByVal docHasFields As Boolean, _
@@ -1258,7 +1394,9 @@ Private Function IndexWordTableFast( _
     ByRef hiddenFieldCount As Long, _
     ByRef hasNonFormTextFields As Boolean, _
     Optional ByRef outTableFieldCount As Long = 0, _
-    Optional ByRef outFieldsHiddenOk As Boolean = False) As Boolean
+    Optional ByRef outFieldsHiddenOk As Boolean = False, _
+    Optional ByRef outTableIsRectangular As Boolean = False, _
+    Optional ByRef outUseLazyCells As Boolean = False) As Boolean
 
     Dim tableFieldCount As Long
     Dim oneCell As Object
@@ -1266,6 +1404,8 @@ Private Function IndexWordTableFast( _
     Dim fieldRes As Object
     Dim rIdx As Long
     Dim cIdx As Long
+    Dim colCount As Long
+    Dim actualCellsCount As Long
     Dim cellRows() As Long
     Dim cellCols() As Long
     Dim cellCap As Long
@@ -1278,6 +1418,7 @@ Private Function IndexWordTableFast( _
     Dim c1Cap As Long
     Dim fieldItem As Object
     Dim fPos As Long
+    Dim fieldColIdx As Long
     Dim k As Long
     Dim inCol1 As Boolean
     Dim prevRow As Long
@@ -1289,6 +1430,8 @@ Private Function IndexWordTableFast( _
     hasNonFormTextFields = False
     outTableFieldCount = 0
     outFieldsHiddenOk = False
+    outTableIsRectangular = False
+    outUseLazyCells = False
     Set col1Cells = CreateObject("Scripting.Dictionary")
     Set col2Cells = CreateObject("Scripting.Dictionary")
     Set col3Cells = CreateObject("Scripting.Dictionary")
@@ -1304,6 +1447,85 @@ Private Function IndexWordTableFast( _
     If docHasFields Then
         tableFieldCount = CLng(wordTable.Range.Fields.Count)
     End If
+
+    On Error GoTo RectangularFallback
+    maxRow = CLng(wordTable.Rows.Count)
+    colCount = CLng(wordTable.Columns.Count)
+    actualCellsCount = CLng(wordTable.Range.Cells.Count)
+    If maxRow > 0 And colCount > 0 And _
+       CDbl(actualCellsCount) = CDbl(maxRow) * CDbl(colCount) Then
+        ' Verify every column exists unmerged/unsplit with exact length maxRow
+        ' (Word throws 5992 on horizontal merges/splits, and returns < maxRow on vMerge).
+        For cIdx = 1 To colCount
+            If CLng(wordTable.Columns(cIdx).Cells.Count) <> maxRow Then
+                GoTo RectangularFallback
+            End If
+        Next cIdx
+
+        outTableIsRectangular = True
+        totalCells = actualCellsCount
+        ReDim rowCounts(1 To maxRow)
+        ReDim cellRows(1 To totalCells)
+        ReDim cellCols(1 To totalCells)
+        k = 0
+        For rIdx = 1 To maxRow
+            rowCounts(rIdx) = colCount
+            For cIdx = 1 To colCount
+                k = k + 1
+                cellRows(k) = rIdx
+                cellCols(k) = cIdx
+            Next cIdx
+        Next rIdx
+
+        If tableFieldCount > 0 Then
+            For Each fieldItem In wordTable.Range.Fields
+                If CLng(fieldItem.Type) = WD_FIELD_FORM_TEXT_INPUT Then
+                    Set fieldRes = fieldItem.Result
+                    fieldColIdx = SafeWordRangeFirstColumnIndex(fieldRes)
+                    If fieldColIdx < 0 Then GoTo RectangularFallback
+                    If fieldColIdx = 1 Then
+                        fieldRes.Font.Hidden = True
+                        hiddenFieldCount = hiddenFieldCount + 1
+                    End If
+                Else
+                    hasNonFormTextFields = True
+                End If
+            Next fieldItem
+        End If
+
+        hasBulkTexts = TryPopulateBulkTableTexts( _
+            wordTable, maxRow, totalCells, rowCounts, cellRows, cellCols, _
+            col1Texts, col2Texts, col3Texts)
+
+        If hasBulkTexts Then
+            outUseLazyCells = True
+            outTableFieldCount = tableFieldCount
+            outFieldsHiddenOk = True
+            IndexWordTableFast = True
+            Exit Function
+        End If
+    End If
+
+RectangularFallback:
+    Err.Clear
+    On Error GoTo IndexFailed
+    maxRow = 0
+    totalCells = 0
+    cellCap = 0
+    rowCap = 0
+    c1Count = 0
+    c1Cap = 0
+    hiddenFieldCount = 0
+    hasNonFormTextFields = False
+    hasBulkTexts = False
+    outTableIsRectangular = False
+    outUseLazyCells = False
+    col1Cells.RemoveAll
+    col2Cells.RemoveAll
+    col3Cells.RemoveAll
+    col1Texts.RemoveAll
+    col2Texts.RemoveAll
+    col3Texts.RemoveAll
 
     rowsMonotonic = True
     prevRow = 0
@@ -1389,6 +1611,8 @@ IndexFailed:
     hasBulkTexts = False
     outTableFieldCount = 0
     outFieldsHiddenOk = False
+    outTableIsRectangular = False
+    outUseLazyCells = False
     Set col1Cells = Nothing
     Set col2Cells = Nothing
     Set col3Cells = Nothing
@@ -4104,12 +4328,13 @@ Private Function TrySetWordCellText( _
     ByRef warningText As String, _
     Optional ByVal checkContentControls As Boolean = True, _
     Optional ByVal hasKnownExistingText As Boolean = False, _
-    Optional ByVal knownExistingText As String = vbNullString) As Boolean
+    Optional ByVal knownExistingText As String = vbNullString, _
+    Optional ByVal knownNonRedFontColor As Boolean = False) As Boolean
 
     warningText = vbNullString
     On Error GoTo CellWriteFailed
     SetWordCellText wordCell, valueText, highlightRed, checkContentControls, _
-        hasKnownExistingText, knownExistingText
+        hasKnownExistingText, knownExistingText, knownNonRedFontColor
     TrySetWordCellText = True
     Exit Function
 
@@ -4124,13 +4349,13 @@ Private Sub SetWordCellText( _
     Optional ByVal highlightRed As Boolean = False, _
     Optional ByVal checkContentControls As Boolean = True, _
     Optional ByVal hasKnownExistingText As Boolean = False, _
-    Optional ByVal knownExistingText As String = vbNullString)
+    Optional ByVal knownExistingText As String = vbNullString, _
+    Optional ByVal knownNonRedFontColor As Boolean = False)
 
     Dim rng As Object
-    Dim rngStart As Long
-    Dim rngEnd As Long
     Dim contentControl As Object
     Dim contentControlCount As Long
+    Dim targetFont As Object
     Dim existingColor As Long
     Dim existingText As String
     Dim textAlreadyMatches As Boolean
@@ -4153,15 +4378,9 @@ Private Sub SetWordCellText( _
     desiredColor = IIf(highlightRed, WD_COLOR_RED, WD_COLOR_AUTOMATIC)
 
     Set rng = wordCell.Range
-    rngStart = CLng(rng.Start)
-    rngEnd = CLng(rng.End)
-    If rngEnd > rngStart Then
-        rngEnd = rngEnd - 1
-        rng.End = rngEnd
-    End If
+    rng.MoveEnd 1, -1
 
     If Not checkContentControls And hasKnownExistingText And _
-       rngEnd > rngStart And _
        knownExistingText <> vbNullString And _
        StrComp(knownExistingText, cleanText, vbBinaryCompare) = 0 Then
         textAlreadyMatches = True
@@ -4292,16 +4511,18 @@ ContentControlWriteFailed:
             writeFailureDescription
     End If
 
-    existingColor = WD_COLOR_UNDEFINED
-    On Error Resume Next
-    existingColor = CLng(rng.Font.Color)
-    Err.Clear
-    On Error GoTo 0
+    If Not knownNonRedFontColor Then
+        existingColor = WD_COLOR_UNDEFINED
+        On Error Resume Next
+        existingColor = CLng(rng.Font.Color)
+        Err.Clear
+        On Error GoTo 0
+    End If
 
     If Not textAlreadyMatches Then
         If hasKnownExistingText Then
             existingText = knownExistingText
-        ElseIf rngEnd > rngStart Then
+        Else
             On Error Resume Next
             existingText = CStr(rng.Text)
             If Err.Number <> 0 Then
@@ -4313,41 +4534,70 @@ ContentControlWriteFailed:
 
         ' Assigning rng.Text in place preserves cell font and paragraph formatting;
         ' skipping unchanged text avoids unnecessary Word layout churn.
-        If rngEnd = rngStart Or StrComp(existingText, cleanText, vbBinaryCompare) <> 0 Then
+        If existingText = vbNullString Or _
+           StrComp(existingText, cleanText, vbBinaryCompare) <> 0 Then
             rng.Text = cleanText
         End If
     End If
 
-    On Error Resume Next
-    If highlightRed Then
-        If existingColor <> WD_COLOR_RED Then rng.Font.Color = WD_COLOR_RED
-    ElseIf existingColor = WD_COLOR_RED Or existingColor = WD_COLOR_UNDEFINED Then
-        rng.Font.Color = WD_COLOR_AUTOMATIC
+    If knownNonRedFontColor Then
+        If highlightRed Then
+            On Error Resume Next
+            rng.Font.Color = WD_COLOR_RED
+            Err.Clear
+            On Error GoTo 0
+        End If
+    Else
+        On Error Resume Next
+        If highlightRed Then
+            If existingColor <> WD_COLOR_RED Then
+                Set targetFont = rng.Font
+                targetFont.Color = WD_COLOR_RED
+            End If
+        ElseIf existingColor = WD_COLOR_RED Or existingColor = WD_COLOR_UNDEFINED Then
+            Set targetFont = rng.Font
+            targetFont.Color = WD_COLOR_AUTOMATIC
+        End If
+        Err.Clear
+        On Error GoTo 0
     End If
-    Err.Clear
-    On Error GoTo 0
 End Sub
 
-Private Function CaptureTableColumnWidths(ByVal wordTable As Object) As Variant
+Private Function CaptureTableColumnWidths( _
+    ByVal wordTable As Object, _
+    Optional ByVal tableIsRectangular As Boolean = True) As Variant
+
     Dim widths() As Single
     Dim i As Long
     Dim columnCount As Long
 
-    On Error Resume Next
-    columnCount = wordTable.Columns.Count
-    On Error GoTo 0
+    If Not tableIsRectangular Then
+        CaptureTableColumnWidths = Empty
+        Exit Function
+    End If
 
-    If columnCount <= 0 Then
+    On Error Resume Next
+    Err.Clear
+    columnCount = wordTable.Columns.Count
+    If Err.Number <> 0 Or columnCount <= 0 Then
+        Err.Clear
+        On Error GoTo 0
         CaptureTableColumnWidths = Empty
         Exit Function
     End If
 
     ReDim widths(1 To columnCount)
     For i = 1 To columnCount
-        On Error Resume Next
+        Err.Clear
         widths(i) = wordTable.Columns(i).Width
-        On Error GoTo 0
+        If Err.Number <> 0 Then
+            Err.Clear
+            On Error GoTo 0
+            CaptureTableColumnWidths = Empty
+            Exit Function
+        End If
     Next i
+    On Error GoTo 0
 
     CaptureTableColumnWidths = widths
 End Function

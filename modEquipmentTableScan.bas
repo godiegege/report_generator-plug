@@ -60,6 +60,8 @@ Private mScanSegmentStart As Double
 Private mScanSegmentDepth As Long
 ' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
 Private mForcedScanBudgetExpired As Boolean
+' 校对轮次内的打印范围缓存（仅在 BeginRoundPrintableRangeCache..EndRoundPrintableRangeCache 期间生效）
+Private mRoundPrintableRangeCache As Object
 
 Private Type ValiditySectionScanState
     Sheet As Worksheet
@@ -79,6 +81,14 @@ Public Sub InitializeCalibrationScanRound()
     mScanElapsedMs = 0#
     mScanSegmentStart = 0#
     mScanSegmentDepth = 0
+End Sub
+
+Public Sub BeginRoundPrintableRangeCache()
+    Set mRoundPrintableRangeCache = CreateObject("Scripting.Dictionary")
+End Sub
+
+Public Sub EndRoundPrintableRangeCache()
+    Set mRoundPrintableRangeCache = Nothing
 End Sub
 
 ' 扫描预算按“轮”计，不按“趟”计：一轮校对会对每个区段各跑一遍设备刷新扫描和
@@ -1443,9 +1453,20 @@ Public Function GetSectionPrintableRange(ByVal ws As Worksheet) As Range
 
     Dim printAreaText As String
     Dim outputRange As Range
+    Dim cacheKey As String
 
     If ws Is Nothing Then Exit Function
     If ws.Visible <> xlSheetVisible Then Exit Function
+
+    If Not mRoundPrintableRangeCache Is Nothing Then
+        cacheKey = CStr(ObjPtr(ws))
+        If mRoundPrintableRangeCache.Exists(cacheKey) Then
+            If IsObject(mRoundPrintableRangeCache(cacheKey)) Then
+                Set GetSectionPrintableRange = mRoundPrintableRangeCache(cacheKey)
+            End If
+            Exit Function
+        End If
+    End If
 
     On Error GoTo InvalidOutputRange
 
@@ -1456,11 +1477,24 @@ Public Function GetSectionPrintableRange(ByVal ws As Worksheet) As Range
 
     ' 未显式设置 PrintArea 时 Excel 打印 UsedRange，以此作为有效的页面布局输出范围。
     If outputRange Is Nothing Then Set outputRange = ws.UsedRange
-    If outputRange Is Nothing Then Exit Function
+    If outputRange Is Nothing Then
+        If Not mRoundPrintableRangeCache Is Nothing Then
+            mRoundPrintableRangeCache.Add cacheKey, False
+        End If
+        Exit Function
+    End If
+    If Not mRoundPrintableRangeCache Is Nothing Then
+        mRoundPrintableRangeCache.Add cacheKey, outputRange
+    End If
     Set GetSectionPrintableRange = outputRange
     Exit Function
 
 InvalidOutputRange:
+    If Not mRoundPrintableRangeCache Is Nothing Then
+        If Not mRoundPrintableRangeCache.Exists(cacheKey) Then
+            mRoundPrintableRangeCache.Add cacheKey, False
+        End If
+    End If
     Set GetSectionPrintableRange = Nothing
 End Function
 

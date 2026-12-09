@@ -23,13 +23,10 @@ Public Function RunReportPackageSeamSelfTests() As String
     Dim collisionResult As Object
     Dim deliveryWorkbook As Workbook
     Dim deliveryResult As Object
+    Dim realOfficeState As Object
     Dim mockOfficeState As Object
     Dim mockRestoreFailure As String
-    Dim combinedFailureDetail As String
-    Dim recoveryTestResult As Object
-    Dim logSheetBefore As Worksheet
-    Dim lastLogStatus As String
-    Dim lastRowIndex As Long
+    Dim packageTestResult As Object
     Dim originalScreenUpdating As Boolean
     Dim originalStatusBar As Variant
     Dim failureNumber As Long
@@ -59,6 +56,10 @@ Public Function RunReportPackageSeamSelfTests() As String
 
     AssertEqual "PASS", RunExternalWorkbookSourceParsingSelfTests(), _
         "External reference boundaries and escaped apostrophes must be preserved."
+    AssertEqual "PASS", RunPhotoReplacementSelfTests(), _
+        "Photo replacements must preserve the selected mode and retain old images on failure."
+    AssertEqual "PASS", RunCustomLinksWarningFlowSelfTests(), _
+        "Custom-links warning classification and confirmation flow must not cancel clean runs or double-run."
 
     AssertTrue Not modEmissionReportCore.IsZeroPdfOutputUnexpected( _
         fixtureWorkbook, 0), _
@@ -69,6 +70,8 @@ Public Function RunReportPackageSeamSelfTests() As String
         "Multi-vehicle slot reading and per-vehicle proofreading checks must pass."
     AssertEqual "PASS", modEmissionReportCore.RunMultiVehicleDeviceExpirySelfTests(), _
         "Multi-vehicle device expiry checks must pass."
+    AssertEqual "PASS", modEmissionReportCore.RunCopCompatibilitySelfTests(), _
+        "COP template compatibility checks must pass."
     AssertEqual "PASS", modEmissionReportCore.RunOutputFormulaValidationSelfTests(), _
         "Output formula validation checks must pass."
     formulaLinkSource = modEmissionReportCore.ExtractFirstExcelWorkbookSourceForTest( _
@@ -180,50 +183,32 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertEqual CStr(originalStatusBar), CStr(Application.StatusBar), _
         "Excel StatusBar must be restored after the Office safety round trip."
 
+    Set realOfficeState = modOfficeSafety.CaptureExcelState()
     Set mockOfficeState = modOfficeSafety.CaptureExcelState()
-    mockOfficeState("AutomationSecurity") = 0
     mockOfficeState("Calculation") = "INVALID"
     mockRestoreFailure = vbNullString
     On Error Resume Next
     Err.Clear
     modOfficeSafety.RestoreExcelState mockOfficeState
     If Err.Number <> 0 Then mockRestoreFailure = Err.Description
+    modOfficeSafety.RestoreExcelState realOfficeState
+    Err.Clear
     On Error GoTo TestFailed
 
     AssertTrue mockRestoreFailure <> vbNullString, _
         "Corrupted office state must cause RestoreExcelState to report a restore failure."
-    AssertTrue InStr(1, mockRestoreFailure, "Calculation", vbTextCompare) > 0, _
-        "Restore failure description must identify Calculation as unrestored."
 
-    combinedFailureDetail = "1004 - Main calculation error; " & mockRestoreFailure
-    Set recoveryTestResult = modReportPackage.StartReportPackage(fixtureWorkbook, "BATCH")
-    modReportPackage.MarkReportPackageFailed recoveryTestResult, _
-        "BATCH_EXECUTION_FAILURE", combinedFailureDetail
+    AssertEqual "PASS", RunReportPackageRecoverySeamSelfTests(), _
+        "ExecuteReportPackage must record recovery failures cleanly across terminal paths."
 
-    AssertEqual "FAILED_RECOVERABLE", CStr(recoveryTestResult("Status")), _
-        "Package with recovery failure must expose FAILED_RECOVERABLE."
-    AssertTrue InStr(1, CStr(recoveryTestResult("Detail")), "Main calculation error") > 0, _
-        "Package detail must retain the primary execution error."
-    AssertTrue InStr(1, CStr(recoveryTestResult("Detail")), "Calculation") > 0, _
-        "Package detail must record the secondary recovery failure."
+    Set packageTestResult = modReportPackage.ExecuteReportPackage(fixtureWorkbook, "BATCH")
+    AssertEqual "BLOCKED", CStr(packageTestResult("Status")), _
+        "Batch execution on an unsaved workbook must return BLOCKED."
+    AssertEqual "WORKBOOK_NOT_SAVED", CStr(packageTestResult("ProblemCode")), _
+        "Unsaved batch execution must expose WORKBOOK_NOT_SAVED."
     AssertTrue modReportPackage.ReportPackageLogContains( _
-        fixtureWorkbook, CStr(recoveryTestResult("BatchId")), "FAILED_RECOVERABLE"), _
-        "Package log row must record the recovery failure alongside the primary error."
-
-    ' 验证旧出具兼容入口：ExportNumberedPdfReports 必须转入报告包模块并记录日志 (ADR-0001)
-    modEmissionReportCore.ExportNumberedPdfReports
-    Set logSheetBefore = Nothing
-    On Error Resume Next
-    Set logSheetBefore = ThisWorkbook.Worksheets(modReportPackage.ReportPackageLogSheetName())
-    On Error GoTo TestFailed
-    AssertTrue Not logSheetBefore Is Nothing, _
-        "Calling ExportNumberedPdfReports must create the report package log sheet."
-    lastRowIndex = logSheetBefore.Cells(logSheetBefore.Rows.Count, "A").End(xlUp).Row
-    AssertTrue lastRowIndex >= 2, _
-        "ExportNumberedPdfReports must append at least one log row to the report package log."
-    lastLogStatus = CStr(logSheetBefore.Cells(lastRowIndex, "D").Value2)
-    AssertEqual "BLOCKED", lastLogStatus, _
-        "ExportNumberedPdfReports on unsaved workbook must be handled by report package seam with BLOCKED status."
+        fixtureWorkbook, CStr(packageTestResult("BatchId")), "BLOCKED"), _
+        "Batch execution on an unsaved workbook must append a BLOCKED log row."
 
     Set energyParameterWorkbook = CreateEnergyParameterFixture
     AssertEqual "67/13000/251", _
@@ -274,25 +259,206 @@ Public Function RunReportPackageSeamSelfTests() As String
             energyParameterWorkbook.Worksheets(1)), _
         modEmissionReportCore.DecodeUnicodeText( _
             "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570,5FC5,987B,8BFB,53D6,9053,8DEF,963B,529B,4E2D,7684,56FD,516D,0020,0041,002F,0042,002F,0043,0020,503C,3002")
-    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+    AssertEqual "1", _
+        modEnergyParameterExport.NormalizeTirePressureForExport("1000 kPa"), _
+        "Integer MPa values must not end with a trailing decimal point."
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
         "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
-        "A blank tire pressure must be flagged as missing without blocking.", False
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "A blank tire pressure must be written as red dash without blocking.", False
+    energyParameterWorkbook.Worksheets(1).Range("H24").Value2 = "/"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "A slash placeholder must be treated as blank and written as red dash.", False
+    energyParameterWorkbook.Worksheets(1).Range("H24").Value2 = ChrW$(&H3000)
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "Fullwidth whitespace must be treated as blank and written as red dash.", False
     energyParameterWorkbook.Worksheets(1).Range("H24").Value2 = "abc"
-    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
         "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
-        "An unrecognised tire pressure must be flagged as missing without blocking."
+        "abc", _
+        "An unrecognised tire pressure must preserve original text in red without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("H24").Value2 = "1,280kPa"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", _
+        "1,280kPa", _
+        "Ambiguous comma-separated tire pressure must preserve original text in red."
+    energyParameterWorkbook.Worksheets(1).Range("V92").ClearContents
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "Blank catalyst size must be flagged as red dash instead of default shape.", False
+    energyParameterWorkbook.Worksheets(1).Range("H101").Value2 = "118*120/1310"
+    energyParameterWorkbook.Worksheets(1).Range("V101").ClearContents
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9897,7C92,6355,96C6,5668,7684,5C3A,5BF8,0028,006D,006D,0029,3001,5F62,72B6", _
+        "118*120" & ChrW$(&HFF1B) & ChrW$(&H2014) & ChrW$(&H2014), _
+        "Partial GPF size/shape must preserve filled size and highlight red."
     energyParameterWorkbook.Worksheets(1).Range("H122").Value2 = "251/300"
-    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
-        "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,989D,5B9A,529F,7387,002F,8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069,006E,002F,004E,00B7,006D,0029", _
-        "An incomplete rated motor combination must be flagged as missing without blocking."
-    energyParameterWorkbook.Worksheets(1).Range("A137").ClearContents
-    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,989D,5B9A,529F,7387,002F," & _
+        "8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069," & _
+        "006E,002F,004E,00B7,006D,0029", _
+        "67/13000" & ChrW$(&HFF1B) & "251/300", _
+        "An incomplete rated motor combination must preserve original text in red."
+    energyParameterWorkbook.Worksheets(1).Range("H123").Value2 = "67/"
+    energyParameterWorkbook.Worksheets(1).Range("H122").Value2 = "251"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,989D,5B9A,529F,7387,002F," & _
+        "8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069," & _
+        "006E,002F,004E,00B7,006D,0029", _
+        "67/" & ChrW$(&HFF1B) & "251", _
+        "Trailing-slash rated motor value must preserve original text in red."
+    energyParameterWorkbook.Worksheets(1).Range("V122").Value2 = "160/-"
+    energyParameterWorkbook.Worksheets(1).Range("V123").Value2 = "18000/18000"
+    energyParameterWorkbook.Worksheets(1).Range("H122").Value2 = "251/300"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,5CF0,503C,529F,7387,002F," & _
+        "8F6C,901F,002F,8F6C,77E9,0028,006B,0057,002F,0072,002F,006D,0069," & _
+        "006E,002F,004E,00B7,006D,0029", _
+        "160/18000/251" & ChrW$(&HFF1B) & ChrW$(&H2014) & ChrW$(&H2014) & "/18000/300", _
+        "Incomplete peak motor sub-part must preserve combined text in red."
+    energyParameterWorkbook.Worksheets(1).Range("O137").Value2 = _
+        "1.B" & ChrW$(&HFF1A) & "abc"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
         "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570", _
-        "A missing road load row must be flagged as missing without blocking."
+        "f0=90.75 (N),f1=1.B" & ChrW$(&HFF1A) & "abc (N/(km/h)),f2=0.0266 (N/(km/h)^2)", _
+        "Invalid road load coefficient must preserve original token in red."
+    energyParameterWorkbook.Worksheets(1).Range("A137").ClearContents
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570", _
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "A missing road load row must be flagged as red dash without blocking."
     energyParameterWorkbook.Worksheets(1).Range("H14").Formula = "=NA()"
-    AssertEnergyParameterFlaggedMissing energyParameterWorkbook.Worksheets(1), _
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
         "8F66,8F86,7C7B,578B", _
-        "An error-valued parameter cell must be flagged as missing without blocking."
+        "#N/A", _
+        "An error-valued parameter cell must preserve #N/A in red without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("H14").Value2 = "#REF!"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "8F66,8F86,7C7B,578B", _
+        "#REF!", _
+        "A pasted error literal must preserve #REF! in red without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("H21").Value2 = "-100"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "6574,8F66,6574,5907,8D28,91CF,0028,006B,0067,0029", _
+        "-100", _
+        "A negative mass must preserve original text in red without blocking."
+    energyParameterWorkbook.Worksheets(1).Range("H34").Value2 = "0"
+    AssertEnergyParameterValid energyParameterWorkbook.Worksheets(1), _
+        "6C14,7F38,6570", "0", _
+        "Zero cylinders on a pure electric vehicle must be accepted as valid."
+    energyParameterWorkbook.Worksheets(1).Range("H89").Value2 = "0"
+    AssertEnergyParameterValid energyParameterWorkbook.Worksheets(1), _
+        "50AC,5316,8F6C,5316,5668,88C5,8F66,6570,91CF,0028,4E2A,0029", "0", _
+        "Zero catalytic converters on a pure electric vehicle must be accepted as valid."
+    energyParameterWorkbook.Worksheets(1).Range("H115").Value2 = "0/NCM"
+    AssertEnergyParameterValid energyParameterWorkbook.Worksheets(1), _
+        "50A8,80FD,88C5,7F6E,5355,4F53,6570,91CF", "0", _
+        "Zero battery cells on an ICE vehicle must be accepted as valid."
+    energyParameterWorkbook.Worksheets(1).Range("V25").Value2 = "0"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "5EA7,6905,6392,6570", "0", _
+        "Zero seat rows must still be flagged as an invalid count."
+    energyParameterWorkbook.Worksheets(1).Range("H21").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("65E0")
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "6574,8F66,6574,5907,8D28,91CF,0028,006B,0067,0029", _
+        modEmissionReportCore.DecodeUnicodeText("65E0"), _
+        "Curb mass filled with '无' must be flagged red instead of silently passing."
+    energyParameterWorkbook.Worksheets(1).Range("V25").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("4E0D,9002,7528")
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "5EA7,6905,6392,6570", _
+        modEmissionReportCore.DecodeUnicodeText("4E0D,9002,7528"), _
+        "Seat rows filled with '不适用' must be flagged red instead of silently passing."
+    AssertEnergyParameterValid energyParameterWorkbook.Worksheets(1), _
+        "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,578B,53F7", "ATDM08", _
+        "Motor model must resolve by label on shifted 19753-2024 parameter sheets."
+    AssertEnergyParameterValid energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", "1", _
+        "Motor install count must resolve from the labeled motor model row."
+    energyParameterWorkbook.Worksheets(1).Range("H121").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("65E0")
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", _
+        modEmissionReportCore.DecodeUnicodeText("65E0"), _
+        "Motor count derived from '无' must be flagged red instead of passing or counting 1."
+    energyParameterWorkbook.Worksheets(1).Range("H121").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("65E0") & "/" & _
+        modEmissionReportCore.DecodeUnicodeText("65E0")
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", _
+        modEmissionReportCore.DecodeUnicodeText("65E0") & "/" & _
+        modEmissionReportCore.DecodeUnicodeText("65E0"), _
+        "Motor count derived from '无/无' must be flagged red instead of counting 2."
+    energyParameterWorkbook.Worksheets(1).Range("H121").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", "N/A", _
+        "Motor count derived from 'N/A' must be flagged red instead of splitting into 2."
+    energyParameterWorkbook.Worksheets(1).Range("H27").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "53D8,901F,5668,578B,5F0F", "N/A", _
+        "Gearbox type 'N/A' must be flagged red instead of splitting into 'N'."
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "53D8,901F,5668,6863,4F4D,6570", "N/A", _
+        "Gearbox gears 'N/A' must be flagged red instead of splitting into 'A'."
+    energyParameterWorkbook.Worksheets(1).Range("V92").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", "N/A", _
+        "Catalyst size/shape 'N/A' must be flagged red instead of outputting 'N；圆柱形'."
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50AC,5316,8F6C,5316,5668,7684,8F7D,4F53,4F53,79EF,0028,006D,004C,0029", "N/A", _
+        "Catalyst volume 'N/A' must preserve N/A in red."
+    energyParameterWorkbook.Worksheets(1).Range("H115").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50A8,80FD,88C5,7F6E,5355,4F53,578B,53F7", "N/A", _
+        "Battery cell model 'N/A' must be flagged red instead of splitting into 'A'."
+    energyParameterWorkbook.Worksheets(1).Range("H21").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "6574,8F66,6574,5907,8D28,91CF,0028,006B,0067,0029", "N/A", _
+        "Numeric parameter 'N/A' must preserve N/A in red instead of rewriting to dash."
+    energyParameterWorkbook.Worksheets(1).Range("H24").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029", "N/A", _
+        "Tire pressure 'N/A' must preserve N/A in red instead of rewriting to dash."
+    energyParameterWorkbook.Worksheets(1).Range("H115").Value2 = "abc/NCM"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50A8,80FD,88C5,7F6E,5355,4F53,6570,91CF", "abc/NCM", _
+        "Invalid battery cell count must preserve the full cell value in red."
+    energyParameterWorkbook.Worksheets(1).Range("H117").Value2 = "abc/3.2"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50A8,80FD,88C5,7F6E,5355,4F53,7684,6807,79F0,7535,538B,0028,0056,0029", "abc/3.2", _
+        "Invalid cell nominal voltage must preserve the full cell value in red."
+    energyParameterWorkbook.Worksheets(1).Range("V92").Value2 = "118*120/abc"
+    AssertEnergyParameterFlaggedRed energyParameterWorkbook.Worksheets(1), _
+        "50AC,5316,8F6C,5316,5668,7684,8F7D,4F53,4F53,79EF,0028,006D,004C,0029", "118*120/abc", _
+        "Invalid catalyst volume must preserve the full cell value in red."
+    VerifyEnergyParameterMultiCatalystAndHybridLayout energyParameterWorkbook.Worksheets(1)
+    AssertTrue modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.1"), _
+        "Low-temp road load formula '=H137*1.1' must be preserved."
+    AssertTrue modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=ROUND(1.1 * H137, 2)"), _
+        "Low-temp road load formula '=ROUND(1.1 * H137, 2)' must be preserved."
+    AssertTrue modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.10"), _
+        "Low-temp road load formula '=H137*1.10' must be preserved."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.15"), _
+        "Formula '=H137*1.15' must not be misidentified as a 1.1x low-temp formula."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=21.1*H137"), _
+        "Formula '=21.1*H137' must not be misidentified as a 1.1x low-temp formula."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.105"), _
+        "Formula '=H137*1.105' must not be misidentified as a 1.1x low-temp formula."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.1E2"), _
+        "Formula '=H137*1.1E2' must not be misidentified as a 1.1x low-temp formula."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.1%"), _
+        "Formula '=H137*1.1%' must not be misidentified as a 1.1x low-temp formula."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=H137*1.1^2"), _
+        "Formula '=H137*1.1^2' must not be misidentified as a 1.1x low-temp formula."
+    AssertTrue Not modEmissionReportCore.ShouldPreserveLowTempRoadLoadFormulaText("=Factor1.1*H137"), _
+        "Formula '=Factor1.1*H137' must not be misidentified as a 1.1x low-temp formula."
+    VerifyEnergyParameterWordExportRedHighlight energyParameterWorkbook.Worksheets(1)
     energyParameterWorkbook.Close SaveChanges:=False
     Set energyParameterWorkbook = Nothing
 
@@ -363,6 +529,14 @@ Public Function RunReportPackageSeamSelfTests() As String
     AssertEqual "0", CStr(validationIssues.Count), _
         "Normalized VIN values must match. " & _
         DescribeIssues(validationIssues)
+    validationWorkbook.Worksheets("Report").Range("B1").Value2 = _
+        "ls5-a2dme5ta200024" & ChrW$(&H00A0)
+    Set validationIssues = modReportValidation.ValidateRecordReportConsistency( _
+        validationWorkbook, "Report", "R-001")
+    AssertEqual "0", CStr(validationIssues.Count), _
+        "VIN values carrying U+00A0 must match in record-report consistency checks. " & _
+        DescribeIssues(validationIssues)
+    validationWorkbook.Worksheets("Report").Range("B1").Value2 = "ls5-a2dme5ta200024"
 
     Set labelLookupWorkbook = CreateMisleadingVinLabelFixture
     Set validationIssues = modReportValidation.ValidateRecordReportConsistency( _
@@ -400,6 +574,8 @@ Public Function RunReportPackageSeamSelfTests() As String
         "The matched record-form VIN mismatch must retain its problem code."
     multiVinWorkbook.Close SaveChanges:=False
     Set multiVinWorkbook = Nothing
+
+    VerifySameCategoryRecordSectionsAndPackageSafety
 
     validationWorkbook.Worksheets(RecordSheetName()).Range("B2").Value2 = "Different model"
     Set validationIssues = modReportValidation.ValidateRecordReportConsistency( _
@@ -944,6 +1120,7 @@ TestFailed:
     failureNumber = Err.Number
     failureText = Err.Description
     On Error Resume Next
+    modOfficeSafety.EndForcedRestoreFailureFixture
     If Not fixtureWorkbook Is Nothing Then fixtureWorkbook.Close SaveChanges:=False
     If Not deliveryWorkbook Is Nothing Then deliveryWorkbook.Close SaveChanges:=False
     If Not collisionWorkbook Is Nothing Then collisionWorkbook.Close SaveChanges:=False
@@ -1127,26 +1304,542 @@ Private Function CreateEnergyParameterFixture() As Workbook
     Set CreateEnergyParameterFixture = workbook
 End Function
 
-Private Sub AssertEnergyParameterFlaggedMissing( _
+Private Sub AssertEnergyParameterFlaggedRed( _
     ByVal parameterSheet As Worksheet, _
     ByVal keyHexUnits As String, _
+    ByVal expectedValueText As String, _
     ByVal messageText As String, _
     Optional ByVal expectReason As Boolean = True)
 
     Dim mapped As Boolean
     Dim issueText As String
+    Dim highlightRed As Boolean
     Dim valueText As String
     Dim reasonReported As Boolean
 
     valueText = modEnergyParameterExport.ResolveEnergyParameterForExport( _
         modEmissionReportCore.DecodeUnicodeText(keyHexUnits), _
-        parameterSheet, mapped, issueText)
+        parameterSheet, mapped, issueText, highlightRed)
     AssertTrue mapped, messageText & " (label must stay mapped)"
-    AssertEqual ChrW$(&H2014) & ChrW$(&H2014), valueText, messageText
+    AssertTrue highlightRed, messageText & " (must be highlighted in red)"
+    AssertEqual expectedValueText, valueText, messageText
     reasonReported = (Len(issueText) > 0)
     AssertTrue reasonReported = expectReason, _
         messageText & " (reason presence must match; got: " & issueText & ")"
 End Sub
+
+Private Sub AssertEnergyParameterValid( _
+    ByVal parameterSheet As Worksheet, _
+    ByVal keyHexUnits As String, _
+    ByVal expectedValueText As String, _
+    ByVal messageText As String)
+
+    Dim mapped As Boolean
+    Dim issueText As String
+    Dim highlightRed As Boolean
+    Dim valueText As String
+
+    valueText = modEnergyParameterExport.ResolveEnergyParameterForExport( _
+        modEmissionReportCore.DecodeUnicodeText(keyHexUnits), _
+        parameterSheet, mapped, issueText, highlightRed)
+    AssertTrue mapped, messageText & " (label must stay mapped)"
+    AssertTrue Not highlightRed, messageText & " (must not be highlighted in red)"
+    AssertEqual vbNullString, issueText, messageText & " (must have no issue reason)"
+    AssertEqual expectedValueText, valueText, messageText
+End Sub
+
+Private Sub VerifyEnergyParameterMultiCatalystAndHybridLayout( _
+    ByVal parameterSheet As Worksheet)
+
+    Dim wb As Workbook
+    Dim ws As Worksheet
+
+    ' P0-1: V88 (shell type) vs V89 (precious metal) must not collide.
+    parameterSheet.Range("V88").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("585E,5165,5F0F")
+    parameterSheet.Range("V89").Value2 = "1.5956,0.3049:1.1586:0.1321"
+    AssertEnergyParameterValid parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,58F3,4F53,7684,578B,5F0F", _
+        modEmissionReportCore.DecodeUnicodeText("585E,5165,5F0F"), _
+        "Catalyst shell type must read V88 instead of precious-metal cell V89."
+    AssertEnergyParameterValid parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8D35,91D1,5C5E,603B,542B,91CF,0028,0067,0029,548C,6BD4,4F8B", _
+        "1.5956,0.3049:1.1586:0.1321", _
+        "Catalyst precious-metal content must continue reading V89."
+
+    ' P0-2: Multi-catalyst size/volume with SCR/ASC slash prefix and malformed cases.
+    parameterSheet.Range("V92").Value2 = _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127/2063.0," & _
+        "SCR/ASC:" & ChrW$(&H3A6) & "190.5" & ChrW$(&HD7) & "152.4/4343.7"
+    AssertEnergyParameterValid parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127," & _
+        "SCR/ASC:" & ChrW$(&H3A6) & "190.5" & ChrW$(&HD7) & "152.4" & _
+        ChrW$(&HFF1B) & modEmissionReportCore.DecodeUnicodeText("5706,67F1,5F62"), _
+        "Multi-catalyst size/shape must preserve both DOC and SCR/ASC dimensions."
+    AssertEnergyParameterValid parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,7684,8F7D,4F53,4F53,79EF,0028,006D,004C,0029", _
+        "DOC:2063.0,SCR/ASC:4343.7", _
+        "Multi-catalyst volume must preserve both DOC and SCR/ASC volumes."
+    parameterSheet.Range("V92").Value2 = _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127," & _
+        "SCR/ASC:" & ChrW$(&H3A6) & "190.5" & ChrW$(&HD7) & "152.4"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,7684,8F7D,4F53,4F53,79EF,0028,006D,004C,0029", _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127," & _
+        "SCR/ASC:" & ChrW$(&H3A6) & "190.5" & ChrW$(&HD7) & "152.4", _
+        "Multi-catalyst entry missing /volume must not misparse SCR/ASC slash as volume."
+    parameterSheet.Range("V92").Value2 = "DOC:N/A"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        "DOC:N/A", _
+        "Prefixed DOC:N/A size/shape must preserve original text in red instead of DOC:N."
+    parameterSheet.Range("V92").Value2 = _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127/2063.0,SCR/ASC:N/A"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127/2063.0,SCR/ASC:N/A", _
+        "Prefixed SCR/ASC:N/A in multi-catalyst size/shape must preserve original text in red."
+    parameterSheet.Range("V92").Value2 = _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127/2063.0,SCR/ASC"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        "DOC:" & ChrW$(&H3A6) & "143.81" & ChrW$(&HD7) & "127/2063.0,SCR/ASC", _
+        "Unprefixed SCR/ASC missing :size/volume must be flagged red instead of outputting SCR."
+    parameterSheet.Range("V92").Value2 = ":100*120/2063.0"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        ":100*120/2063.0", _
+        "Empty colon prefix in size/volume must be flagged red."
+    parameterSheet.Range("V92").Value2 = "DOC:100*120/2063.0/999"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,8F7D,4F53,5C3A,5BF8,3001,5F62,72B6", _
+        "DOC:100*120/2063.0/999", _
+        "Extra slash in catalyst size/volume body must be flagged red."
+
+    ' P1-1: Multi-catalyst distance mm prose, invalid mm edge cases, and dual road-load coefficients.
+    parameterSheet.Range("H92").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText( _
+            "589E,538B,5668,51FA,53E3,5230,0044,004F,0043,8DDD,79BB,7EA6,0039,0033,002E,0036,006D,006D,002C," & _
+            "589E,538B,5668,51FA,53E3,5230,0053,0043,0052,8DDD,79BB,7EA6,0031,0034,0034,0037,002E,0031,006D,006D")
+    AssertEnergyParameterValid parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,5B89,88C5,4F4D,7F6E," & _
+        "8DDD,589E,538B,5668,51FA,53E3,8DDD,79BB,0028,006D,006D,0029", _
+        "93.6,1447.1", _
+        "Multi-catalyst distance prose must extract all mm distances."
+    parameterSheet.Range("H92").Value2 = "DOC:93.6mm,SCR/ASC:1447.1mm"
+    AssertEnergyParameterValid parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,5B89,88C5,4F4D,7F6E," & _
+        "8DDD,589E,538B,5668,51FA,53E3,8DDD,79BB,0028,006D,006D,0029", _
+        "DOC:93.6,SCR/ASC:1447.1", _
+        "Labeled multi-catalyst distance text must preserve component prefixes."
+    parameterSheet.Range("H92").Value2 = "1,200mm"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,5B89,88C5,4F4D,7F6E," & _
+        "8DDD,589E,538B,5668,51FA,53E3,8DDD,79BB,0028,006D,006D,0029", _
+        "1,200mm", _
+        "Thousands-comma distance 1,200mm must be flagged red instead of truncating to 200."
+    parameterSheet.Range("H92").Value2 = "-50mm"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,5B89,88C5,4F4D,7F6E," & _
+        "8DDD,589E,538B,5668,51FA,53E3,8DDD,79BB,0028,006D,006D,0029", _
+        "-50mm", _
+        "Negative distance must be flagged red."
+    parameterSheet.Range("H92").Value2 = "17.1cm"
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,5B89,88C5,4F4D,7F6E," & _
+        "8DDD,589E,538B,5668,51FA,53E3,8DDD,79BB,0028,006D,006D,0029", _
+        "17.1cm", _
+        "Non-mm unit (cm) must be flagged red."
+    parameterSheet.Range("H92").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("8DDD,79BB,0031,0030,0030,006D,006D,5230,0032,0030,0030,006D,006D")
+    AssertEnergyParameterFlaggedRed parameterSheet, _
+        "50AC,5316,8F6C,5316,5668,5B89,88C5,4F4D,7F6E," & _
+        "8DDD,589E,538B,5668,51FA,53E3,8DDD,79BB,0028,006D,006D,0029", _
+        modEmissionReportCore.DecodeUnicodeText("8DDD,79BB,0031,0030,0030,006D,006D,5230,0032,0030,0030,006D,006D"), _
+        "Ambiguous single-clause multi-mm range prose must be flagged red."
+
+    ' P0-3 & P1-1: Shifted 19753-2024 hybrid rows and dual road-load A/B/C.
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set ws = wb.Worksheets(1)
+    ws.Name = ChrW$(&H53C2) & ChrW$(&H6570)
+    ws.Range("B114").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "7535,52A8,6C7D,8F66,50A8,80FD,88C5,7F6E,7C7B,578B")
+    ws.Range("H114").Value2 = "REESS-TypeA"
+    ws.Range("O114").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "50A8,80FD,88C5,7F6E,51B7,5374,578B,5F0F")
+    ws.Range("V114").Value2 = "Liquid"
+    ws.Range("B115").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "80FD,91CF,50A8,5B58,88C5,7F6E,751F,4EA7,5382")
+    ws.Range("H115").Value2 = "SVOLT"
+    ws.Range("O115").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,79CD,7C7B")
+    ws.Range("V115").Value2 = "NCM"
+    ws.Range("B116").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,5355,4F53,6570,76EE,002F,578B,53F7")
+    ws.Range("H116").Value2 = "96/CE086D2LA"
+    ws.Range("O116").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,5BB9,91CF,FF08,0041,0068,FF09")
+    ws.Range("V116").Value2 = "10.4"
+    ws.Range("B117").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,603B,7535,538B,FF08,0056,FF09")
+    ws.Range("H117").Value2 = "350.4"
+    ws.Range("B118").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,5355,4F53,7535,538B,002F,7535,5BB9")
+    ws.Range("H118").Value2 = "3.65/10.8"
+    ws.Range("B121").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "7535,52A8,673A,68B0,578B,53F7")
+    ws.Range("H121").Value2 = "TZ220XH009/QT36TZ220001"
+    ws.Range("B124").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "9A71,52A8,7535,673A,5B89,88C5,6570,91CF")
+    ws.Range("H124").Value2 = "2"
+    ws.Range("O124").Value2 = " " & modEmissionReportCore.DecodeUnicodeText( _
+        "9A71,52A8,7535,673A,5E03,7F6E,4F4D,7F6E")
+    ws.Range("V124").Value2 = "Front+Rear"
+    ws.Range("B125").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "8F66,8F7D,80FD,6E90,7BA1,7406,7CFB,7EDF,578B,53F7,FF08,5305,62EC,8F6F,4EF6,548C,786C,4EF6,FF09")
+    ws.Range("H125").Value2 = "EMS-V2"
+    ws.Range("O125").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "8F66,8F7D,80FD,6E90,7BA1,7406,7CFB,7EDF,751F,4EA7,4F01,4E1A")
+    ws.Range("V125").Value2 = "UAES"
+    ws.Range("B126").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "63A7,5236,5355,5143,0028,0048,0043,0055,0029,0020,578B,53F7")
+    ws.Range("H126").Value2 = "HCU-01"
+    ws.Range("B127").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "529F,7387,63A7,5236,5668,578B,53F7")
+    ws.Range("H127").Value2 = "MCU-01/MCU-02"
+    ws.Range("A137").Value2 = modEmissionReportCore.DecodeUnicodeText("9053,8DEF,963B,529B")
+    ws.Range("B137").Value2 = modEmissionReportCore.DecodeUnicodeText("56FD,516D")
+    ws.Range("H137").Value2 = "A" & ChrW$(&HFF1A) & "255.19/231.19"
+    ws.Range("V137").Value2 = "C" & ChrW$(&HFF1A) & "0.06579/0.05679"
+    ws.Range("O137").Value2 = "B" & ChrW$(&HFF1A) & "0.8859/1.2829"
+    ws.Range("V137").Value2 = "C" & ChrW$(&HFF1A) & "0.06579/0.05679"
+
+    ' Shifted catalyst shell & precious-metal labels off rows 88/89 (P0-1 label-first lookup).
+    ws.Range("O90").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "50AC,5316,8F6C,5316,5668,58F3,4F53,7684,578B,5F0F")
+    ws.Range("V90").Value2 = "ClamShell"
+    ws.Range("O91").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "8D35,91D1,5C5E,603B,542B,91CF,0028,0067,0029,53CA,8D35,91D1,5C5E,6BD4,4F8B,FF08,0050,0074,003A,0050,0064,003A,0052,0068,FF09")
+    ws.Range("V91").Value2 = "2.5g,1:4:0"
+    ws.Range("O117").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,5355,4F53,8FDE,63A5,65B9,5F0F")
+    ws.Range("V117").Value2 = "1P96S"
+    ws.Range("O118").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84C4,7535,6C60,5355,4F53,751F,4EA7,5382")
+    ws.Range("V118").Value2 = "SVOLT-Cell"
+    ws.Range("O120").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "7535,52A8,673A,578B,5F0F")
+    ws.Range("V120").Value2 = "PMSM"
+    ws.Range("O121").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "7535,52A8,673A,751F,4EA7,5382")
+    ws.Range("V121").Value2 = "HYCET"
+    ws.Range("O126").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "63A7,5236,5355,5143,0028,0048,0043,0055,0029,751F,4EA7,5382")
+    ws.Range("V126").Value2 = "UAES-HCU"
+    ws.Range("O127").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "529F,7387,63A7,5236,5668,751F,4EA7,5382")
+    ws.Range("V127").Value2 = "HYCET-MCU"
+
+    AssertEnergyParameterValid ws, "50AC,5316,8F6C,5316,5668,58F3,4F53,7684,578B,5F0F", "ClamShell", _
+        "Shifted catalyst shell type label on O90 must override fallback V88."
+    AssertEnergyParameterValid ws, "50AC,5316,8F6C,5316,5668,8D35,91D1,5C5E,603B,542B,91CF,0028,0067,0029,548C,6BD4,4F8B", "2.5g,1:4:0", _
+        "Shifted precious-metal label on O91 must override fallback V89."
+    AssertEnergyParameterValid ws, "7535,52A8,6C7D,8F66,50A8,80FD,88C5,7F6E,7C7B,578B", "REESS-TypeA", _
+        "Shifted REESS type row must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,51B7,5374,578B,5F0F", "Liquid", _
+        "Shifted REESS cooling row must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,603B,6210,751F,4EA7,4F01,4E1A", "SVOLT", _
+        "Shifted REESS manufacturer row B115 must resolve by label."
+    AssertEnergyParameterValid ws, "7535,52A8,6C7D,8F66,50A8,80FD,88C5,7F6E,79CD,7C7B", "NCM", _
+        "Shifted battery chemistry row O115 must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,5355,4F53,6570,91CF", "96", _
+        "Shifted cell count row B116 must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,5355,4F53,578B,53F7", "CE086D2LA", _
+        "Shifted cell model row B116 must resolve by label."
+    AssertEnergyParameterValid ws, "52A8,529B,84C4,7535,6C60,603B,6210,6807,79F0,5BB9,91CF,0028,0041,0068,0029", "10.4", _
+        "Shifted pack capacity row O116 must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,603B,6210,6807,79F0,7535,538B,0028,0056,0029", "350.4", _
+        "Shifted pack voltage row B117 must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,7EC4,5408,65B9,5F0F", "1P96S", _
+        "Shifted cell connection row O117 must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,5355,4F53,7684,6807,79F0,7535,538B,0028,0056,0029", "3.65", _
+        "Shifted cell voltage row B118 without units in label must resolve by label."
+    AssertEnergyParameterValid ws, "50A8,80FD,88C5,7F6E,5355,4F53,751F,4EA7,4F01,4E1A", "SVOLT-Cell", _
+        "Shifted cell manufacturer row O118 must resolve by label."
+    AssertEnergyParameterValid ws, "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,7C7B,578B", "PMSM", _
+        "Shifted motor type row O120 must resolve by label."
+    AssertEnergyParameterValid ws, "7535,52A8,6C7D,8F66,9A71,52A8,7535,673A,751F,4EA7,4F01,4E1A", "HYCET", _
+        "Shifted motor manufacturer row O121 must resolve by label."
+    AssertEnergyParameterValid ws, "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", "2", _
+        "Dedicated motor install count row B124 must resolve by label."
+    AssertEnergyParameterValid ws, "9A71,52A8,7535,673A,5E03,7F6E,4F4D,7F6E", "Front+Rear", _
+        "Motor layout position row O124 must resolve by label."
+    AssertEnergyParameterValid ws, "8F66,8F7D,80FD,6E90,7BA1,7406,7CFB,7EDF,578B,53F7,0028,5305,62EC,8F6F,4EF6,548C,786C,4EF6,0029", "EMS-V2", _
+        "On-board EMS model row B125 must resolve by label."
+    AssertEnergyParameterValid ws, "8F66,8F7D,80FD,6E90,7BA1,7406,7CFB,7EDF,751F,4EA7,4F01,4E1A", "UAES", _
+        "On-board EMS manufacturer row O125 must resolve by label."
+    AssertEnergyParameterValid ws, "7535,52A8,6C7D,8F66,6574,8F66,63A7,5236,5668,578B,53F7", "HCU-01", _
+        "Shifted HCU model row B126 must resolve by label."
+    AssertEnergyParameterValid ws, "7535,52A8,6C7D,8F66,6574,8F66,63A7,5236,5668,751F,4EA7,4F01,4E1A", "UAES-HCU", _
+        "Shifted HCU manufacturer row O126 must resolve by label."
+    AssertEnergyParameterValid ws, "9A71,52A8,7535,673A,63A7,5236,5668,578B,53F7", "MCU-01/MCU-02", _
+        "Shifted power controller model row B127 must resolve by label."
+    AssertEnergyParameterValid ws, "9A71,52A8,7535,673A,63A7,5236,5668,751F,4EA7,4F01,4E1A", "HYCET-MCU", _
+        "Shifted power controller manufacturer row O127 must resolve by label."
+
+    ' Dedicated motor install count edge cases: "0", "/" (must NOT fall back to 电动机械型号), "无", "N/A".
+    ws.Range("H124").Value2 = "0"
+    AssertEnergyParameterValid ws, "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", "0", _
+        "Dedicated motor install count '0' on ICE vehicle must be accepted."
+    ws.Range("H121").Value2 = modEmissionReportCore.DecodeUnicodeText("65E0")
+    ws.Range("H124").Value2 = "/"
+    AssertEnergyParameterFlaggedRed ws, "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", _
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "Blank '/' dedicated motor count must report red dash without falling through to motor model '无'.", False
+    ws.Range("H121").Value2 = "TZ220XH009"
+    AssertEnergyParameterFlaggedRed ws, "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", _
+        ChrW$(&H2014) & ChrW$(&H2014), _
+        "Blank '/' dedicated motor count must not fabricate '1' from single motor model.", False
+    ws.Range("H124").Value2 = modEmissionReportCore.DecodeUnicodeText("65E0")
+    AssertEnergyParameterFlaggedRed ws, "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", _
+        modEmissionReportCore.DecodeUnicodeText("65E0"), _
+        "Dedicated motor count '无' must preserve '无' in red."
+    ws.Range("H124").Value2 = "N/A"
+    AssertEnergyParameterFlaggedRed ws, "9A71,52A8,7535,673A,5B89,88C5,6570,91CF", "N/A", _
+        "Dedicated motor count 'N/A' must preserve 'N/A' in red."
+
+    AssertEnergyParameterValid ws, "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570", _
+        "f0=255.19/231.19 (N),f1=0.8859/1.2829 (N/(km/h)),f2=0.06579/0.05679 (N/(km/h)^2)", _
+        "Dual-configuration slash-separated road-load coefficients must be formatted cleanly."
+    ws.Range("H137").Value2 = "90.75 N"
+    ws.Range("O137").Value2 = "0.9956 N/(km/h)"
+    ws.Range("V137").Value2 = "0.0266 N/(km/h)^2"
+    AssertEnergyParameterValid ws, "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570", _
+        "f0=90.75 (N),f1=0.9956 (N/(km/h)),f2=0.0266 (N/(km/h)^2)", _
+        "Single road-load values with explicit N/(km/h) units must not split on unit slashes."
+    ws.Range("H137").Value2 = "A" & ChrW$(&HFF1A) & "255.19/231.19"
+    ws.Range("V137").Value2 = "C" & ChrW$(&HFF1A) & "0.06579/0.05679"
+
+    ws.Range("O137").Value2 = "B" & ChrW$(&HFF1A) & "0.8859"
+    AssertEnergyParameterFlaggedRed ws, "8F66,8F86,9053,8DEF,8F7D,8377,7CFB,6570", _
+        "f0=255.19/231.19 (N),f1=0.8859 (N/(km/h)),f2=0.06579/0.05679 (N/(km/h)^2)", _
+        "Mismatched road-load configuration counts must be flagged red."
+
+    wb.Close SaveChanges:=False
+End Sub
+
+Private Sub VerifyEnergyParameterWordExportRedHighlight( _
+    ByVal parameterSheet As Worksheet)
+
+    Dim wordApp As Object
+    Dim createdWord As Boolean
+    Dim oldWordDisplayAlerts As Variant
+    Dim wordAlertsCaptured As Boolean
+    Dim tplDoc As Object
+    Dim outDoc As Object
+    Dim tbl As Object
+    Dim cc As Object
+    Dim ccRange As Object
+    Dim fso As Object
+    Dim tempFolder As String
+    Dim templatePath As String
+    Dim outputPath As String
+    Dim badTemplatePath As String
+    Dim badOutputPath As String
+    Dim exportResult As Object
+    Dim blockedErrNum As Long
+    Dim errNum As Long
+    Dim errDesc As String
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    tempFolder = Environ$("TEMP") & "\ep_word_test_" & _
+        Format$(Now, "yyyymmddhhnnss") & "_" & CStr(CLng(Timer * 1000))
+    MkDir tempFolder
+    templatePath = tempFolder & "\template.docx"
+    outputPath = tempFolder & "\output.docx"
+
+    On Error GoTo CleanupFailed
+    parameterSheet.Range("H14").Value2 = "M1"
+    parameterSheet.Range("V33").Value2 = "NA"
+    parameterSheet.Range("O18").Formula = "=NA()"
+    parameterSheet.Range("H24").Value2 = "abc"
+    parameterSheet.Range("H20").Value2 = "/"
+
+    On Error Resume Next
+    Set wordApp = GetObject(, "Word.Application")
+    If Not wordApp Is Nothing Then
+        Dim probeCount As Long
+        probeCount = CLng(wordApp.Documents.Count)
+        If Err.Number <> 0 Then Set wordApp = Nothing
+    End If
+    Err.Clear
+    On Error GoTo CleanupFailed
+
+    If wordApp Is Nothing Then
+        Set wordApp = CreateObject("Word.Application")
+        createdWord = True
+        wordApp.Visible = False
+    Else
+        On Error Resume Next
+        oldWordDisplayAlerts = wordApp.DisplayAlerts
+        wordAlertsCaptured = (Err.Number = 0)
+        Err.Clear
+        On Error GoTo CleanupFailed
+    End If
+    wordApp.DisplayAlerts = 0
+
+    Set tplDoc = wordApp.Documents.Add
+    Set tbl = tplDoc.Tables.Add(tplDoc.Range(0, 0), 6, 3)
+    tbl.Cell(1, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText("53C2,6570")
+    tbl.Cell(1, 2).Range.Text = "Value"
+    tbl.Cell(1, 3).Range.Text = modEmissionReportCore.DecodeUnicodeText("5907,6CE8")
+
+    ' Row 2: valid parameter on a cell with pre-existing red placeholder text.
+    tbl.Cell(2, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText( _
+        "8F66,8F86,7C7B,578B")
+    tbl.Cell(2, 2).Range.Text = "OLD_RED"
+    tbl.Cell(2, 2).Range.Font.Color = 255
+
+    ' Row 3: formula error (#N/A) on VIN.
+    tbl.Cell(3, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText( _
+        "6837,8F66,0056,0049,004E,53F7")
+
+    ' Row 4: erroneous tire pressure ("abc") inside a Temporary=True ContentControl.
+    tbl.Cell(4, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText( _
+        "9A71,52A8,8F6E,8F6E,80CE,6C14,538B,0028,004D,0050,0061,0029")
+    Set ccRange = tbl.Cell(4, 2).Range
+    ccRange.End = ccRange.End - 1
+    Set cc = tplDoc.ContentControls.Add(1, ccRange)
+    cc.Temporary = True
+
+    ' Row 5: blank parameter ("/" -> red dash).
+    tbl.Cell(5, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText( _
+        "91CC,7A0B,8868,8BFB,6570,0028,006B,006D,0029")
+
+    ' Row 6: valid "NA" (Naturally Aspirated) on intake mode must stay "NA" in normal color.
+    tbl.Cell(6, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText( _
+        "8FDB,6C14,65B9,5F0F")
+
+    tplDoc.SaveAs2 templatePath, 16
+    tplDoc.Close False
+    Set tplDoc = Nothing
+
+    ' Reuse the live wordApp instance cleanly without Quit->GetObject ROT race.
+    Set exportResult = modEnergyParameterExport.ExportEnergyParameterDocument( _
+        parameterSheet, templatePath, outputPath, False)
+
+    AssertEqual "2", CStr(exportResult("FilledCount")), _
+        "Word export must count valid parameters in FilledCount."
+    AssertEqual "2", CStr(exportResult("ErrorCount")), _
+        "Word export must count erroneous parameters in ErrorCount."
+    AssertEqual "1", CStr(exportResult("MissingCount")), _
+        "Word export must count blank parameters in MissingCount."
+
+    Set outDoc = wordApp.Documents.Open(outputPath, False, True, False)
+    Set tbl = outDoc.Tables(1)
+
+    AssertEqual "M1", TrimWordCell(tbl.Cell(2, 2)), _
+        "Valid parameter must write M1."
+    AssertTrue CLng(tbl.Cell(2, 2).Range.Characters(1).Font.Color) <> 255, _
+        "Valid parameter must clear stale red font color."
+
+    AssertEqual "#N/A", TrimWordCell(tbl.Cell(3, 2)), _
+        "Formula error parameter must preserve #N/A text."
+    AssertEqual "255", CStr(CLng(tbl.Cell(3, 2).Range.Characters(1).Font.Color)), _
+        "Formula error parameter must be highlighted in red."
+
+    AssertEqual "abc", TrimWordCell(tbl.Cell(4, 2)), _
+        "Invalid tire pressure in Temporary ContentControl must preserve abc."
+    AssertEqual "255", CStr(CLng(tbl.Cell(4, 2).Range.Characters(1).Font.Color)), _
+        "Temporary ContentControl error value must be highlighted in red."
+    AssertEqual "1", CStr(CLng(tbl.Cell(4, 2).Range.ContentControls.Count)), _
+        "Temporary ContentControl must be preserved intact in the exported Word document."
+    AssertTrue CBool(tbl.Cell(4, 2).Range.ContentControls(1).Temporary), _
+        "Temporary ContentControl must keep its original Temporary=True flag after export."
+
+    AssertEqual ChrW$(&H2014) & ChrW$(&H2014), TrimWordCell(tbl.Cell(5, 2)), _
+        "Slash placeholder parameter must write dash value."
+    AssertEqual "255", CStr(CLng(tbl.Cell(5, 2).Range.Characters(1).Font.Color)), _
+        "Blank parameter dash must be highlighted in red."
+
+    AssertEqual "NA", TrimWordCell(tbl.Cell(6, 2)), _
+        "Naturally aspirated intake mode NA must be preserved."
+    AssertTrue CLng(tbl.Cell(6, 2).Range.Characters(1).Font.Color) <> 255, _
+        "Naturally aspirated intake mode NA must not be highlighted in red."
+
+    AssertEqual vbNullString, TrimWordCell(tbl.Cell(2, 3)), _
+        "Remark third column must not be overwritten with parameter values."
+
+    outDoc.Close False
+    Set outDoc = Nothing
+
+    ' Restricted non-text ContentControl (CheckBox = 8) must fail export with 2102 without deleting control or creating output.
+    badTemplatePath = tempFolder & "\bad_cc_template.docx"
+    badOutputPath = tempFolder & "\bad_cc_output.docx"
+    Set tplDoc = wordApp.Documents.Add
+    Set tbl = tplDoc.Tables.Add(tplDoc.Range(0, 0), 2, 2)
+    tbl.Cell(1, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText("53C2,6570")
+    tbl.Cell(1, 2).Range.Text = "Value"
+    tbl.Cell(2, 1).Range.Text = modEmissionReportCore.DecodeUnicodeText("8F66,8F86,7C7B,578B")
+    Set ccRange = tbl.Cell(2, 2).Range
+    ccRange.End = ccRange.End - 1
+    Set cc = tplDoc.ContentControls.Add(8, ccRange)
+    cc.LockContentControl = True
+    tplDoc.SaveAs2 badTemplatePath, 16
+    tplDoc.Close False
+    Set tplDoc = Nothing
+
+    On Error Resume Next
+    Set exportResult = modEnergyParameterExport.ExportEnergyParameterDocument( _
+        parameterSheet, badTemplatePath, badOutputPath, False)
+    blockedErrNum = Err.Number
+    Err.Clear
+    On Error GoTo CleanupFailed
+
+    AssertEqual CStr(vbObjectError + 2102), CStr(blockedErrNum), _
+        "Unwritable restricted ContentControl must block export with error 2102."
+    AssertTrue Not fso.FileExists(badOutputPath), _
+        "Blocked Word export must not leave an incomplete output document on disk."
+
+    If createdWord And Not wordApp Is Nothing Then
+        wordApp.Quit
+    ElseIf wordAlertsCaptured And Not wordApp Is Nothing Then
+        wordApp.DisplayAlerts = oldWordDisplayAlerts
+    End If
+    Set wordApp = Nothing
+    createdWord = False
+
+    On Error Resume Next
+    fso.DeleteFolder tempFolder, True
+    Err.Clear
+    On Error GoTo 0
+    Exit Sub
+
+CleanupFailed:
+    errNum = Err.Number
+    errDesc = Err.Description
+    On Error GoTo -1
+    On Error Resume Next
+    If Not tplDoc Is Nothing Then tplDoc.Close False
+    If Not outDoc Is Nothing Then outDoc.Close False
+    If createdWord And Not wordApp Is Nothing Then
+        wordApp.Quit
+    ElseIf wordAlertsCaptured And Not wordApp Is Nothing Then
+        wordApp.DisplayAlerts = oldWordDisplayAlerts
+    End If
+    If Not fso Is Nothing Then fso.DeleteFolder tempFolder, True
+    On Error GoTo 0
+    Err.Raise errNum, "VerifyEnergyParameterWordExportRedHighlight", errDesc
+End Sub
+
+Private Function TrimWordCell(ByVal wordCell As Object) As String
+    Dim t As String
+    t = CStr(wordCell.Range.Text)
+    t = Replace(t, Chr$(13), vbNullString)
+    t = Replace(t, Chr$(7), vbNullString)
+    TrimWordCell = Trim$(t)
+End Function
 
 Private Function CreateMisleadingVinLabelFixture() As Workbook
 
@@ -1448,6 +2141,473 @@ Private Sub AssertTrue(ByVal condition As Boolean, ByVal messageText As String)
         "modReportPackageSelfTest", messageText
 End Sub
 
+Public Function RunReportPackageRecoverySeamSelfTests() As String
+
+    Dim fso As Object
+    Dim tempDir As String
+    Dim templatePath As String
+    Dim savedWb As Workbook
+    Dim diskCheckWb As Workbook
+    Dim proofSheet As Worksheet
+    Dim diskCopyPath As String
+    Dim request As Object
+    Dim pkgResult As Object
+    Dim restoreMsg As String
+    Dim detailText As String
+
+    On Error GoTo Failed
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    tempDir = fso.BuildPath(fso.GetSpecialFolder(2), "rp_recovery_" & fso.GetTempName)
+    fso.CreateFolder tempDir
+    templatePath = fso.BuildPath(tempDir, "template.xlsm")
+    Set savedWb = CreateCustomLinksPackageFixture(templatePath)
+
+    ' 1. Completion path with restore failure: artifact recorded first, no duplicate restore message.
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    modOfficeSafety.BeginForcedRestoreFailureFixture
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "BATCH", request)
+    modOfficeSafety.EndForcedRestoreFailureFixture
+
+    restoreMsg = CStr(pkgResult("RestoreFailure"))
+    detailText = CStr(pkgResult("Detail"))
+    AssertEqual "FAILED_RECOVERABLE", CStr(pkgResult("Status")), _
+        "Completion-time restore failure must mark the package FAILED_RECOVERABLE."
+    AssertTrue InStr(1, CStr(pkgResult("ArtifactSummary")), "PDF_FOLDER=") > 0, _
+        "Generated PDF_FOLDER artifact must be recorded before state restoration."
+    AssertTrue restoreMsg <> vbNullString, _
+        "Completion-time restore failure must expose RestoreFailure."
+    AssertEqual "1", CStr(CountSubstringOccurrences(detailText, restoreMsg)), _
+        "Completion-time restore failure must appear only once in Detail: " & detailText
+
+    ' 2. Pre-marked BLOCKED path with restore failure: status stays BLOCKED, secondary failure appended,
+    '    and unsaved user edits are NOT overwritten on disk.
+    savedWb.Worksheets(1).Range("Z99").Value2 = "unsaved_marker"
+    AssertTrue Not savedWb.Saved, _
+        "Fixture workbook must be dirty before blocked/cancelled persistence checks."
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    modOfficeSafety.BeginForcedRestoreFailureFixture
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "SINGLE", request)
+    modOfficeSafety.EndForcedRestoreFailureFixture
+
+    AssertEqual "BLOCKED", CStr(pkgResult("Status")), _
+        "Blocked single-report package must remain BLOCKED after restore failure."
+    AssertTrue Not savedWb.Saved, _
+        "Blocked package must not overwrite unsaved workbook edits on disk."
+    AssertTrue InStr(1, CStr(pkgResult("Detail")), CStr(pkgResult("RestoreFailure"))) > 0, _
+        "Blocked package Detail must append the secondary restore failure."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        savedWb, CStr(pkgResult("BatchId")), "BLOCKED"), _
+        "Blocked package log must retain BLOCKED status with secondary restore failure."
+
+    ' 2b. Pre-capture CANCELLED path preserves caller StatusBar and does not save dirty workbook.
+    Application.StatusBar = "CALLER_STATUS_SENTINEL"
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("CancelledDetail") = "Caller cancelled before state capture."
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "BATCH", request)
+    AssertEqual "CANCELLED", CStr(pkgResult("Status")), _
+        "Pre-capture cancellation must mark package CANCELLED."
+    AssertEqual "CALLER_STATUS_SENTINEL", CStr(Application.StatusBar), _
+        "Pre-capture exit must not clobber caller Application.StatusBar."
+    AssertTrue Not savedWb.Saved, _
+        "Cancelled batch package must not save dirty workbook to disk."
+    Application.StatusBar = False
+    savedWb.Worksheets(1).Range("Z99").ClearContents
+
+    ' 3. Custom-links UserCancelled path with restore failure: status stays CANCELLED, restore error recorded.
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("CancelDelivery") = True
+    modOfficeSafety.BeginForcedRestoreFailureFixture 1
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "CUSTOM_LINKS", request)
+    modOfficeSafety.EndForcedRestoreFailureFixture
+
+    AssertEqual "CANCELLED", CStr(pkgResult("Status")), _
+        "Cancelled custom-links package must remain CANCELLED when RestoreExcelState fails."
+    AssertTrue CStr(pkgResult("RestoreFailure")) <> vbNullString, _
+        "Custom-links cancellation must not swallow RestoreExcelState errors."
+    AssertTrue InStr(1, CStr(pkgResult("Detail")), CStr(pkgResult("RestoreFailure"))) > 0, _
+        "Cancelled custom-links Detail must include the secondary restore failure."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        savedWb, CStr(pkgResult("BatchId")), "CANCELLED"), _
+        "Cancelled custom-links package must log CANCELLED status."
+
+    ' 4. Clean BATCH completion persists COMPLETED to disk.
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "BATCH", request)
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Clean batch package must complete when restore succeeds."
+    AssertTrue savedWb.Saved, _
+        "Completed batch package must persist its terminal log to disk."
+
+    ' 5. Pre-save runtime failure in BATCH and SINGLE must NOT overwrite unsaved edits on disk.
+    savedWb.Worksheets(1).Range("A2").Value2 = _
+        modEmissionReportCore.DecodeUnicodeText("62A5,544A,7F16,53F7,FF1A") & "RPT-CRASH-001"
+    Set proofSheet = savedWb.Worksheets( _
+        modEmissionReportCore.DecodeUnicodeText("62A5,544A,6821,5BF9"))
+    savedWb.Worksheets(1).Range("Z99").Value2 = "disk_baseline"
+    proofSheet.Protect "lock_proof"
+    savedWb.Save
+
+    savedWb.Worksheets(1).Range("Z99").Value2 = "unsaved_dirty_edit"
+    AssertTrue Not savedWb.Saved, _
+        "Workbook must be dirty before pre-save crash persistence checks."
+
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "BATCH", request)
+    AssertEqual "FAILED_RECOVERABLE", CStr(pkgResult("Status")), _
+        "Pre-save runtime crash in BATCH must mark package FAILED_RECOVERABLE."
+    AssertEqual "BATCH_EXECUTION_FAILURE", CStr(pkgResult("ProblemCode")), _
+        "Pre-save runtime crash in BATCH must record BATCH_EXECUTION_FAILURE."
+    AssertTrue Not savedWb.Saved, _
+        "Pre-save BATCH crash must not save dirty user edits to disk."
+
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportSheetName") = modEmissionReportCore.DecodeUnicodeText("6392,6C14")
+    Set pkgResult = modReportPackage.ExecuteReportPackage(savedWb, "SINGLE", request)
+    AssertEqual "FAILED_RECOVERABLE", CStr(pkgResult("Status")), _
+        "Pre-save runtime crash in SINGLE must mark package FAILED_RECOVERABLE."
+    AssertEqual "SINGLE_EXECUTION_FAILURE", CStr(pkgResult("ProblemCode")), _
+        "Pre-save runtime crash in SINGLE must record SINGLE_EXECUTION_FAILURE."
+    AssertTrue Not savedWb.Saved, _
+        "Pre-save SINGLE crash must not save dirty user edits to disk."
+
+    diskCopyPath = fso.BuildPath(tempDir, "disk_verify.xlsm")
+    fso.CopyFile templatePath, diskCopyPath, True
+    Set diskCheckWb = modOfficeSafety.OpenWorkbookSafely(diskCopyPath, 0, True)
+    AssertEqual "disk_baseline", CStr(diskCheckWb.Worksheets(1).Range("Z99").Value2), _
+        "Disk workbook must retain baseline content without unsaved dirty edits."
+    diskCheckWb.Close SaveChanges:=False
+    Set diskCheckWb = Nothing
+    proofSheet.Unprotect "lock_proof"
+
+    RunReportPackageRecoverySeamSelfTests = "PASS"
+    GoTo Cleanup
+
+Failed:
+    RunReportPackageRecoverySeamSelfTests = "FAIL: " & CStr(Err.Number) & " - " & Err.Description
+Cleanup:
+    On Error Resume Next
+    modOfficeSafety.EndForcedRestoreFailureFixture
+    If Not diskCheckWb Is Nothing Then diskCheckWb.Close SaveChanges:=False
+    If Not savedWb Is Nothing Then savedWb.Close SaveChanges:=False
+    If tempDir <> vbNullString Then
+        If fso.FolderExists(tempDir) Then fso.DeleteFolder tempDir, True
+    End If
+    On Error GoTo 0
+End Function
+
+Public Function RunPhotoReplacementSelfTests() As String
+
+    Dim fileSystem As Object
+    Dim tempDir As String
+    Dim templatePath As String
+    Dim imagePath As String
+    Dim invalidImagePath As String
+    Dim imageNode As Object
+    Dim imageStream As Object
+    Dim badFileNum As Integer
+    Dim templateWb As Workbook
+    Dim workingWb As Workbook
+    Dim request As Object
+    Dim pkgResult As Object
+    Dim reportSheetName As String
+    Dim photoMapName As String
+    Dim workingPath As String
+
+    On Error GoTo Failed
+    reportSheetName = modEmissionReportCore.DecodeUnicodeText("6392,6C14")
+    photoMapName = modEmissionReportCore.DecodeUnicodeText("7167,7247,63D2,5165,8BBE,7F6E")
+
+    Set fileSystem = CreateObject("Scripting.FileSystemObject")
+    tempDir = fileSystem.BuildPath(fileSystem.GetSpecialFolder(2), _
+        "rp_photos_" & fileSystem.GetTempName)
+    fileSystem.CreateFolder tempDir
+    imagePath = fileSystem.BuildPath(tempDir, "valid.png")
+    invalidImagePath = fileSystem.BuildPath(tempDir, "corrupt.png")
+    templatePath = fileSystem.BuildPath(tempDir, "photo_template.xlsm")
+
+    Set imageNode = CreateObject("MSXML2.DOMDocument.6.0").createElement("image")
+    imageNode.DataType = "bin.base64"
+    imageNode.Text = _
+        "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAAXNSR0IArs4c6QAAAARn" & _
+        "QU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAaSURBVDhPY/jPwPCfYRSM" & _
+        "glEwCkbBKKAcAACdZQH/EJn4lwAAAABJRU5ErkJggg=="
+    Set imageStream = CreateObject("ADODB.Stream")
+    imageStream.Type = 1
+    imageStream.Open
+    imageStream.Write imageNode.nodeTypedValue
+    imageStream.SaveToFile imagePath, 2
+    imageStream.Close
+    Set imageStream = Nothing
+
+    badFileNum = FreeFile
+    Open invalidImagePath For Output As #badFileNum
+    Print #badFileNum, "not-a-valid-png"
+    Close #badFileNum
+
+    Set templateWb = CreateCustomLinksPackageFixture(templatePath)
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("AllowConfirmedWarnings") = True
+    request("CloseWorkingWorkbook") = True
+
+    ' 1. Two configured photos produce two images in the delivered working workbook.
+    request("ReportBaseName") = "photo_pkg_1"
+    ConfigureFixturePhotoRow templateWb.Worksheets(photoMapName), _
+        reportSheetName, imagePath, imagePath
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Two configured photos must complete custom-links package: " & CStr(pkgResult("Detail"))
+    workingPath = CStr(pkgResult("WorkingPath"))
+    AssertEqual "2", CStr(CountDeliveredReportShapes(workingPath, reportSheetName)), _
+        "Two configured photos must produce two images."
+
+    ' Carry the two inserted images into the template to test replacement modes & rollback.
+    templateWb.Close SaveChanges:=False
+    Set templateWb = Nothing
+    fileSystem.CopyFile workingPath, templatePath, True
+    Set templateWb = modOfficeSafety.OpenWorkbookSafely( _
+        templatePath, 0, False, True, False, False)
+
+    ' 2. Right-only replacement leaves exactly one image (regression for singlePhoto flag).
+    request("ReportBaseName") = "photo_pkg_2"
+    ConfigureFixturePhotoRow templateWb.Worksheets(photoMapName), _
+        reportSheetName, vbNullString, imagePath
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Right-only photo replacement must complete custom-links package: " & CStr(pkgResult("Detail"))
+    AssertEqual "1", CStr(CountDeliveredReportShapes(CStr(pkgResult("WorkingPath")), reportSheetName)), _
+        "A right-only replacement must leave exactly one image."
+
+    ' 3. Left-only replacement leaves exactly one image.
+    request("ReportBaseName") = "photo_pkg_3"
+    ConfigureFixturePhotoRow templateWb.Worksheets(photoMapName), _
+        reportSheetName, imagePath, vbNullString
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Left-only photo replacement must complete custom-links package: " & CStr(pkgResult("Detail"))
+    AssertEqual "1", CStr(CountDeliveredReportShapes(CStr(pkgResult("WorkingPath")), reportSheetName)), _
+        "A left-only replacement must leave exactly one image."
+
+    ' 4. Restore two photos on disk, then verify in-place replacement failure rolls back
+    '    and preserves the exact original two images (with zero leftover staging/backup shapes).
+    Dim inPlacePhotoLog As String
+    Dim inPlaceErrNum As Long
+    Dim origLeftId As Long
+    Dim origRightId As Long
+    Dim reportWs As Worksheet
+    Dim shp As Shape
+    Dim failedPkgWorkingPath As String
+
+    request("ReportBaseName") = "photo_pkg_4"
+    ConfigureFixturePhotoRow templateWb.Worksheets(photoMapName), _
+        reportSheetName, imagePath, imagePath
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Restoring two photos must complete custom-links package: " & CStr(pkgResult("Detail"))
+    workingPath = CStr(pkgResult("WorkingPath"))
+
+    Set workingWb = modOfficeSafety.OpenWorkbookSafely( _
+        workingPath, 0, False, True, False, False)
+    Set reportWs = workingWb.Worksheets(reportSheetName)
+    AssertEqual "2", CStr(reportWs.Shapes.Count), _
+        "Delivered workbook must start with two auto-generated photos before rollback test."
+    origLeftId = reportWs.Shapes("AUTO_VEHICLE_PHOTO_LEFT").ID
+    origRightId = reportWs.Shapes("AUTO_VEHICLE_PHOTO_RIGHT").ID
+
+    ConfigureFixturePhotoRow workingWb.Worksheets(photoMapName), _
+        reportSheetName, imagePath, invalidImagePath
+    On Error Resume Next
+    modEmissionReportCore.InsertConfiguredVehiclePhotos workingWb, inPlacePhotoLog
+    inPlaceErrNum = Err.Number
+    Err.Clear
+    On Error GoTo Failed
+
+    AssertTrue inPlaceErrNum <> 0, _
+        "In-place replacement with an unreadable second photo must fail instead of succeeding silently."
+    AssertEqual "2", CStr(reportWs.Shapes.Count), _
+        "In-place replacement failure must preserve exactly two images without staging leftovers."
+    AssertEqual CStr(origLeftId), CStr(reportWs.Shapes("AUTO_VEHICLE_PHOTO_LEFT").ID), _
+        "In-place replacement failure must keep the original LEFT photo intact."
+    AssertEqual CStr(origRightId), CStr(reportWs.Shapes("AUTO_VEHICLE_PHOTO_RIGHT").ID), _
+        "In-place replacement failure must keep the original RIGHT photo intact."
+    For Each shp In reportWs.Shapes
+        AssertTrue Left$(shp.Name, 17) <> "ER88_PHOTO_STAGE_" And _
+            Left$(shp.Name, 18) <> "ER88_PHOTO_BACKUP_", _
+            "No staging or backup photo shape may remain after rollback: " & shp.Name
+        AssertTrue shp.Width > 0, "Preserved photo shape must remain visible/usable."
+    Next shp
+    workingWb.Close SaveChanges:=False
+    Set workingWb = Nothing
+
+    ' 5. End-to-end custom-links run with a failing second photo reports FAILED_RECOVERABLE
+    '    plus secondary restore failure and writes no partial working workbook for photo_pkg_5.
+    request("ReportBaseName") = "photo_pkg_5"
+    ConfigureFixturePhotoRow templateWb.Worksheets(photoMapName), _
+        reportSheetName, imagePath, invalidImagePath
+    modOfficeSafety.BeginForcedRestoreFailureFixture 1
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    modOfficeSafety.EndForcedRestoreFailureFixture
+
+    AssertEqual "FAILED_RECOVERABLE", CStr(pkgResult("Status")), _
+        "An unreadable second photo must fail the package as FAILED_RECOVERABLE."
+    AssertEqual "CUSTOM_LINK_EXECUTION_FAILURE", CStr(pkgResult("ProblemCode")), _
+        "An unreadable second photo must fail during custom-links execution, not only on restore."
+    AssertTrue InStr(1, CStr(pkgResult("Detail")), CStr(vbObjectError + 1417)) > 0, _
+        "Custom-links failure Detail must retain the corrupt photo error code: " & CStr(pkgResult("Detail"))
+    AssertTrue InStr(1, CStr(pkgResult("Detail")), CStr(pkgResult("RestoreFailure"))) > 0, _
+        "Custom-links failure must also retain secondary RestoreExcelState failure."
+    failedPkgWorkingPath = fileSystem.BuildPath(tempDir, _
+        "photo_pkg_5" & modEmissionReportCore.DecodeUnicodeText( _
+            "005F,5DE5,4F5C,7248,002E,0078,006C,0073,006D"))
+    AssertTrue Not fileSystem.FileExists(failedPkgWorkingPath), _
+        "Failed custom-links photo replacement must not create photo_pkg_5 working workbook."
+
+    RunPhotoReplacementSelfTests = "PASS"
+    GoTo Cleanup
+Failed:
+    RunPhotoReplacementSelfTests = "FAIL: " & CStr(Err.Number) & " - " & Err.Description
+Cleanup:
+    On Error Resume Next
+    modOfficeSafety.EndForcedRestoreFailureFixture
+    If Not workingWb Is Nothing Then workingWb.Close SaveChanges:=False
+    If Not templateWb Is Nothing Then templateWb.Close SaveChanges:=False
+    If Not imageStream Is Nothing Then imageStream.Close
+    If tempDir <> vbNullString Then
+        If fileSystem.FolderExists(tempDir) Then fileSystem.DeleteFolder tempDir, True
+    End If
+    On Error GoTo 0
+End Function
+
+Private Function CreateCustomLinksPackageFixture(ByVal savePath As String) As Workbook
+
+    Dim fso As Object
+    Dim folderPath As String
+    Dim sourcePath As String
+    Dim sourceSheetName As String
+    Dim sourceWb As Workbook
+    Dim wb As Workbook
+    Dim reportWs As Worksheet
+    Dim paramWs As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+    Dim linkMapWs As Worksheet
+    Dim photoMapWs As Worksheet
+    Dim oldAlerts As Boolean
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    folderPath = fso.GetParentFolderName(savePath)
+    sourcePath = fso.BuildPath(folderPath, "link_source.xlsx")
+
+    oldAlerts = Application.DisplayAlerts
+    Application.DisplayAlerts = False
+
+    Set sourceWb = Workbooks.Add(xlWBATWorksheet)
+    sourceSheetName = sourceWb.Worksheets(1).Name
+    sourceWb.Worksheets(1).Range("A1").Value2 = 1
+    sourceWb.SaveAs Filename:=sourcePath, FileFormat:=xlOpenXMLWorkbook
+    sourceWb.Close SaveChanges:=False
+    Set sourceWb = Nothing
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set reportWs = wb.Worksheets(1)
+    reportWs.Name = modEmissionReportCore.DecodeUnicodeText("6392,6C14")
+    reportWs.Range("A1:I1").Merge
+    reportWs.Range("A1").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "9644,5F55,0032,FF1A,68C0,6D4B,7167,7247")
+    reportWs.Range("A12").Value2 = " "
+
+    Set paramWs = wb.Worksheets.Add(After:=reportWs)
+    paramWs.Name = modEmissionReportCore.DecodeUnicodeText("53C2,6570")
+    paramWs.Range("A1").Value2 = modEmissionReportCore.DecodeUnicodeText("9053,8DEF,963B,529B,0020,56FD,516D")
+    paramWs.Range("B1").Value2 = "A:100"
+    paramWs.Range("C1").Value2 = "B:1.2"
+    paramWs.Range("D1").Value2 = "C:0.03"
+    paramWs.Range("E1").Formula = "='" & Replace(folderPath, "'", "''") & _
+        "\[link_source.xlsx]" & Replace(sourceSheetName, "'", "''") & "'!$A$1"
+    paramWs.Visible = xlSheetHidden
+
+    Set recordWs = wb.Worksheets.Add(After:=paramWs)
+    recordWs.Name = RecordSheetName()
+    recordWs.Range("B1").Value2 = modEmissionReportCore.DecodeUnicodeText("76EE,6807,963B,529B,7CFB,6570")
+
+    Set settingsWs = wb.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = modEmissionReportCore.DecodeUnicodeText("81EA,52A8,5316,8BBE,7F6E")
+    settingsWs.Range("A13").Value2 = reportWs.Name
+    settingsWs.Range("C13").Value2 = modEmissionReportCore.DecodeUnicodeText("662F")
+    settingsWs.Range("F13").Value2 = "A2:D6"
+    settingsWs.Range("G13").Value2 = "F2:I6"
+
+    Set linkMapWs = wb.Worksheets.Add(After:=settingsWs)
+    linkMapWs.Name = modEmissionReportCore.DecodeUnicodeText("94FE,63A5,66FF,6362,8BBE,7F6E")
+    linkMapWs.Range("B5").Value2 = modEmissionReportCore.DecodeUnicodeText("0045,0078,0063,0065,006C,5DE5,4F5C,7C3F")
+    linkMapWs.Range("C5").Value2 = sourcePath
+    linkMapWs.Range("E5").Value2 = modEmissionReportCore.DecodeUnicodeText("4FDD,7559")
+
+    Set photoMapWs = wb.Worksheets.Add(After:=linkMapWs)
+    photoMapWs.Name = modEmissionReportCore.DecodeUnicodeText("7167,7247,63D2,5165,8BBE,7F6E")
+
+    wb.SaveAs Filename:=savePath, FileFormat:=xlOpenXMLWorkbookMacroEnabled
+    Application.DisplayAlerts = oldAlerts
+
+    Set CreateCustomLinksPackageFixture = wb
+End Function
+
+Private Sub ConfigureFixturePhotoRow( _
+    ByVal photoMapWs As Worksheet, _
+    ByVal reportName As String, _
+    ByVal leftPath As String, _
+    ByVal rightPath As String)
+
+    photoMapWs.Range("B5").Value2 = reportName
+    photoMapWs.Range("C5").Value2 = modEmissionReportCore.DecodeUnicodeText("662F")
+    photoMapWs.Range("D5").Value2 = "A2:D6"
+    photoMapWs.Range("E5").Value2 = "F2:I6"
+    photoMapWs.Range("K5").Value2 = leftPath
+    photoMapWs.Range("L5").Value2 = rightPath
+End Sub
+
+Private Function CountDeliveredReportShapes( _
+    ByVal workbookPath As String, _
+    ByVal reportSheetName As String) As Long
+
+    Dim wb As Workbook
+
+    Set wb = modOfficeSafety.OpenWorkbookSafely( _
+        workbookPath, 0, True, True, False, False)
+    CountDeliveredReportShapes = wb.Worksheets(reportSheetName).Shapes.Count
+    wb.Close SaveChanges:=False
+End Function
+
+Private Function CountSubstringOccurrences( _
+    ByVal sourceText As String, _
+    ByVal tokenText As String) As Long
+
+    Dim pos As Long
+    Dim count As Long
+
+    If sourceText = vbNullString Or tokenText = vbNullString Then Exit Function
+    pos = 1
+    Do
+        pos = InStr(pos, sourceText, tokenText, vbTextCompare)
+        If pos = 0 Then Exit Do
+        count = count + 1
+        pos = pos + Len(tokenText)
+    Loop
+    CountSubstringOccurrences = count
+End Function
+
 Private Sub AssertEqual( _
     ByVal expectedValue As String, _
     ByVal actualValue As String, _
@@ -1457,4 +2617,629 @@ Private Sub AssertEqual( _
         Err.Raise vbObjectError + 3402, "modReportPackageSelfTest", _
             messageText & " Expected=" & expectedValue & "; Actual=" & actualValue
     End If
+End Sub
+
+Public Function RunCustomLinksWarningFlowSelfTests() As String
+
+    Dim fso As Object
+    Dim tempDir As String
+    Dim templatePath As String
+    Dim templateWb As Workbook
+    Dim deliveredWb As Workbook
+    Dim preparedWb As Workbook
+    Dim checkSheet As Worksheet
+    Dim reportSheetName As String
+    Dim settingsSheetName As String
+    Dim checkSheetName As String
+    Dim recordSheetName As String
+    Dim request As Object
+    Dim pkgResult As Object
+    Dim batchId As String
+    Dim tempWorkingPath As String
+    Dim checkSheetDump As String
+
+    On Error GoTo Failed
+    reportSheetName = "RDE"
+    settingsSheetName = modEmissionReportCore.DecodeUnicodeText("81EA,52A8,5316,8BBE,7F6E")
+    checkSheetName = modEmissionReportCore.DecodeUnicodeText("81EA,52A8,5316,68C0,67E5")
+    recordSheetName = modReportPackageSelfTest.RecordSheetName()
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    tempDir = fso.BuildPath(fso.GetSpecialFolder(2), "rp_cl_warn_" & fso.GetTempName)
+    fso.CreateFolder tempDir
+    templatePath = fso.BuildPath(tempDir, "clean_template.xlsm")
+
+    Set templateWb = CreateCustomLinksPackageFixture(templatePath)
+    templateWb.Worksheets(1).Name = reportSheetName
+    templateWb.Worksheets(settingsSheetName).Range("A13").Value2 = reportSheetName
+    ' Short marker <= 3 chars is excluded from generation with 0 proofreading warnings.
+    templateWb.Worksheets(reportSheetName).Range("B2").Value2 = "1#"
+    templateWb.Worksheets(settingsSheetName).Range("D13").Value2 = _
+        "'" & reportSheetName & "'!B2"
+    templateWb.Save
+
+    ' 1. Zero-warning interactive run completes in a single pass without false warning cancellation.
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "clean_custom_links"
+    request("PauseOnPendingWarnings") = True
+    request("CloseWorkingWorkbook") = True
+
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    batchId = CStr(pkgResult("BatchId"))
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Zero-warning custom-links package must complete without AllowConfirmedWarnings."
+    AssertTrue Not (pkgResult.Exists("PendingWarningConfirmation") And _
+        CBool(pkgResult("PendingWarningConfirmation"))), _
+        "Zero-warning custom-links package must not flag PendingWarningConfirmation."
+    AssertTrue Not modReportPackage.ReportPackageLogContains( _
+        templateWb, batchId, "CANCELLED"), _
+        "Zero-warning custom-links package must not write any CANCELLED row."
+
+    Set deliveredWb = modOfficeSafety.OpenWorkbookSafely( _
+        CStr(pkgResult("WorkingPath")), 0, True, True, False, False)
+    Set checkSheet = deliveredWb.Worksheets(checkSheetName)
+    checkSheetDump = JoinWorksheetColumnText(checkSheet, "B")
+    AssertTrue InStr(1, checkSheetDump, "RefreshAll", vbTextCompare) > 0, _
+        "Check sheet link processing log must retain RefreshAll progress output."
+    AssertTrue InStr(1, checkSheetDump, _
+        modEmissionReportCore.DecodeUnicodeText("672A,53D1,73B0,5F02,5E38,3002"), _
+        vbBinaryCompare) > 0, _
+        "Zero-warning check sheet must record no anomalies found."
+    deliveredWb.Close SaveChanges:=False
+    Set deliveredWb = Nothing
+
+    ' 2. Genuine non-blocking warning + PauseOnPendingWarnings=True + confirm=True:
+    '    suspends with Status=STARTED, preserves check sheet, and commits in the SAME BatchId
+    '    without re-running proofreading or metrology queries.
+    templateWb.Worksheets(reportSheetName).Range("B2").Value2 = "WT2026-0001"
+    templateWb.Worksheets(reportSheetName).Range("A3:B3").Value = Array("VIN", "LS5A2DME5TA200024")
+    templateWb.Worksheets(reportSheetName).Range("A4:B4").Value = Array( _
+        modEmissionReportCore.DecodeUnicodeText("91CC,7A0B,8868,8BFB,6570"), "600000")
+    templateWb.Worksheets(reportSheetName).Range("C113").NumberFormat = "yyyy-mm-dd"
+    templateWb.Worksheets(reportSheetName).Range("C113").Value = DateSerial(2024, 6, 15)
+    templateWb.Worksheets(recordSheetName).Range("A2").Value2 = _
+        "RDE" & modEmissionReportCore.DecodeUnicodeText("8BD5,9A8C,8BB0,5F55,5355")
+    templateWb.Worksheets(recordSheetName).Range("A3:B3").Value = Array("VIN", "LS5A2DME5TA200024")
+    templateWb.Worksheets(recordSheetName).Range("A4:C4").Value = Array( _
+        modEmissionReportCore.DecodeUnicodeText("8BBE,5907,7F16,53F7"), _
+        modEmissionReportCore.DecodeUnicodeText("8BBE,5907,540D,79F0"), _
+        modEmissionReportCore.DecodeUnicodeText("6709,6548,671F"))
+    templateWb.Worksheets(recordSheetName).Range("A5:B5").Value = Array("DEV-001", "Analyzer")
+    templateWb.Worksheets(recordSheetName).Range("C5").NumberFormat = "yyyy-mm-dd"
+    templateWb.Worksheets(recordSheetName).Range("C5").Value = DateSerial(2020, 1, 1)
+    templateWb.Worksheets(recordSheetName).Columns("C").ColumnWidth = 20
+    templateWb.Save
+
+    modQueryAdapter.EnableControlledAdapters
+    modDeviceExpiryRefresh.InitializeDeviceRefreshRound
+    modQueryAdapter.BeginControlledWritebackFixture
+
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "warn_confirm_pkg"
+    request("PauseOnPendingWarnings") = True
+    request("CloseWorkingWorkbook") = True
+
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    batchId = CStr(pkgResult("BatchId"))
+    tempWorkingPath = CStr(pkgResult("TempWorkingPath"))
+
+    AssertEqual "STARTED", CStr(pkgResult("Status")), _
+        "Interactive warning pause must keep package in STARTED state before user decision: " & _
+        CStr(pkgResult("Detail"))
+    AssertTrue CBool(pkgResult("PendingWarningConfirmation")), _
+        "Interactive warning pause must expose PendingWarningConfirmation=True."
+    AssertTrue Not modReportPackage.ReportPackageLogContains( _
+        templateWb, batchId, "CANCELLED"), _
+        "Interactive warning pause must not pre-write a false CANCELLED row."
+    AssertEqual "1", CStr(modDeviceExpiryRefresh.GetControlledQueryCount()), _
+        "Preparation pass must query expired device once."
+
+    Set preparedWb = pkgResult("PreparedWorkbook")
+    AssertTrue Not preparedWb Is Nothing, _
+        "Prepared workbook must remain open while awaiting user confirmation."
+    Set checkSheet = preparedWb.Worksheets(checkSheetName)
+    AssertTrue Not checkSheet Is Nothing, _
+        "Prepared workbook must keep the check sheet alive for user inspection."
+    Set preparedWb = Nothing
+
+    Set pkgResult = modReportPackage.ResolveReportPackageWarningConfirmation( _
+        pkgResult, True, request)
+    AssertEqual batchId, CStr(pkgResult("BatchId")), _
+        "Confirmed warning commit must complete under the same BatchId."
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Confirmed warning commit must mark the package COMPLETED: " & CStr(pkgResult("Detail"))
+    AssertTrue InStr(1, CStr(pkgResult("Detail")), "WarningsConfirmed=True", vbTextCompare) > 0, _
+        "Confirmed warning commit must record confirmation in Detail."
+    AssertEqual "1", CStr(modDeviceExpiryRefresh.GetControlledQueryCount()), _
+        "Confirmed warning commit must NOT re-run proofreading or metrology queries."
+    AssertTrue Not modReportPackage.ReportPackageLogContains( _
+        templateWb, batchId, "CANCELLED"), _
+        "Confirmed warning commit must have zero CANCELLED rows for the batch."
+    AssertTrue fso.FileExists(CStr(pkgResult("WorkingPath"))), _
+        "Confirmed warning commit must save the working workbook."
+    AssertTrue fso.FileExists(CStr(pkgResult("ArchivePath"))), _
+        "Confirmed warning commit must save the archive workbook."
+    AssertTrue Not fso.FileExists(tempWorkingPath), _
+        "Confirmed warning commit must clean up the temporary staging workbook."
+    Set pkgResult = modReportPackage.ResolveReportPackageWarningConfirmation( _
+        pkgResult, True, request)
+    AssertEqual "COMPLETED", CStr(pkgResult("Status")), _
+        "Repeating ResolveReportPackageWarningConfirmation on a completed package must stay COMPLETED."
+
+    ' 3. Genuine warning + PauseOnPendingWarnings=True + confirm=False:
+    '    cleans up temp workbook and marks the same BatchId CANCELLED once.
+    modQueryAdapter.BeginControlledWritebackFixture
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "warn_decline_pkg"
+    request("PauseOnPendingWarnings") = True
+    request("CloseWorkingWorkbook") = True
+
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    batchId = CStr(pkgResult("BatchId"))
+    tempWorkingPath = CStr(pkgResult("TempWorkingPath"))
+    AssertEqual "STARTED", CStr(pkgResult("Status")), _
+        "Second interactive warning run must also pause in STARTED state."
+
+    Set pkgResult = modReportPackage.ResolveReportPackageWarningConfirmation( _
+        pkgResult, False, request)
+    AssertEqual batchId, CStr(pkgResult("BatchId")), _
+        "Declined warning cancellation must stay on the same BatchId."
+    AssertEqual "CANCELLED", CStr(pkgResult("Status")), _
+        "Declining pending warnings must mark the package CANCELLED."
+    AssertTrue modReportPackage.ReportPackageLogContains( _
+        templateWb, batchId, "CANCELLED"), _
+        "Declined warning cancellation must append a CANCELLED log row."
+    AssertTrue Not fso.FileExists(tempWorkingPath), _
+        "Declining pending warnings must delete the temporary staging workbook."
+    AssertTrue Not fso.FileExists(CStr(pkgResult("WorkingPath"))), _
+        "Declining pending warnings must not create the working workbook."
+
+    ' 4. Headless unconfirmed warning (PauseOnPendingWarnings=False) cancels immediately and cleans up.
+    modQueryAdapter.BeginControlledWritebackFixture
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "warn_headless_pkg"
+    request("CloseWorkingWorkbook") = True
+
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "CANCELLED", CStr(pkgResult("Status")), _
+        "Headless unconfirmed warning must return CANCELLED immediately."
+    AssertTrue CBool(pkgResult("PendingWarningConfirmation")), _
+        "Headless unconfirmed warning must still expose PendingWarningConfirmation=True."
+
+    ' 5. Existing output file conflict must report BLOCKED (OUTPUT_FILE_EXISTS), never CANCELLED,
+    '    and fail fast before creating any staging workbook.
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "clean_custom_links"
+    request("CloseWorkingWorkbook") = True
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "BLOCKED", CStr(pkgResult("Status")), _
+        "Existing output file conflict must be BLOCKED rather than CANCELLED."
+    AssertEqual "OUTPUT_FILE_EXISTS", CStr(pkgResult("ProblemCode")), _
+        "Existing output file conflict must expose OUTPUT_FILE_EXISTS."
+
+    ' 6. Abandoning a suspended warning package (without calling Resolve) cleans up its temp workbook
+    '    and transitions its status out of STARTED when a subsequent run starts.
+    Dim abandonedPkg As Object
+    Dim abandonedTempPath As String
+
+    modQueryAdapter.BeginControlledWritebackFixture
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "warn_abandoned_pkg"
+    request("PauseOnPendingWarnings") = True
+    request("CloseWorkingWorkbook") = True
+    Set abandonedPkg = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    abandonedTempPath = CStr(abandonedPkg("TempWorkingPath"))
+    AssertEqual "STARTED", CStr(abandonedPkg("Status")), _
+        "Suspended package must begin in STARTED state before abandonment test."
+    AssertTrue fso.FileExists(abandonedTempPath), _
+        "Suspended package must hold a temp staging file while paused."
+
+    ' Starting a new custom-links execution must clean up the orphaned suspended package.
+    Set request = modReportPackage.CreateReportPackageRequest()
+    request("OutputFolder") = tempDir
+    request("ReportBaseName") = "clean_custom_links"
+    request("CloseWorkingWorkbook") = True
+    Set pkgResult = modReportPackage.ExecuteReportPackage( _
+        templateWb, "CUSTOM_LINKS", request)
+    AssertEqual "BLOCKED", CStr(pkgResult("Status")), _
+        "Subsequent run against existing output must still report BLOCKED."
+    AssertEqual "CANCELLED", CStr(abandonedPkg("Status")), _
+        "Abandoned suspended package must transition out of STARTED to CANCELLED."
+    AssertTrue Not fso.FileExists(abandonedTempPath), _
+        "Abandoned suspended package must delete its leaked temporary staging workbook."
+    AssertTrue Not abandonedPkg.Exists("PreparedWorkbook"), _
+        "Abandoned suspended package must release its PreparedWorkbook reference."
+
+    modQueryAdapter.EnableRealAdapters
+    RunCustomLinksWarningFlowSelfTests = "PASS"
+    GoTo Cleanup
+
+Failed:
+    RunCustomLinksWarningFlowSelfTests = "FAIL: " & CStr(Err.Number) & " - " & Err.Description
+Cleanup:
+    On Error Resume Next
+    modEmissionReportCore.AbandonPendingCustomLinksPackage abandonedPkg
+    modEmissionReportCore.AbandonPendingCustomLinksPackage
+    modQueryAdapter.EnableRealAdapters
+    If Not deliveredWb Is Nothing Then deliveredWb.Close SaveChanges:=False
+    If Not preparedWb Is Nothing Then preparedWb.Close SaveChanges:=False
+    If Not pkgResult Is Nothing Then
+        If pkgResult.Exists("PreparedWorkbook") Then
+            If IsObject(pkgResult("PreparedWorkbook")) Then
+                pkgResult("PreparedWorkbook").Close SaveChanges:=False
+            End If
+        End If
+    End If
+    If Not templateWb Is Nothing Then templateWb.Close SaveChanges:=False
+    If tempDir <> vbNullString Then
+        If fso.FolderExists(tempDir) Then fso.DeleteFolder tempDir, True
+    End If
+    On Error GoTo 0
+End Function
+
+Private Function JoinWorksheetColumnText( _
+    ByVal ws As Worksheet, _
+    ByVal colLetter As String) As String
+
+    Dim lastRow As Long
+    Dim r As Long
+    Dim v As Variant
+    Dim joined As String
+
+    lastRow = ws.Cells(ws.Rows.Count, colLetter).End(xlUp).Row
+    For r = 1 To lastRow
+        v = ws.Cells(r, colLetter).Value2
+        If Not IsError(v) And Not IsEmpty(v) Then
+            joined = joined & CStr(v) & vbLf
+        End If
+    Next r
+    JoinWorksheetColumnText = joined
+End Function
+
+Private Sub VerifySameCategoryRecordSectionsAndPackageSafety()
+
+    Dim wb As Workbook
+    Dim evap1 As Worksheet
+    Dim evap2 As Worksheet
+    Dim recordWs As Worksheet
+    Dim settingsWs As Worksheet
+    Dim legacyHiddenWs As Worksheet
+    Dim legacyLinkWs As Worksheet
+    Dim archiveWb As Workbook
+    Dim valResult As Object
+    Dim pkgDict As Object
+    Dim formulaIn As String
+    Dim formulaOut As String
+    Dim fso As Object
+    Dim tempFolder As String
+    Dim archivePath As String
+
+    ' P1-3: Two visible single-vehicle reports of the same category (蒸发1, 蒸发2)
+    ' must consume record-form sections sequentially rather than both matching Section 1.
+    Dim evap1Name As String
+    Dim evap2Name As String
+    evap1Name = modEmissionReportCore.DecodeUnicodeText("84B8,53D1") & "1"
+    evap2Name = modEmissionReportCore.DecodeUnicodeText("84B8,53D1") & "2"
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set evap1 = wb.Worksheets(1)
+    evap1.Name = evap1Name
+    evap1.Range("A1").Value2 = "VIN"
+    evap1.Range("B1").Value2 = "LS5A2DME5TA200111"
+    evap1.Range("C1").Value2 = "QC26EVAP0001"
+
+    Set evap2 = wb.Worksheets.Add(After:=evap1)
+    evap2.Name = evap2Name
+    evap2.Range("A1").Value2 = "VIN"
+    evap2.Range("B1").Value2 = "LS5A2DME5TA200222"
+    evap2.Range("C1").Value2 = "QC26EVAP0002"
+
+    Set recordWs = wb.Worksheets.Add(After:=evap2)
+    recordWs.Name = RecordSheetName()
+    recordWs.Range("A1").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84B8,53D1,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+    recordWs.Range("A2").Value2 = "VIN"
+    recordWs.Range("B2").Value2 = "LS5A2DME5TA200111"
+    recordWs.Range("A10").Value2 = modEmissionReportCore.DecodeUnicodeText( _
+        "84B8,53D1,6392,653E,8BD5,9A8C,8BB0,5F55,5355")
+    recordWs.Range("A11").Value2 = "VIN"
+    recordWs.Range("B11").Value2 = "LS5A2DME5TA200222"
+
+    Set settingsWs = wb.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = ChrW$(&H81EA) & ChrW$(&H52A8) & ChrW$(&H5316) & _
+        ChrW$(&H8BBE) & ChrW$(&H7F6E)
+    settingsWs.Range("A13").Value2 = evap1Name
+    settingsWs.Range("D13").Value2 = evap1Name & "!C1"
+    settingsWs.Range("A14").Value2 = evap2Name
+    settingsWs.Range("D14").Value2 = evap2Name & "!C1"
+
+    Set valResult = modReportValidation.ValidateReportPackage(wb, "BATCH")
+    AssertEqual "0", CStr(valResult("BlockingCount")), _
+        "Two visible EVAP reports must match their respective sequential EVAP record sections."
+
+    ' Corrupt Section 2 to match EVAP1's VIN: EVAP2 must detect the mismatch in Section 2
+    ' in both BATCH and SINGLE validation scopes.
+    recordWs.Range("B11").Value2 = "LS5A2DME5TA200111"
+    Set valResult = modReportValidation.ValidateReportPackage(wb, "BATCH")
+    AssertEqual "1", CStr(valResult("BlockingCount")), _
+        "EVAP2 must be compared against the second EVAP section rather than re-matching Section 1."
+    Set valResult = modReportValidation.ValidateReportPackage( _
+        wb, "SINGLE", evap2Name, "QC26EVAP0002")
+    AssertEqual "1", CStr(valResult("BlockingCount")), _
+        "SINGLE validation for EVAP2 must pre-claim EVAP1's section and detect Section 2 mismatch."
+    wb.Close SaveChanges:=False
+    Set wb = Nothing
+
+    ' P1-3: Two visible EXHAUST reports when only ONE exhaust+energy record section exists
+    ' must NOT let EXHAUST2 reuse EXHAUST1's section, while EXHAUST1 + WLTC MUST share Section 1.
+    Dim ex1Name As String
+    Dim ex2Name As String
+    Dim ex1Ws As Worksheet
+    Dim ex2Ws As Worksheet
+    Dim wltcWs As Worksheet
+    ex1Name = modEmissionReportCore.DecodeUnicodeText("6392,6C14") & "1"
+    ex2Name = modEmissionReportCore.DecodeUnicodeText("6392,6C14") & "2"
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set ex1Ws = wb.Worksheets(1)
+    ex1Ws.Name = ex1Name
+    ex1Ws.Range("A1").Value2 = "VIN"
+    ex1Ws.Range("B1").Value2 = "LS5A2DME5TA200111"
+    ex1Ws.Range("C1").Value2 = "QC26EXH00001"
+
+    Set wltcWs = wb.Worksheets.Add(After:=ex1Ws)
+    wltcWs.Name = "WLTC"
+    wltcWs.Range("A1").Value2 = "VIN"
+    wltcWs.Range("B1").Value2 = "LS5A2DME5TA200111"
+    wltcWs.Range("C1").Value2 = "QC26WLTC0001"
+
+    Set recordWs = wb.Worksheets.Add(After:=wltcWs)
+    recordWs.Name = RecordSheetName()
+    recordWs.Range("A1").Value2 = RecordSheetAlias(1)
+    recordWs.Range("A2").Value2 = "VIN"
+    recordWs.Range("B2").Value2 = "LS5A2DME5TA200111"
+
+    Set settingsWs = wb.Worksheets.Add(After:=recordWs)
+    settingsWs.Name = ChrW$(&H81EA) & ChrW$(&H52A8) & ChrW$(&H5316) & _
+        ChrW$(&H8BBE) & ChrW$(&H7F6E)
+    settingsWs.Range("A13").Value2 = ex1Name
+    settingsWs.Range("D13").Value2 = ex1Name & "!C1"
+    settingsWs.Range("A14").Value2 = "WLTC"
+    settingsWs.Range("D14").Value2 = "WLTC!C1"
+
+    Set valResult = modReportValidation.ValidateReportPackage(wb, "BATCH")
+    AssertEqual "0", CStr(valResult("BlockingCount")), _
+        "EXHAUST + WLTC must continue sharing a single combined exhaust+energy record section."
+
+    Set ex2Ws = wb.Worksheets.Add(After:=wltcWs)
+    ex2Ws.Name = ex2Name
+    ex2Ws.Range("A1").Value2 = "VIN"
+    ex2Ws.Range("B1").Value2 = "LS5A2DME5TA200111"
+    ex2Ws.Range("C1").Value2 = "QC26EXH00002"
+    settingsWs.Range("A15").Value2 = ex2Name
+    settingsWs.Range("D15").Value2 = ex2Name & "!C1"
+
+    Set valResult = modReportValidation.ValidateReportPackage(wb, "BATCH")
+    AssertEqual "1", CStr(valResult("BlockingCount")), _
+        "A second visible EXHAUST report missing its own record section must block with RECORD_SECTION_NOT_FOUND."
+
+    ' Add a second combined exhaust+energy section (Vehicle 2 VIN) + WLTC2:
+    ' [排气1, WLTC, 排气2, WLTC2] must pair (排气1, WLTC)->Section 1 and (排气2, WLTC2)->Section 2,
+    ' AND full/single RunReportProofreading must validate Section 2's expired equipment on 排气2!
+    Dim wltc2Ws As Worksheet
+    Dim proofLog As String
+    Dim proofCount As Long
+    Dim checkSheetName As String
+    Dim checkText As String
+
+    Dim testDateText As String
+    checkSheetName = modEmissionReportCore.DecodeUnicodeText("62A5,544A,6821,5BF9")
+    testDateText = modEmissionReportCore.DecodeUnicodeText( _
+        "68C0,6D4B,4E8E,0032,0030,0032,0035,5E74,0033,6708,0032,0030,65E5")
+    recordWs.Name = modEmissionReportCore.DecodeUnicodeText("65B0,8BB0,5F55,5355")
+    ex1Ws.Range("C116").Value2 = testDateText
+    wltcWs.Range("C116").Value2 = testDateText
+    ex2Ws.Range("B1").Value2 = "LS5A2DME5TA200999"
+    ex2Ws.Range("C116").Value2 = testDateText
+
+    Set wltc2Ws = wb.Worksheets.Add(After:=ex2Ws)
+    wltc2Ws.Name = "WLTC2"
+    wltc2Ws.Range("A1").Value2 = "VIN"
+    wltc2Ws.Range("B1").Value2 = "LS5A2DME5TA200999"
+    wltc2Ws.Range("C1").Value2 = "QC26WLTC0002"
+    wltc2Ws.Range("C116").Value2 = testDateText
+    settingsWs.Range("A16").Value2 = "WLTC2"
+    settingsWs.Range("D16").Value2 = "WLTC2!C1"
+
+    ' Section 1 (rows 1..8): valid equipment expiry 2027-12-31
+    recordWs.Range("A4").Value2 = modEmissionReportCore.DecodeUnicodeText("8BBE,5907,7F16,53F7")
+    recordWs.Range("B4").Value2 = modEmissionReportCore.DecodeUnicodeText("8BBE,5907,540D,79F0")
+    recordWs.Range("C4").Value2 = modEmissionReportCore.DecodeUnicodeText("6821,51C6,6709,6548,671F")
+    recordWs.Range("A5").Value2 = "DEV-SEC1"
+    recordWs.Range("B5").Value2 = "Analyzer-1"
+    recordWs.Range("C5").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C5").Value = DateSerial(2027, 12, 31)
+
+    ' Section 2 (rows 12..20): Vehicle 2 VIN + unrefreshable expired equipment 2020-01-01
+    recordWs.Range("A12").Value2 = RecordSheetAlias(1)
+    recordWs.Range("A13").Value2 = "VIN"
+    recordWs.Range("B13").Value2 = "LS5A2DME5TA200999"
+    recordWs.Range("A15").Value2 = modEmissionReportCore.DecodeUnicodeText("8BBE,5907,7F16,53F7")
+    recordWs.Range("B15").Value2 = modEmissionReportCore.DecodeUnicodeText("8BBE,5907,540D,79F0")
+    recordWs.Range("C15").Value2 = modEmissionReportCore.DecodeUnicodeText("6821,51C6,6709,6548,671F")
+    recordWs.Range("A16").Value2 = "DEV-QUERY-FAIL"
+    recordWs.Range("B16").Value2 = "Analyzer-2"
+    recordWs.Range("C16").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C16").Value = DateSerial(2020, 1, 1)
+
+    Set valResult = modReportValidation.ValidateReportPackage(wb, "BATCH")
+    AssertEqual "0", CStr(valResult("BlockingCount")), _
+        "[排气1, WLTC, 排气2, WLTC2] must pair cleanly with two combined record sections."
+
+    modQueryAdapter.EnableControlledAdapters
+    modEmissionReportCore.RunReportProofreading wb, proofLog, proofCount
+    checkText = JoinWorksheetColumnText(wb.Worksheets(checkSheetName), "E")
+    AssertTrue InStr(1, checkText, "C16", vbTextCompare) > 0, _
+        "Full RunReportProofreading must inspect Section 2 (C16) for the second EXHAUST report."
+
+    proofLog = vbNullString
+    proofCount = 0
+    modEmissionReportCore.RunReportProofreading wb, proofLog, proofCount, ex2Name
+    checkText = JoinWorksheetColumnText(wb.Worksheets(checkSheetName), "E")
+    AssertTrue InStr(1, checkText, "C16", vbTextCompare) > 0, _
+        "Single-report RunReportProofreading on 排气2 must pre-claim Section 1 and inspect Section 2 (C16)."
+    modQueryAdapter.EnableRealAdapters
+
+    wb.Close SaveChanges:=False
+    Set wb = Nothing
+
+    ' P0-4: Same-filename cross-folder Excel formulas, file:/// URIs, '' apostrophes,
+    ' residual link checks, and OLE ProgId|/!moniker preservation.
+    formulaIn = "='D:\dirA\[result.xlsx]Sheet1'!$A$1+'D:\dirB\[result.xlsx]Sheet1'!$A$1"
+    formulaOut = modEmissionReportCore.ReplaceExcelLinkText( _
+        formulaIn, "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx", True)
+    AssertEqual "='D:\dirA\[replaced.xlsx]Sheet1'!$A$1+'D:\dirB\[result.xlsx]Sheet1'!$A$1", _
+        formulaOut, _
+        "Cross-folder same-filename Excel formula in dirB must remain untouched even when bare replacement is allowed."
+    AssertTrue Not modEmissionReportCore.ResidualSourceMatches( _
+        "D:\dirB\result.xlsx", "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx"), _
+        "ResidualSourceMatches must not false-positive on a retained same-filename link in dirB."
+    AssertTrue modEmissionReportCore.ResidualSourceMatches( _
+        "D:\dirA\result.xlsx", "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx"), _
+        "ResidualSourceMatches must still flag an unreplaced link in dirA."
+    AssertTrue Not modEmissionReportCore.TextContainsResidualOldLink( _
+        formulaOut, "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx", False), _
+        "TextContainsResidualOldLink must not false-positive on dirB\[result.xlsx] after dirA replacement."
+    AssertTrue modEmissionReportCore.TextContainsResidualOldLink( _
+        formulaIn, "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx", False), _
+        "TextContainsResidualOldLink must detect unreplaced dirA\[result.xlsx]."
+
+    formulaIn = "='file:///D:/dirA/[result.xlsx]Sheet1'!$A$1+'file:///D:/dirB/[result.xlsx]Sheet1'!$A$1"
+    formulaOut = modEmissionReportCore.ReplaceExcelLinkText( _
+        formulaIn, "file:///D:/dirA/result.xlsx", "D:\dirA\replaced.xlsx", False)
+    AssertEqual "='file:///D:/dirA/[replaced.xlsx]Sheet1'!$A$1+'file:///D:/dirB/[result.xlsx]Sheet1'!$A$1", _
+        formulaOut, _
+        "file:/// oldSource must replace dirA URI token without touching dirB."
+
+    formulaIn = "='D:\O''Brien\[result.xlsx]Sheet1'!$A$1+'D:\dirB\[result.xlsx]Sheet1'!$A$1"
+    formulaOut = modEmissionReportCore.ReplaceExcelLinkText( _
+        formulaIn, "D:\O'Brien\result.xlsx", "D:\Smith's\replaced.xlsx", False)
+    AssertEqual "='D:\Smith''s\[replaced.xlsx]Sheet1'!$A$1+'D:\dirB\[result.xlsx]Sheet1'!$A$1", _
+        formulaOut, _
+        "Single-quoted Excel formulas with apostrophes must preserve '' escaping on replacement."
+    AssertTrue Not modEmissionReportCore.TextContainsResidualOldLink( _
+        formulaOut, "D:\O'Brien\result.xlsx", "D:\Smith's\replaced.xlsx", False), _
+        "Apostrophe-escaped replaced formula must pass residual check."
+
+    formulaIn = "='D:\dirA\[result.xlsx]Sheet1'!$A$1+'[result.xlsx]Sheet1'!$B$2"
+    formulaOut = modEmissionReportCore.ReplaceExcelLinkText( _
+        formulaIn, "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx", False)
+    AssertEqual "='D:\dirA\[replaced.xlsx]Sheet1'!$A$1+'[result.xlsx]Sheet1'!$B$2", _
+        formulaOut, _
+        "Bare open-workbook reference must not be rewritten when a conflicting same-filename link exists."
+    formulaOut = modEmissionReportCore.ReplaceExcelLinkText( _
+        formulaIn, "D:\dirA\result.xlsx", "D:\dirA\replaced.xlsx", True)
+    AssertEqual "='D:\dirA\[replaced.xlsx]Sheet1'!$A$1+'[replaced.xlsx]Sheet1'!$B$2", _
+        formulaOut, _
+        "Bare open-workbook reference must still be rewritten when unambiguous."
+
+    AssertTrue modEmissionReportCore.OleSourceNamesMatch( _
+        "Word.Document.12|D:\dirA\spec.docx!OLE_LINK1", "D:\dirA\spec.docx!OLE_LINK1"), _
+        "OLE link matching must accept matching full path with optional ProgId prefix."
+    AssertTrue modEmissionReportCore.OleSourceNamesMatch( _
+        "Word.Document.12|D:\dirA\spec.docx!OLE_LINK1", "D:\dirA\spec.docx"), _
+        "OLE link matching must match file-only oldSource against moniker-Bearing SourceName."
+    AssertTrue Not modEmissionReportCore.OleSourceNamesMatch( _
+        "D:\dirB\spec.docx!OLE_LINK1", "D:\dirA\spec.docx!OLE_LINK1"), _
+        "OLE link matching must reject same-filename OLE links from a different folder."
+    AssertEqual "Word.Document.12|D:\dirA\new_spec.docx!OLE_LINK1", _
+        modEmissionReportCore.BuildUpdatedOleSourceName( _
+            "Word.Document.12|D:\dirA\spec.docx!OLE_LINK1", "D:\dirA\new_spec.docx"), _
+        "OLE SourceName replacement must preserve ProgId| prefix and !item moniker."
+
+    ' P1-4: Completed package PDF folder must report OutputFolder and fall back to wbTemplate.Path when empty.
+    Set pkgDict = CreateObject("Scripting.Dictionary")
+    pkgDict.CompareMode = vbTextCompare
+    pkgDict("OutputFolder") = "D:\ExportedReports\Batch01"
+    AssertEqual "D:\ExportedReports\Batch01", _
+        modEmissionReportCore.ResolveCompletedPackagePdfFolder(pkgDict, ThisWorkbook), _
+        "Completed package summary must report packageResult(OutputFolder) when present."
+    pkgDict("OutputFolder") = vbNullString
+    AssertEqual ThisWorkbook.Path, _
+        modEmissionReportCore.ResolveCompletedPackagePdfFolder(pkgDict, ThisWorkbook), _
+        "Completed package summary must fall back to wbTemplate.Path when OutputFolder is empty."
+
+    ' P0-5: Legacy VeryHidden English helper sheets must be scrubbed of stored file paths in archives.
+    AssertTrue modEmissionReportCore.IsArchivePathMetadataSheet("AutomationSettings"), _
+        "AutomationSettings must be classified as an archive path metadata sheet."
+    AssertTrue modEmissionReportCore.IsArchivePathMetadataSheet("LinkReplacementSettings"), _
+        "LinkReplacementSettings must be classified as an archive path metadata sheet."
+    AssertTrue modEmissionReportCore.IsArchivePathMetadataSheet("PhotoInsertionSettings"), _
+        "PhotoInsertionSettings must be classified as an archive path metadata sheet."
+    AssertTrue modEmissionReportCore.IsArchivePathMetadataSheet("AutomationCheck"), _
+        "AutomationCheck must be classified as an archive path metadata sheet."
+    AssertTrue modEmissionReportCore.IsArchivePathMetadataSheet("EnergyParameterSettings"), _
+        "EnergyParameterSettings must be classified as an archive path metadata sheet."
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    tempFolder = Environ$("TEMP") & "\er_legacy_archive_" & _
+        Format$(Now, "yyyymmddhhnnss") & "_" & CStr(CLng(Timer * 1000))
+    MkDir tempFolder
+    archivePath = tempFolder & "\archive_clean.xlsx"
+
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    wb.Worksheets(1).Name = "Report"
+    wb.Worksheets(1).Range("A1").Value2 = "Clean report value"
+
+    Set legacyHiddenWs = wb.Worksheets.Add(After:=wb.Worksheets(1))
+    legacyHiddenWs.Name = "AutomationSettings"
+    legacyHiddenWs.Range("B8").Value2 = "D:\Confidential\ClientFolder\output"
+    legacyHiddenWs.Visible = xlSheetVeryHidden
+
+    Set legacyLinkWs = wb.Worksheets.Add(After:=legacyHiddenWs)
+    legacyLinkWs.Name = "LinkReplacementSettings"
+    legacyLinkWs.Range("C5").Value2 = "\\fileserver\lab\raw\result.xlsx"
+    legacyLinkWs.Visible = xlSheetVeryHidden
+
+    Dim legacyEnergyWs As Worksheet
+    Set legacyEnergyWs = wb.Worksheets.Add(After:=legacyLinkWs)
+    legacyEnergyWs.Name = "EnergyParameterSettings"
+    legacyEnergyWs.Range("B3").Value2 = "file:///D:/Templates/energy_template.docx"
+    legacyEnergyWs.Visible = xlSheetVeryHidden
+
+    wb.SaveAs tempFolder & "\source.xlsm", xlOpenXMLWorkbookMacroEnabled
+    modEmissionReportCore.CreateArchiveWithoutLinks wb, archivePath
+    wb.Close SaveChanges:=False
+    Set wb = Nothing
+
+    Set archiveWb = modOfficeSafety.OpenWorkbookSafely( _
+        archivePath, 0, True, True, False, False)
+    AssertEqual vbNullString, _
+        Trim$(CStr(archiveWb.Worksheets("AutomationSettings").Range("B8").Value2)), _
+        "Archive must scrub file paths stored on VeryHidden AutomationSettings."
+    AssertEqual vbNullString, _
+        Trim$(CStr(archiveWb.Worksheets("LinkReplacementSettings").Range("C5").Value2)), _
+        "Archive must scrub UNC paths stored on VeryHidden LinkReplacementSettings."
+    AssertEqual vbNullString, _
+        Trim$(CStr(archiveWb.Worksheets("EnergyParameterSettings").Range("B3").Value2)), _
+        "Archive must scrub file:// URIs stored on VeryHidden EnergyParameterSettings."
+    archiveWb.Close SaveChanges:=False
+    Set archiveWb = Nothing
+
+    On Error Resume Next
+    fso.DeleteFolder tempFolder, True
+    Err.Clear
+    On Error GoTo 0
 End Sub

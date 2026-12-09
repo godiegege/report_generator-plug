@@ -134,6 +134,8 @@ Public Function RunDeviceExpiryRefreshSelfTests() As String
     AssertTest actualText = "PASS", "保留日期台账验证：" & actualText
     actualText = RunHeaderAlignmentRefreshSelfTests()
     AssertTest actualText = "PASS", "表头口径对齐验证：" & actualText
+    actualText = RunMergedDeviceNumberAndHeaderSelfTests()
+    AssertTest actualText = "PASS", "纵向合并编号与双行表头并排边界验证：" & actualText
     expectedNewDate = DateAdd("yyyy", 1, Date)
     ' E8D2 用例必须独立于共用 expectedNewDate：其后 F/G/H 等多处断言以
     ' expectedNewDate 为基准，E8D2 只能读写自己的期望值变量 e8d2ExpectedDate。
@@ -1899,6 +1901,8 @@ Public Function RunRetainedExpiryLedgerSelfTests() As String
     Dim failureText As String
 
     On Error GoTo Failed
+    AssertTest RunOriginalExpiryCoverageSelfTests() = "PASS", _
+        "Originally valid test dates must retain coverage after a later refresh."
     For Each readbackFailure In Array(False, True)
         For Each textFormat In Array(False, True)
             For Each date1904 In Array(False, True)
@@ -1961,6 +1965,451 @@ Failed:
     RunRetainedExpiryLedgerSelfTests = "FAIL: " & _
         CStr(failureNumber) & " - " & failureText
 End Function
+
+Public Function RunOriginalExpiryCoverageSelfTests() As String
+    Dim fixtureWorkbook As Workbook
+    Dim recordSheet As Worksheet
+    Dim resultSheet As Worksheet
+    Dim testDates As Collection
+    Dim tempPath As String
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim blocked As Boolean
+
+    On Error GoTo Failed
+
+    ' 场景 1 & 4 & 5（同设备）：原有效期覆盖早期报告、多车混合覆盖与缺口阻断、保存重开一致
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "PER-VEHICLE-CAL", "Review device", DateSerial(2025, 4, 3))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+
+    PrepareControlledRound outputRow, issueLog, issueCount
+    Set testDates = New Collection
+    testDates.Add DateSerial(2025, 4, 2)
+    testDates.Add DateSerial(2025, 4, 10)
+    blocked = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordSheet, 1, 20, "Report", "R-MIXED-FIRST", DateSerial(2025, 4, 10), _
+        resultSheet, outputRow, issueLog, issueCount, vbNullString, testDates)
+    AssertTest Not blocked, _
+        "A multi-vehicle report running first may use original coverage and a queried interval."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "A mixed-coverage multi-vehicle report running first must write the verified expiry."
+    CloseFixture fixtureWorkbook
+
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "PER-VEHICLE-CAL", "Review device", DateSerial(2025, 4, 3))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-BEFORE-CAL", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "The original expiry must cover the earlier report."
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "An originally valid device must not be queried."
+
+    blocked = RunRefresh(recordSheet, resultSheet, "R-AFTER-CAL", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "The later report must accept the new calibration interval."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "The later report must write its verified expiry."
+    blocked = RunRefresh(recordSheet, resultSheet, "R-BEFORE-CAL", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "The earlier report must remain valid in the same round."
+
+    ' 保存并重新打开工作簿（场景 5：同设备绑定跨重开保持一致）
+    Set fixtureWorkbook = ReopenLedgerFixtureWorkbook( _
+        fixtureWorkbook, recordSheet, resultSheet, tempPath)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-ORIGINAL-BOUNDARY", _
+        DateSerial(2025, 4, 3), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Persisted original coverage must include its final valid day after reopen."
+
+    Set testDates = New Collection
+    testDates.Add DateSerial(2025, 4, 2)
+    testDates.Add DateSerial(2025, 4, 10)
+    blocked = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordSheet, 1, 20, "Report", "R-MIXED-COVERAGE", DateSerial(2025, 4, 10), _
+        resultSheet, outputRow, issueLog, issueCount, vbNullString, testDates)
+    AssertTest Not blocked, _
+        "A multi-vehicle report may use both original coverage and a queried interval after reopen."
+
+    Set testDates = New Collection
+    testDates.Add DateSerial(2025, 4, 4)
+    testDates.Add DateSerial(2025, 4, 10)
+    blocked = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordSheet, 1, 20, "Report", "R-GAP", DateSerial(2025, 4, 10), _
+        resultSheet, outputRow, issueLog, issueCount, vbNullString, testDates)
+    AssertTest blocked, "A date between original expiry and the next calibration must block."
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "Shared verdicts must use the persisted ledger without another query."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "Historical verdicts must not change the retained expiry."
+
+    ' 场景 6：旧 V2 台账缺少原有效期归属信息，但有覆盖日期的校准区间 -> 区间内继续通过，区间外阻断
+    AssertWorkbookLedgerUsesV2WithOwner fixtureWorkbook
+    DowngradeWorkbookLedgerToV2 fixtureWorkbook
+    Set fixtureWorkbook = ReopenLedgerFixtureWorkbook( _
+        fixtureWorkbook, recordSheet, resultSheet, tempPath)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-V2-INTERVAL-COVERED", _
+        DateSerial(2025, 4, 8), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, _
+        "A V2 ledger entry without owner key must still pass when its calibration interval covers the test date."
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "A V2 ledger interval check must not re-query the device."
+    blocked = RunRefresh(recordSheet, resultSheet, "R-V2-UNOWNED-ORIGINAL", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "A V2 ledger entry without owner key must not infer ownership of OriginalDate."
+    CloseFixture fixtureWorkbook
+    DeleteTempFixtureFile tempPath
+
+    ' 场景 6 补充：归属未知的旧记录，后续同设备再次查询成功也不能自动把原有效期补成当前设备
+    modDeviceExpiryRefresh.ResetControlledRecalFixture
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-RECAL", "Review device", DateSerial(2023, 12, 15))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-RECAL-STAGE1", _
+        DateSerial(2024, 6, 15), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "First recalibration stage must succeed."
+    AssertWorkbookLedgerUsesV2WithOwner fixtureWorkbook
+    DowngradeWorkbookLedgerToV2 fixtureWorkbook
+    Set fixtureWorkbook = ReopenLedgerFixtureWorkbook( _
+        fixtureWorkbook, recordSheet, resultSheet, tempPath)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-RECAL-STAGE2", _
+        DateSerial(2026, 6, 15), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Second recalibration query on V2 entry must succeed."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2028, 12, 31), _
+        "Second recalibration stage must write 2028-12-31."
+    blocked = RunRefresh(recordSheet, resultSheet, "R-RECAL-UNOWNED-ORIG", _
+        DateSerial(2023, 12, 10), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "Subsequent query success on an unowned ledger entry must not bind OriginalDate to the current device."
+    blocked = RunRefresh(recordSheet, resultSheet, "R-RECAL-STAGE1-STILL-VALID", _
+        DateSerial(2024, 6, 15), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, _
+        "Existing first calibration interval from the V2 ledger must remain valid after stage 2 update."
+    CloseFixture fixtureWorkbook
+    DeleteTempFixtureFile tempPath
+    modDeviceExpiryRefresh.ResetControlledRecalFixture
+
+    ' 场景 2：更换设备（写回日期变化）后，试验日期早于新设备校准日 -> 单车与多车均阻断，跨轮与重开一致
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "DEV-INITIAL-A", "Review device", DateSerial(2025, 4, 3))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-INIT-A", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Initial device A refresh must succeed."
+
+    ' 更换为新设备 PER-VEHICLE-CAL-NEW（校准日 2025-04-05，有效期 2025-12-31 与旧写回日期不同），保留旧写回日期
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "PER-VEHICLE-CAL-NEW"
+    blocked = RunRefresh(recordSheet, resultSheet, "R-REPLACE-DIFF-DATE", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Replaced device must pass on 2025-04-10 within its new interval."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "Replaced device must write its new expiry date."
+
+    blocked = RunRefresh(recordSheet, resultSheet, "R-EARLY-AFTER-REPLACE", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "After device replacement, an earlier report before the new device's calibration date must block."
+
+    Set testDates = New Collection
+    testDates.Add DateSerial(2025, 4, 2)
+    testDates.Add DateSerial(2025, 4, 10)
+    blocked = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordSheet, 1, 20, "Report", "R-MULTI-AFTER-REPLACE", DateSerial(2025, 4, 10), _
+        resultSheet, outputRow, issueLog, issueCount, vbNullString, testDates)
+    AssertTest blocked, _
+        "A multi-vehicle report must block when one vehicle lacks valid basis after device replacement."
+
+    Set fixtureWorkbook = ReopenLedgerFixtureWorkbook( _
+        fixtureWorkbook, recordSheet, resultSheet, tempPath)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-EARLY-REOPEN", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "After workbook reopen, the replaced device must still block the earlier report."
+    CloseFixture fixtureWorkbook
+    DeleteTempFixtureFile tempPath
+
+    ' 场景 3：更换设备，新旧有效期相同（无需写单元格） -> 同样清空原有效期归属并阻断早期报告
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "PER-VEHICLE-CAL-OLD", "Review device", DateSerial(2025, 4, 3))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-OLD-WRITE", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Old device writeback must succeed."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 12, 31), _
+        "Old device must write 2025-12-31."
+
+    ' 更换为另一台返回相同有效期 2025-12-31（校准日 2025-04-05）的设备 PER-VEHICLE-CAL-SAME
+    recordSheet.Range(FIXTURE_NUMBER_COL & "2").Value2 = "PER-VEHICLE-CAL-SAME"
+    blocked = RunRefresh(recordSheet, resultSheet, "R-SAME-DATE-REPLACE", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Same-expiry replacement must pass on 2025-04-10."
+
+    blocked = RunRefresh(recordSheet, resultSheet, "R-SAME-DATE-EARLY", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "Same-expiry device replacement must still clear OriginalDate ownership and block 2025-04-02."
+
+    Set testDates = New Collection
+    testDates.Add DateSerial(2025, 4, 2)
+    testDates.Add DateSerial(2025, 4, 10)
+    blocked = modEmissionReportCore.RefreshRecordDevicesForProofreading( _
+        recordSheet, 1, 20, "Report", "R-SAME-DATE-MULTI", DateSerial(2025, 4, 10), _
+        resultSheet, outputRow, issueLog, issueCount, vbNullString, testDates)
+    AssertTest blocked, _
+        "Same-expiry device replacement must also block a multi-vehicle report with an uncovered vehicle."
+
+    Set fixtureWorkbook = ReopenLedgerFixtureWorkbook( _
+        fixtureWorkbook, recordSheet, resultSheet, tempPath)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-SAME-DATE-EARLY-REOPEN", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "Same-expiry replacement must still block 2025-04-02 in a new round after reopen."
+    CloseFixture fixtureWorkbook
+    DeleteTempFixtureFile tempPath
+
+    ' 场景 7：既有原有效期虽覆盖试验日，但当前单元格过期而触发查询且系统返回事后校准 -> 不得写回并阻断
+    Set fixtureWorkbook = CreateDeviceFixture( _
+        "PER-VEHICLE-CAL-EDGE", "Review device", DateSerial(2025, 4, 3))
+    Set recordSheet = fixtureWorkbook.Worksheets(1)
+    Set resultSheet = CreateResultSheet(fixtureWorkbook)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-EDGE-SEED", _
+        DateSerial(2025, 4, 10), outputRow, issueLog, issueCount)
+    AssertTest Not blocked, "Seed writeback for post-test calibration guard must succeed."
+    ' 模拟台账原有效期 2025-04-03（归属当前设备）晚于当前写回日期 2025-04-01 的边缘态
+    MutateWorkbookLedgerField fixtureWorkbook, 2, CStr(CLng(DateSerial(2025, 4, 1)))
+    recordSheet.Range(FIXTURE_EXPIRY_COL & "2").Value2 = DateSerial(2025, 4, 1)
+    Set fixtureWorkbook = ReopenLedgerFixtureWorkbook( _
+        fixtureWorkbook, recordSheet, resultSheet, tempPath)
+    PrepareControlledRound outputRow, issueLog, issueCount
+    blocked = RunRefresh(recordSheet, resultSheet, "R-EDGE-POST-CAL", _
+        DateSerial(2025, 4, 2), outputRow, issueLog, issueCount)
+    AssertTest blocked, _
+        "A post-test calibration must still be rejected even when prior basis covers all test dates."
+    AssertTest ExpiryValue(recordSheet, 2) = DateSerial(2025, 4, 1), _
+        "Post-test calibration guard must not overwrite the cell when rejecting writeback."
+
+    RunOriginalExpiryCoverageSelfTests = "PASS"
+    GoTo Cleanup
+Failed:
+    RunOriginalExpiryCoverageSelfTests = "FAIL: " & CStr(Err.Number) & " - " & Err.Description
+Cleanup:
+    On Error Resume Next
+    CloseFixture fixtureWorkbook
+    DeleteTempFixtureFile tempPath
+    modQueryAdapter.EndControlledWritebackFixture
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+End Function
+
+Private Function ReopenLedgerFixtureWorkbook( _
+    ByVal wb As Workbook, _
+    ByRef recordSheet As Worksheet, _
+    ByRef resultSheet As Worksheet, _
+    ByRef tempPath As String) As Workbook
+
+    Dim reopened As Workbook
+    Dim oldDisplayAlerts As Boolean
+
+    oldDisplayAlerts = Application.DisplayAlerts
+    On Error GoTo RestoreAlerts
+    DeleteTempFixtureFile tempPath
+    tempPath = Environ$("TEMP") & "\orig_expiry_ledger_" & _
+        Format$(Now, "yyyymmddhhnnss") & "_" & CStr(Int(Rnd() * 100000)) & ".xlsx"
+    Application.DisplayAlerts = False
+    wb.SaveAs Filename:=tempPath, FileFormat:=xlOpenXMLWorkbook
+    wb.Close SaveChanges:=False
+    Set reopened = Workbooks.Open(tempPath)
+    Set recordSheet = reopened.Worksheets(1)
+    Set resultSheet = reopened.Worksheets(2)
+    Set ReopenLedgerFixtureWorkbook = reopened
+RestoreAlerts:
+    Application.DisplayAlerts = oldDisplayAlerts
+    If Err.Number <> 0 Then Err.Raise Err.Number, Err.Source, Err.Description
+End Function
+
+Private Sub DeleteTempFixtureFile(ByRef tempPath As String)
+    On Error Resume Next
+    If tempPath <> vbNullString Then
+        If Dir(tempPath) <> vbNullString Then Kill tempPath
+        tempPath = vbNullString
+    End If
+    On Error GoTo 0
+End Sub
+
+Private Function ReadLedgerPayloadsForTest(ByVal wb As Workbook) As Object
+    Const LEDGER_PREFIX As String = "__DevExpiryWB_"
+    Const CHUNK_TAG As String = "_Z"
+    Dim payloads As Object
+    Dim chunkMap As Object
+    Dim chunkSet As Object
+    Dim definedName As Name
+    Dim nameText As String
+    Dim baseKey As String
+    Dim tagPos As Long
+    Dim chunkHex As String
+    Dim chunkIndex As Long
+    Dim rawRefersTo As String
+    Dim unquoted As String
+    Dim keyItem As Variant
+    Dim payload As String
+    Dim i As Long
+
+    Set payloads = CreateObject("Scripting.Dictionary")
+    payloads.CompareMode = vbTextCompare
+    Set chunkMap = CreateObject("Scripting.Dictionary")
+    chunkMap.CompareMode = vbTextCompare
+
+    For Each definedName In wb.Names
+        nameText = CStr(definedName.Name)
+        If StrComp(Left$(nameText, Len(LEDGER_PREFIX)), LEDGER_PREFIX, vbTextCompare) = 0 Then
+            tagPos = InStrRev(nameText, CHUNK_TAG)
+            If tagPos > Len(LEDGER_PREFIX) Then
+                baseKey = Mid$(nameText, Len(LEDGER_PREFIX) + 1, tagPos - Len(LEDGER_PREFIX) - 1)
+                chunkHex = Mid$(nameText, tagPos + Len(CHUNK_TAG))
+                chunkIndex = CLng("&H" & chunkHex)
+                rawRefersTo = CStr(definedName.RefersTo)
+                AssertTest Len(rawRefersTo) >= 3 And Left$(rawRefersTo, 2) = "=""" And Right$(rawRefersTo, 1) = """", _
+                    "Unexpected ledger chunk RefersTo format: " & rawRefersTo
+                unquoted = Replace(Mid$(rawRefersTo, 3, Len(rawRefersTo) - 3), """""", """")
+                If Not chunkMap.Exists(baseKey) Then
+                    Set chunkSet = CreateObject("Scripting.Dictionary")
+                    chunkSet.CompareMode = vbTextCompare
+                    chunkMap.Add baseKey, chunkSet
+                End If
+                chunkMap(baseKey)(CStr(chunkIndex)) = unquoted
+            End If
+        End If
+    Next definedName
+
+    For Each keyItem In chunkMap.Keys
+        Set chunkSet = chunkMap(keyItem)
+        payload = vbNullString
+        For i = 0 To chunkSet.Count - 1
+            AssertTest chunkSet.Exists(CStr(i)), _
+                "Ledger chunks must be contiguous for key " & CStr(keyItem)
+            payload = payload & CStr(chunkSet(CStr(i)))
+        Next i
+        payloads.Add CStr(keyItem), payload
+    Next keyItem
+
+    Set ReadLedgerPayloadsForTest = payloads
+End Function
+
+Private Sub WriteLedgerPayloadForTest( _
+    ByVal wb As Workbook, _
+    ByVal baseKey As String, _
+    ByVal payload As String)
+
+    Const LEDGER_PREFIX As String = "__DevExpiryWB_"
+    Const CHUNK_TAG As String = "_Z"
+    Const CHUNK_LEN As Long = 180
+    Dim definedName As Name
+    Dim chunkPrefix As String
+    Dim toDelete As Collection
+    Dim itemName As Variant
+    Dim chunkCount As Long
+    Dim i As Long
+    Dim chunkText As String
+    Dim markerName As String
+
+    chunkPrefix = LEDGER_PREFIX & baseKey & CHUNK_TAG
+    Set toDelete = New Collection
+    For Each definedName In wb.Names
+        If StrComp(Left$(CStr(definedName.Name), Len(chunkPrefix)), chunkPrefix, vbTextCompare) = 0 Then
+            toDelete.Add CStr(definedName.Name)
+        End If
+    Next definedName
+    For Each itemName In toDelete
+        wb.Names(CStr(itemName)).Delete
+    Next itemName
+
+    chunkCount = -Int(-Len(payload) / CHUNK_LEN)
+    If chunkCount < 1 Then chunkCount = 1
+    For i = 0 To chunkCount - 1
+        chunkText = Mid$(payload, i * CHUNK_LEN + 1, CHUNK_LEN)
+        markerName = chunkPrefix & Right$("00" & Hex$(i), 2)
+        wb.Names.Add Name:=markerName, _
+            RefersTo:="=""" & Replace(chunkText, """", """""") & """", _
+            Visible:=False
+    Next i
+End Sub
+
+Private Sub AssertWorkbookLedgerUsesV2WithOwner(ByVal wb As Workbook)
+    Dim payloads As Object
+    Dim keyItem As Variant
+    Dim fields As Variant
+
+    Set payloads = ReadLedgerPayloadsForTest(wb)
+    AssertTest payloads.Count > 0, "Expected at least one persisted ledger entry."
+    For Each keyItem In payloads.Keys
+        fields = Split(CStr(payloads(keyItem)), "|")
+        AssertTest UBound(fields) >= 16, _
+            "Persisted V2 ledger entry must include the 17th trailing owner field."
+        AssertTest CStr(fields(0)) = "V2", _
+            "Persisted ledger version must stay V2 for backward compatibility, got: " & CStr(fields(0))
+        AssertTest CStr(fields(16)) <> vbNullString, _
+            "Persisted ledger entry must store OriginalDateDeviceKey in field 16."
+    Next keyItem
+End Sub
+
+Private Sub DowngradeWorkbookLedgerToV2(ByVal wb As Workbook)
+    Dim payloads As Object
+    Dim keyItem As Variant
+    Dim fields As Variant
+    Dim legacyFields(0 To 15) As String
+    Dim i As Long
+    Dim downgradedCount As Long
+
+    Set payloads = ReadLedgerPayloadsForTest(wb)
+    For Each keyItem In payloads.Keys
+        fields = Split(CStr(payloads(keyItem)), "|")
+        AssertTest UBound(fields) >= 16, _
+            "Ledger entry must have at least 17 fields before stripping owner key."
+        legacyFields(0) = "V2"
+        For i = 1 To 15
+            legacyFields(i) = CStr(fields(i))
+        Next i
+        WriteLedgerPayloadForTest wb, CStr(keyItem), Join(legacyFields, "|")
+        downgradedCount = downgradedCount + 1
+    Next keyItem
+    AssertTest downgradedCount > 0, "DowngradeWorkbookLedgerToV2 must downgrade at least one ledger entry."
+End Sub
+
+Private Sub MutateWorkbookLedgerField( _
+    ByVal wb As Workbook, _
+    ByVal fieldIndex As Long, _
+    ByVal newFieldValue As String)
+
+    Dim payloads As Object
+    Dim keyItem As Variant
+    Dim fields As Variant
+
+    Set payloads = ReadLedgerPayloadsForTest(wb)
+    AssertTest payloads.Count > 0, "Expected at least one ledger entry to mutate."
+    For Each keyItem In payloads.Keys
+        fields = Split(CStr(payloads(keyItem)), "|")
+        AssertTest fieldIndex <= UBound(fields), "Ledger field index out of range."
+        fields(fieldIndex) = newFieldValue
+        WriteLedgerPayloadForTest wb, CStr(keyItem), Join(fields, "|")
+    Next keyItem
+End Sub
 
 ' ============ 议题 05：自动更新与有效期检查对齐表头口径 ============
 
@@ -2969,3 +3418,156 @@ Private Sub AssertTest(ByVal condition As Boolean, ByVal messageText As String)
         Err.Raise vbObjectError + 3501, "modDeviceExpiryRefreshSelfTest", messageText
     End If
 End Sub
+
+' P1-2 回归验证：
+'   1) 设备编号列存在纵向合并（多通道共用一个出厂编号格，含补零数值格式）时，非首行设备必须能读到锚点编号；
+'   2) 并排设备表采用双行表头（设备名称/设备编号纵向合并 rows 1:2，校准有效期在 row 2）时，
+'      右表缺编号列不得越界偷读左表编号列。
+Public Function RunMergedDeviceNumberAndHeaderSelfTests() As String
+
+    Dim wb As Workbook
+    Dim recordWs As Worksheet
+    Dim reportWs As Worksheet
+    Dim resultWs As Worksheet
+    Dim outputRow As Long
+    Dim issueLog As String
+    Dim issueCount As Long
+    Dim blocked As Boolean
+    Dim testEndDate As Date
+    Dim expectedNewDate As Date
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    On Error GoTo TestFailed
+
+    testEndDate = DateSerial(2024, 6, 15)
+    expectedNewDate = DateAdd("yyyy", 1, Date)
+
+    ' 用例 1：纵向合并设备编号（A2:A3 合并，补零格式 0045502987）
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range("A1").Value2 = "设备编号"
+    recordWs.Range("B1").Value2 = "设备名称"
+    recordWs.Range("C1").Value2 = "校准有效期"
+
+    recordWs.Range("A2").NumberFormat = "0000000000"
+    recordWs.Range("A2").Value2 = 45502987#
+    recordWs.Range("A2:A3").Merge
+
+    recordWs.Range("B2").Value2 = "排气分析仪通道1"
+    recordWs.Range("C2").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C2").Value = DateSerial(2023, 1, 1)
+
+    recordWs.Range("B3").Value2 = "排气分析仪通道2"
+    recordWs.Range("C3").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C3").Value = DateSerial(2023, 1, 1)
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+    Set resultWs = CreateResultSheet(wb)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    blocked = RunRefresh(recordWs, resultWs, "R-MERGE-NUM", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest Not blocked, "纵向合并编号格的非首行设备应正常更新且不阻断"
+    AssertTest CDate(recordWs.Range("C2").Value) = expectedNewDate, _
+        "纵向合并首行有效期应更新为计量系统新日期"
+    AssertTest CDate(recordWs.Range("C3").Value) = expectedNewDate, _
+        "纵向合并次行有效期应读到锚点编号并更新为计量系统新日期"
+    AssertTest InStr(1, CStr(resultWs.Cells(5, "H").Value2), "设备：0045502987;", vbTextCompare) > 0, _
+        "纵向合并编号格首行应保留前导零出厂编号 0045502987"
+    AssertTest InStr(1, CStr(resultWs.Cells(6, "H").Value2), "设备：0045502987;", vbTextCompare) > 0, _
+        "纵向合并编号格次行应读到锚点前导零出厂编号 0045502987"
+    CloseFixture wb
+
+    ' 用例 2：双行纵向合并表头的并排设备表（左表 A1:A2 编号、B1:B2 名称、C2 校准有效期；
+    ' 右表 E1:E2 名称、F2 校准有效期，无编号列）
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range("A1").Value2 = "设备编号"
+    recordWs.Range("A1:A2").Merge
+    recordWs.Range("B1").Value2 = "设备名称"
+    recordWs.Range("B1:B2").Merge
+    recordWs.Range("C1").Value2 = "计量信息"
+    recordWs.Range("C2").Value2 = "校准有效期"
+
+    recordWs.Range("E1").Value2 = "设备名称"
+    recordWs.Range("E1:E2").Merge
+    recordWs.Range("F1").Value2 = "计量信息"
+    recordWs.Range("F2").Value2 = "校准有效期"
+
+    recordWs.Range("A3").Value2 = "DEV-LEFT-MERGE"
+    recordWs.Range("B3").Value2 = "底盘测功机"
+    recordWs.Range("C3").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("C3").Value = DateSerial(2023, 1, 1)
+
+    recordWs.Range("E3").Value2 = "温湿度计"
+    recordWs.Range("F3").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("F3").Value = DateSerial(2023, 1, 1)
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+    Set resultWs = CreateResultSheet(wb)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    blocked = RunRefresh(recordWs, resultWs, "R-MERGE-HDR", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest blocked, "双行合并表头下右表缺编号列必须保留阻断，不得越界读左表编号"
+    AssertTest CDate(recordWs.Range("C3").Value) = expectedNewDate, _
+        "双行合并表头下左表设备应正常匹配本表纵向合并编号列并更新"
+    AssertTest CDate(recordWs.Range("F3").Value) = DateSerial(2023, 1, 1), _
+        "双行合并表头下右表缺编号列时原过期日期不得被左表编号覆盖"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 1, _
+        "双行合并表头下只应查询左表设备一次，右表无号不得发起查询"
+    CloseFixture wb
+
+    ' 用例 3：跨表横向合并单元格（左表 C4:E4 横向越界延伸到右表设备编号列 E）不得被右表当作本表设备编号
+    Set wb = Workbooks.Add(xlWBATWorksheet)
+    Set recordWs = wb.Worksheets(1)
+    recordWs.Name = "记录单"
+    recordWs.Range("A1").Value2 = "设备编号"
+    recordWs.Range("B1").Value2 = "设备名称"
+    recordWs.Range("C1").Value2 = "校准有效期"
+    recordWs.Range("E1").Value2 = "设备编号"
+    recordWs.Range("F1").Value2 = "设备名称"
+    recordWs.Range("G1").Value2 = "校准有效期"
+
+    recordWs.Range("C2").Value2 = "DEV-CROSS-MERGE"
+    recordWs.Range("C2:E2").Merge
+    recordWs.Range("F2").Value2 = "右表气压计"
+    recordWs.Range("G2").NumberFormat = "yyyy-mm-dd"
+    recordWs.Range("G2").Value = DateSerial(2023, 1, 1)
+
+    Set reportWs = wb.Worksheets.Add(After:=recordWs)
+    reportWs.Name = "Report"
+    Set resultWs = CreateResultSheet(wb)
+    PrepareControlledRound outputRow, issueLog, issueCount
+
+    blocked = RunRefresh(recordWs, resultWs, "R-CROSS-MERGE", _
+        testEndDate, outputRow, issueLog, issueCount)
+
+    AssertTest blocked, "跨表横向合并入右表编号列时必须拒绝越界锚点并保留阻断"
+    AssertTest CDate(recordWs.Range("G2").Value) = DateSerial(2023, 1, 1), _
+        "跨表横向合并入右表编号列时右表过期日期不得被更新"
+    AssertTest modDeviceExpiryRefresh.GetControlledQueryCount() = 0, _
+        "跨表横向合并入右表编号列时不得发起查询"
+    CloseFixture wb
+
+    modQueryAdapter.EnableRealAdapters
+    RunMergedDeviceNumberAndHeaderSelfTests = "PASS"
+    Exit Function
+
+TestFailed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    On Error Resume Next
+    CloseFixture wb
+    modQueryAdapter.EnableRealAdapters
+    On Error GoTo 0
+    RunMergedDeviceNumberAndHeaderSelfTests = _
+        "FAIL: " & CStr(failureNumber) & " - " & failureText
+End Function

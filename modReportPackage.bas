@@ -13,9 +13,19 @@ Private Const SCOPE_CUSTOM_LINKS As String = "CUSTOM_LINKS"
 Private Const LOG_MARKER_CELL As String = "XFD1"
 Private Const LOG_MARKER_VALUE As String = "REPORT_PACKAGE_LOG_V1"
 
+Public Function CreateReportPackageRequest() As Object
+
+    Dim request As Object
+
+    Set request = CreateObject("Scripting.Dictionary")
+    request.CompareMode = vbTextCompare
+    Set CreateReportPackageRequest = request
+End Function
+
 Public Function ExecuteReportPackage( _
     ByVal workbook As Workbook, _
-    ByVal scope As String) As Object
+    ByVal scope As String, _
+    Optional ByVal request As Object = Nothing) As Object
 
     Dim packageResult As Object
     Dim failureNumber As Long
@@ -27,13 +37,13 @@ Public Function ExecuteReportPackage( _
 
     Select Case UCase$(Trim$(scope))
         Case SCOPE_BATCH
-            modEmissionReportCore.ExecuteBatchReportPackageCore packageResult
+            modEmissionReportCore.ExecuteBatchReportPackageCore packageResult, request
 
         Case SCOPE_SINGLE
-            modEmissionReportCore.ExecuteSingleReportPackageCore packageResult
+            modEmissionReportCore.ExecuteSingleReportPackageCore packageResult, request
 
         Case SCOPE_CUSTOM_LINKS
-            modEmissionReportCore.ExecuteCustomLinksReportPackageCore packageResult
+            modEmissionReportCore.ExecuteCustomLinksReportPackageCore packageResult, request
 
         Case Else
             MarkReportPackageBlocked packageResult, "UNSUPPORTED_SCOPE", _
@@ -50,6 +60,41 @@ Failed:
     MarkReportPackageFailed packageResult, "UNEXPECTED_EXECUTION_FAILURE", _
         CStr(failureNumber) & " - " & failureText
     Set ExecuteReportPackage = packageResult
+End Function
+
+Public Function ResolveReportPackageWarningConfirmation( _
+    ByVal packageResult As Object, _
+    ByVal confirmed As Boolean, _
+    Optional ByVal request As Object = Nothing) As Object
+
+    Dim scopeText As String
+    Dim failureNumber As Long
+    Dim failureText As String
+
+    If packageResult Is Nothing Then Exit Function
+    Set ResolveReportPackageWarningConfirmation = packageResult
+
+    On Error GoTo Failed
+
+    scopeText = UCase$(Trim$(CStr(packageResult("Scope"))))
+    Select Case scopeText
+        Case SCOPE_CUSTOM_LINKS
+            modEmissionReportCore.ContinueCustomLinksReportPackageCore _
+                packageResult, confirmed, request
+
+        Case Else
+            MarkReportPackageBlocked packageResult, "UNSUPPORTED_SCOPE", _
+                modEmissionReportCore.DecodeUnicodeText( _
+                    "4E0D,652F,6301,7684,62A5,544A,5305,8303,56F4,FF1A") & scopeText
+    End Select
+
+    Exit Function
+
+Failed:
+    failureNumber = Err.Number
+    failureText = Err.Description
+    MarkReportPackageFailed packageResult, "UNEXPECTED_EXECUTION_FAILURE", _
+        CStr(failureNumber) & " - " & failureText
 End Function
 
 Public Function StartReportPackage( _
@@ -73,6 +118,9 @@ Public Function StartReportPackage( _
     packageResult("FinishedAt") = Empty
     packageResult("ArtifactSummary") = vbNullString
     packageResult("Detail") = vbNullString
+    packageResult("ProblemCode") = vbNullString
+    packageResult("UserMessage") = vbNullString
+    packageResult("RestoreFailure") = vbNullString
     packageResult.Add "Workbook", workbook
 
     AppendReportPackageLog workbook, packageResult
@@ -85,16 +133,21 @@ Public Sub MarkReportPackageBlocked( _
     ByVal detailText As String)
 
     SetReportPackageStatus packageResult, STATUS_BLOCKED, _
-        problemCode & ": " & detailText, vbNullString
+        problemCode & ": " & detailText, vbNullString, False, problemCode
 End Sub
 
 Public Sub MarkReportPackageCompleted( _
     ByVal packageResult As Object, _
-    ByVal artifactSummary As String)
+    ByVal artifactSummary As String, _
+    Optional ByVal confirmationDetail As String = vbNullString)
 
+    Dim completedDetail As String
+
+    completedDetail = modEmissionReportCore.DecodeUnicodeText( _
+        "5168,90E8,5FC5,9700,62A5,544A,5305,4EA7,7269,5DF2,751F,6210,3002")
+    completedDetail = CombineReportPackageDetail(completedDetail, confirmationDetail)
     SetReportPackageStatus packageResult, STATUS_COMPLETED, _
-        modEmissionReportCore.DecodeUnicodeText( _
-            "5168,90E8,5FC5,9700,62A5,544A,5305,4EA7,7269,5DF2,751F,6210,3002"), artifactSummary
+        completedDetail, artifactSummary
 End Sub
 
 Public Sub MarkReportPackageFailed( _
@@ -103,7 +156,7 @@ Public Sub MarkReportPackageFailed( _
     ByVal detailText As String)
 
     SetReportPackageStatus packageResult, STATUS_FAILED_RECOVERABLE, _
-        problemCode & ": " & detailText, vbNullString, True
+        problemCode & ": " & detailText, vbNullString, True, problemCode
 End Sub
 
 Public Sub MarkReportPackageCancelled( _
@@ -111,6 +164,63 @@ Public Sub MarkReportPackageCancelled( _
     ByVal detailText As String)
 
     SetReportPackageStatus packageResult, STATUS_CANCELLED, detailText, vbNullString
+End Sub
+
+Public Function CombineReportPackageDetail( _
+    ByVal primaryText As String, _
+    ByVal secondaryText As String) As String
+
+    If Trim$(secondaryText) = vbNullString Then
+        CombineReportPackageDetail = primaryText
+    ElseIf Trim$(primaryText) = vbNullString Then
+        CombineReportPackageDetail = secondaryText
+    ElseIf InStr(1, primaryText, secondaryText, vbTextCompare) > 0 Then
+        CombineReportPackageDetail = primaryText
+    Else
+        CombineReportPackageDetail = primaryText & "; " & secondaryText
+    End If
+End Function
+
+Public Function RecordReportPackageFailure( _
+    ByVal packageResult As Object, _
+    ByVal problemCode As String, _
+    ByVal primaryFailureText As String, _
+    Optional ByVal restoreFailureText As String = vbNullString) As String
+
+    Dim combinedDetail As String
+
+    combinedDetail = CombineReportPackageDetail(primaryFailureText, restoreFailureText)
+    MarkReportPackageFailed packageResult, problemCode, combinedDetail
+    If Trim$(restoreFailureText) <> vbNullString Then
+        AppendReportPackageRecoveryFailure packageResult, restoreFailureText
+    End If
+    If Not packageResult Is Nothing Then
+        packageResult("RestoreFailure") = restoreFailureText
+    End If
+    RecordReportPackageFailure = combinedDetail
+End Function
+
+Public Sub AppendReportPackageRecoveryFailure( _
+    ByVal packageResult As Object, _
+    ByVal restoreFailureText As String)
+
+    Dim workbook As Workbook
+    Dim currentDetail As String
+    Dim updatedDetail As String
+
+    If packageResult Is Nothing Then Exit Sub
+    If Trim$(restoreFailureText) = vbNullString Then Exit Sub
+
+    packageResult("RestoreFailure") = restoreFailureText
+    currentDetail = CStr(packageResult("Detail"))
+    updatedDetail = CombineReportPackageDetail(currentDetail, restoreFailureText)
+    If StrComp(currentDetail, updatedDetail, vbBinaryCompare) = 0 Then Exit Sub
+
+    packageResult("Detail") = updatedDetail
+    packageResult("FinishedAt") = Now
+
+    Set workbook = packageResult("Workbook")
+    AppendReportPackageLog workbook, packageResult
 End Sub
 
 Public Sub RecordReportPackageArtifact( _
@@ -234,7 +344,8 @@ Private Sub SetReportPackageStatus( _
     ByVal statusText As String, _
     ByVal detailText As String, _
     ByVal artifactSummary As String, _
-    Optional ByVal allowCompletedFailure As Boolean = False)
+    Optional ByVal allowCompletedFailure As Boolean = False, _
+    Optional ByVal problemCode As String = vbNullString)
 
     Dim workbook As Workbook
 
@@ -251,6 +362,7 @@ Private Sub SetReportPackageStatus( _
     packageResult("Status") = statusText
     packageResult("FinishedAt") = Now
     packageResult("Detail") = detailText
+    If problemCode <> vbNullString Then packageResult("ProblemCode") = problemCode
     If artifactSummary <> vbNullString Then _
         packageResult("ArtifactSummary") = artifactSummary
 

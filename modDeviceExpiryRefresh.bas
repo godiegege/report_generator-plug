@@ -76,11 +76,15 @@ Private Const WRITEBACK_LEDGER_MAX_CHUNKS As Long = 64
 ' 同一行列可能先后登记过多条记录（早先那条已随插行移走），键位按序探测空位
 Private Const WRITEBACK_LEDGER_MAX_SLOTS As Long = 256
 Private Const WRITEBACK_LEDGER_VERSION As String = "V2"
+' 兼容过渡期可能已写入的 V3 载荷；新写入始终保持 V2 并在尾部追加可选字段，避免旧版插件清空台账
+Private Const WRITEBACK_LEDGER_VERSION_COMPAT_V3 As String = "V3"
 Private Const WRITEBACK_LEDGER_SEPARATOR As String = "|"
 Private Const WRITEBACK_LEDGER_FIELD_COUNT As Long = 15
 ' 校准区间表是在原有 15 个字段之后追加的第 16 个字段：没有该字段的早期记录仍可解析，
 ' 按顶层字段补出单段区间。段间用分号、段内用逗号，报告编号转义后写入。
 Private Const WRITEBACK_LEDGER_INTERVAL_FIELD As Long = 15
+' 在校准区间表之后追加的第 17 个可选字段：OriginalDateDeviceKey（原有效期归属的稳定设备身份键）
+Private Const WRITEBACK_LEDGER_ORIGINAL_OWNER_FIELD As Long = 16
 Private Const WRITEBACK_LEDGER_INTERVAL_SEPARATOR As String = ";"
 Private Const WRITEBACK_LEDGER_INTERVAL_FIELD_SEPARATOR As String = ","
 Private Const WRITEBACK_LEDGER_INTERVAL_FIELD_COUNT As Long = 5
@@ -238,7 +242,6 @@ Private Sub EnsureRoundState()
     If Not modQueryAdapter.IsRoundBudgetStarted() Then
         modQueryAdapter.StartRoundBudget DEFAULT_ROUND_BUDGET_MS
     End If
-    modEquipmentTableScan.EnsureScanRoundClock
 End Sub
 
 ' ============ 按样车试验结束日期判定 ============
@@ -365,10 +368,12 @@ Public Function ExecuteDeviceExpiryRefresh( _
     ByVal reportTestEnd As Date, _
     Optional ByVal includeScanDiagnostics As Boolean = True, _
     Optional ByVal recordFormCategory As String = vbNullString, _
-    Optional ByVal perVehicleTestEnds As Collection) As Collection
+    Optional ByVal perVehicleTestEnds As Collection, _
+    Optional ByRef reusableScanResult As Object) As Collection
 
     Dim issues As Collection
     Dim expiredDevices As Collection
+    Dim sectionScanResult As Object
     Dim deviceIndex As Long
     Dim deviceInfo As Object
     Dim deviceNumber As String
@@ -384,6 +389,7 @@ Public Function ExecuteDeviceExpiryRefresh( _
 
     Set issues = New Collection
     Set ExecuteDeviceExpiryRefresh = issues
+    Set reusableScanResult = Nothing
 
     ' 过期扫描按最晚日期找出对任一辆车过期的设备；写回门槛与共享复判再逐个日期判定
     Set effectiveTestEnds = NormalizePerVehicleTestEnds(perVehicleTestEnds, reportTestEnd)
@@ -396,7 +402,8 @@ Public Function ExecuteDeviceExpiryRefresh( _
     Set expiredDevices = CollectExpiredDevicesInSection( _
         recordWs, sectionStartRow, sectionEndRow, _
         reportSheetName, reportNumber, LatestTestEndDate(effectiveTestEnds), _
-        scanWindowTruncated, scanTimedOut, scanWindowDiagnostic, recordFormCategory)
+        scanWindowTruncated, scanTimedOut, scanWindowDiagnostic, recordFormCategory, _
+        sectionScanResult)
 
     ' 校对入口会对同一区段另跑一遍有效期校验扫描并自行登记这两条诊断，
     ' 由调用方关掉这里的登记，避免同一区段出现两条相同的截断/超时结果。
@@ -416,8 +423,20 @@ Public Function ExecuteDeviceExpiryRefresh( _
     AppendSharedWrittenCellVerdicts issues, recordWs, sectionStartRow, sectionEndRow, _
         reportNumber, effectiveTestEnds, expiredDevices, recordFormCategory
 
-    If expiredDevices Is Nothing Then Exit Function
-    If expiredDevices.Count = 0 Then Exit Function
+    If expiredDevices Is Nothing Then
+        If Not sectionScanResult Is Nothing And Not scanTimedOut And _
+           Not modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
+            Set reusableScanResult = sectionScanResult
+        End If
+        Exit Function
+    End If
+    If expiredDevices.Count = 0 Then
+        If Not sectionScanResult Is Nothing And Not scanTimedOut And _
+           Not modEquipmentTableScan.IsCalibrationScanBudgetExpired() Then
+            Set reusableScanResult = sectionScanResult
+        End If
+        Exit Function
+    End If
 
     ' 第二步：本区段待查编号一次查完——桥接在一个子进程里复用同一会话，
     ' 握手与两层认证只做一次；结果预填本轮缓存，下面的逐台循环照旧从缓存取。
@@ -477,11 +496,14 @@ Private Function EvaluateValidityAtTestDate( _
     ByVal systemExpiryDate As Date, _
     ByVal testEndDates As Collection, _
     ByRef failStatus As String, _
-    ByRef failDetail As String) As Boolean
+    ByRef failDetail As String, _
+    Optional ByVal priorEntry As Object = Nothing) As Boolean
 
     Dim testEnd As Variant
     Dim singleFailStatus As String
     Dim singleFailDetail As String
+    Dim checkedByNewQuery As Boolean
+    Dim latestTestEnd As Date
 
     failStatus = vbNullString
     failDetail = vbNullString
@@ -489,19 +511,127 @@ Private Function EvaluateValidityAtTestDate( _
     If testEndDates.Count = 0 Then Exit Function
 
     For Each testEnd In testEndDates
+        If Not IsTestDateCoveredByPriorBasis(priorEntry, CDate(testEnd)) Then
+            checkedByNewQuery = True
+            If Not EvaluateValidityAtSingleTestDate( _
+                calibrationAvailable, calibrationDate, systemExpiryDate, _
+                CDate(testEnd), singleFailStatus, singleFailDetail) Then
+
+                failStatus = singleFailStatus
+                failDetail = singleFailDetail
+                If testEndDates.Count > 1 Then _
+                    failDetail = failDetail & FailingTestEndSuffix(CDate(testEnd))
+                Exit Function
+            End If
+        End If
+    Next testEnd
+
+    ' 即使所有试验日都已被既有原有效期或历史区间覆盖，也不得把未经核验的事后校准
+    ' 或无校准日期的查询结果直接写回单元格；至少须满足最晚试验结束日的检测当日有效性。
+    If Not checkedByNewQuery Then
+        latestTestEnd = LatestTestEndDate(testEndDates)
         If Not EvaluateValidityAtSingleTestDate( _
             calibrationAvailable, calibrationDate, systemExpiryDate, _
-            CDate(testEnd), singleFailStatus, singleFailDetail) Then
+            latestTestEnd, singleFailStatus, singleFailDetail) Then
 
             failStatus = singleFailStatus
             failDetail = singleFailDetail
             If testEndDates.Count > 1 Then _
-                failDetail = failDetail & FailingTestEndSuffix(CDate(testEnd))
+                failDetail = failDetail & FailingTestEndSuffix(latestTestEnd)
             Exit Function
         End If
-    Next testEnd
+    End If
 
     EvaluateValidityAtTestDate = True
+End Function
+
+' 统一的原有效期覆盖判定：只有原有效期明确归属当前设备（OriginalDateDeviceKey 非空且与
+' 当前设备稳定身份一致），且试验结束日期不晚于原有效期时，才可直接认可。
+Private Function IsOriginalDateCoveringCurrentDevice( _
+    ByVal entry As Object, _
+    ByVal testEnd As Date) As Boolean
+
+    Dim ownerKey As String
+    Dim currentKey As String
+
+    If entry Is Nothing Then Exit Function
+    If Not entry.Exists("OriginalDate") Then Exit Function
+    If Not IsDate(entry("OriginalDate")) Then Exit Function
+
+    ownerKey = Trim$(LedgerOptionalText(entry, "OriginalDateDeviceKey"))
+    If ownerKey = vbNullString Then Exit Function
+
+    currentKey = DeviceIdentityKeyFromObject(entry)
+    If currentKey = vbNullString Then Exit Function
+    If StrComp(ownerKey, currentKey, vbTextCompare) <> 0 Then Exit Function
+
+    IsOriginalDateCoveringCurrentDevice = (testEnd <= CDate(entry("OriginalDate")))
+End Function
+
+' Whether a single vehicle test end date is already covered by the current device's
+' bound original expiry date or a previously verified calibration interval.
+Private Function IsTestDateCoveredByPriorBasis( _
+    ByVal priorEntry As Object, _
+    ByVal testEnd As Date) As Boolean
+
+    Dim matchedInterval As Object
+
+    If priorEntry Is Nothing Then Exit Function
+
+    If IsOriginalDateCoveringCurrentDevice(priorEntry, testEnd) Then
+        IsTestDateCoveredByPriorBasis = True
+        Exit Function
+    End If
+    If SelectIntervalForTestEnd(priorEntry, testEnd, matchedInterval) Then
+        IsTestDateCoveredByPriorBasis = True
+    End If
+End Function
+
+' 构造写回门槛用于判断既有覆盖的依据记录：
+'   - 台账中已有本单元格记录时：同设备返回该台账记录（沿用其 OriginalDateDeviceKey 与历史区间），
+'     换设备且单元格仍为旧写回日期时返回 Nothing；
+'   - 单元格首次刷新当前设备时，将当前单元格原有效期绑定到当前设备作为初始依据。
+Private Function BuildPriorBasisEntry( _
+    ByVal ws As Worksheet, _
+    ByVal valueCell As Range, _
+    ByVal expiryDate As Date, _
+    ByVal result As Object) As Object
+
+    Dim key As String
+    Dim entry As Object
+    Dim initialBasis As Object
+    Dim currentKey As String
+
+    If ws Is Nothing Or valueCell Is Nothing Or result Is Nothing Then Exit Function
+
+    EnsureRoundState
+    EnsureWorkbookLedgerLoaded ws.Parent
+    key = RoundCellKey(ws, valueCell)
+    If mRoundWrittenCells.Exists(key) Then
+        Set entry = mRoundWrittenCells(key)
+        If IsSameDeviceIdentity(entry, result) Then
+            Set BuildPriorBasisEntry = entry
+            Exit Function
+        End If
+        If entry.Exists("WrittenDate") Then
+            If DateDiff("d", expiryDate, CDate(entry("WrittenDate"))) = 0 Then
+                Exit Function
+            End If
+        End If
+    End If
+
+    currentKey = DeviceIdentityKeyFromObject(result)
+    If currentKey = vbNullString Then Exit Function
+
+    Set initialBasis = CreateObject("Scripting.Dictionary")
+    initialBasis.CompareMode = vbTextCompare
+    initialBasis("OriginalDate") = expiryDate
+    initialBasis("OriginalDateDeviceKey") = currentKey
+    initialBasis("DeviceNumber") = CStr(result("DeviceNumber"))
+    If result.Exists("QueryNumber") Then
+        initialBasis("QueryNumber") = CStr(result("QueryNumber"))
+    End If
+    Set BuildPriorBasisEntry = initialBasis
 End Function
 
 ' 单个试验结束日期的有效性判定：校准日期 <= 检测结束日期 <= 有效期
@@ -561,6 +691,19 @@ End Function
 '   - RDE 区段使用查询前缀（QueryNumber 为主机编号，VMJ9GFUB-GS 与 VMJ9GFUB-PN 属于同一套设备）；
 '   - 普通设备使用出厂编号（DeviceNumber，无 QueryNumber 时亦回退到 DeviceNumber）。
 ' 身份相同时视为同一设备（累加校准区间、保留最早原日期）；身份不同时清空区间、重置原日期。
+' 提取台账记录或刷新结果中的稳定设备身份键：优先使用查询编号（QueryNumber），否则使用出厂编号（DeviceNumber）
+Private Function DeviceIdentityKeyFromObject(ByVal source As Object) As String
+
+    Dim identityKey As String
+
+    If source Is Nothing Then Exit Function
+    identityKey = LedgerOptionalText(source, "QueryNumber")
+    If identityKey = vbNullString And source.Exists("DeviceNumber") Then
+        identityKey = CStr(source("DeviceNumber"))
+    End If
+    DeviceIdentityKeyFromObject = Trim$(identityKey)
+End Function
+
 Private Function IsSameDeviceIdentity( _
     ByVal entry As Object, _
     ByVal result As Object) As Boolean
@@ -568,23 +711,11 @@ Private Function IsSameDeviceIdentity( _
     Dim oldId As String
     Dim newId As String
 
-    If entry Is Nothing Or result Is Nothing Then Exit Function
-
-    oldId = LedgerOptionalText(entry, "QueryNumber")
-    If oldId = vbNullString And entry.Exists("DeviceNumber") Then
-        oldId = CStr(entry("DeviceNumber"))
-    End If
-
-    If result.Exists("QueryNumber") Then
-        newId = CStr(result("QueryNumber"))
-    End If
-    If newId = vbNullString And result.Exists("DeviceNumber") Then
-        newId = CStr(result("DeviceNumber"))
-    End If
-
+    oldId = DeviceIdentityKeyFromObject(entry)
+    newId = DeviceIdentityKeyFromObject(result)
     If oldId = vbNullString Or newId = vbNullString Then Exit Function
 
-    IsSameDeviceIdentity = (StrComp(Trim$(oldId), Trim$(newId), vbTextCompare) = 0)
+    IsSameDeviceIdentity = (StrComp(oldId, newId, vbTextCompare) = 0)
 End Function
 
 ' 台账登记（已验证设备依据登记）：共享记录单的同一单元格无论是因为新日期写回（WS_WRITTEN），
@@ -627,17 +758,19 @@ Private Sub RegisterVerifiedDeviceLedger( _
 
     If isNewOrReplaced Then
         isReplacedWithOldDate = False
-        If deviceInfo.Exists("DeviceReplacedWithOldWrittenDate") Then
-            isReplacedWithOldDate = CBool(deviceInfo("DeviceReplacedWithOldWrittenDate"))
-        ElseIf entry.Exists("WrittenDate") Then
+        If entry.Exists("WrittenDate") Then
             isReplacedWithOldDate = (DateDiff("d", CDate(deviceInfo("ExpiryDate")), CDate(entry("WrittenDate"))) = 0)
         End If
 
-        If isReplacedWithOldDate And entry.Exists("OriginalDate") Then
-            ' 单元格系更换设备且残留旧写回日期：沿用此单元格最初的原日期，
-            ' 避免将旧设备自动写回的未来日期误当做新设备的原始日期
+        If isReplacedWithOldDate Then
+            ' 单元格系更换设备且残留旧写回日期：沿用此单元格最初的原日期作追溯，
+            ' 但清空原有效期归属绑定，避免将旧设备的原有效期套用到新设备上
+            If entry.Exists("OriginalDateDeviceKey") Then
+                entry.Remove "OriginalDateDeviceKey"
+            End If
         Else
             entry("OriginalDate") = deviceInfo("ExpiryDate")
+            entry("OriginalDateDeviceKey") = DeviceIdentityKeyFromObject(result)
         End If
         Set entry("Intervals") = New Collection
         If entry.Exists("ManagementNumber") Then entry.Remove "ManagementNumber"
@@ -770,12 +903,12 @@ Private Sub AppendSharedWrittenCellVerdicts( _
                             (StrComp(CStr(entry("ReportNumber")), reportNumber, _
                                 vbTextCompare) = 0) And _
                             (DateDiff("d", CDate(entry("ReportTestEnd")), reportTestEnd) = 0)
-                        ' 多个日期时同一报告也要复判：登记时只记了最晚日期
-                        If Not sameReport Or testEndDates.Count > 1 Then
+                        ' 多个日期时同一报告也要复判：登记时只记了最晚日期；
+                        ' 只有原有效期明确归属当前设备且覆盖最晚试验结束日时才可直接放行
+                        If (Not sameReport Or testEndDates.Count > 1) And _
+                           Not IsOriginalDateCoveringCurrentDevice(entry, reportTestEnd) Then
                             Set sharedVerdict = BuildSharedCellVerdict(entry, testEndDates)
-                            If CBool(sharedVerdict("Blocking")) Or _
-                               (Not sameReport And _
-                                CDate(entry("OriginalDate")) < reportTestEnd) Then
+                            If CBool(sharedVerdict("Blocking")) Or Not sameReport Then
                                 issues.Add BuildRefreshIssue(sharedVerdict)
                             End If
                         End If
@@ -909,23 +1042,27 @@ Private Function BuildSharedCellVerdict( _
     ' 覆盖该试验结束日的那一段校准区间；都不覆盖时给出最有说明力的一段作阻断依据。
     ' 全部有效时展示最晚日期所依据的区间，否则展示第一个不满足日期的区间。
     For Each testEnd In testEndDates
-        If Not SelectIntervalForTestEnd(entry, CDate(testEnd), dateInterval) Then
-            ' 只在区间表为空时才可能取不到：按顶层字段兜底，结论与旧版一致
-            If dateInterval Is Nothing Then Set dateInterval = LedgerTopLevelInterval(entry)
-        End If
-        If DateDiff("d", CDate(testEnd), latestTestEnd) = 0 Then Set interval = dateInterval
-        If Not EvaluateValidityAtSingleTestDate( _
-            CBool(dateInterval("CalibrationDateAvailable")), _
-            dateInterval("CalibrationDate"), CDate(dateInterval("SystemExpiryDate")), _
-            CDate(testEnd), failStatus, failDetail) Then
+        ' Original coverage remains valid only when bound to the current device.
+        If Not IsOriginalDateCoveringCurrentDevice(entry, CDate(testEnd)) Then
+            If Not SelectIntervalForTestEnd(entry, CDate(testEnd), dateInterval) Then
+                ' Older ledgers without interval entries retain their top-level fallback.
+                If dateInterval Is Nothing Then Set dateInterval = LedgerTopLevelInterval(entry)
+            End If
+            If DateDiff("d", CDate(testEnd), latestTestEnd) = 0 Then Set interval = dateInterval
+            If Not EvaluateValidityAtSingleTestDate( _
+                CBool(dateInterval("CalibrationDateAvailable")), _
+                dateInterval("CalibrationDate"), CDate(dateInterval("SystemExpiryDate")), _
+                CDate(testEnd), failStatus, failDetail) Then
 
-            allDatesValid = False
-            Set interval = dateInterval
-            If testEndDates.Count > 1 Then _
-                failDetail = failDetail & FailingTestEndSuffix(CDate(testEnd))
-            Exit For
+                allDatesValid = False
+                Set interval = dateInterval
+                If testEndDates.Count > 1 Then _
+                    failDetail = failDetail & FailingTestEndSuffix(CDate(testEnd))
+                Exit For
+            End If
         End If
     Next testEnd
+    If interval Is Nothing Then Set interval = LedgerTopLevelInterval(entry)
 
     Set result = CreateObject("Scripting.Dictionary")
     result.CompareMode = vbTextCompare
@@ -1383,6 +1520,7 @@ Private Function TryBuildLedgerEntry( _
     ByRef entry As Object) As Boolean
 
     Dim fields As Variant
+    Dim versionText As String
     Dim ws As Worksheet
     Dim valueCell As Range
     Dim headerCell As Range
@@ -1405,7 +1543,9 @@ Private Function TryBuildLedgerEntry( _
 
     fields = Split(payload, WRITEBACK_LEDGER_SEPARATOR)
     If UBound(fields) - LBound(fields) + 1 < WRITEBACK_LEDGER_FIELD_COUNT Then Exit Function
-    If StrComp(LedgerField(fields, 0), WRITEBACK_LEDGER_VERSION, vbBinaryCompare) <> 0 Then
+    versionText = LedgerField(fields, 0)
+    If StrComp(versionText, WRITEBACK_LEDGER_VERSION, vbBinaryCompare) <> 0 And _
+       StrComp(versionText, WRITEBACK_LEDGER_VERSION_COMPAT_V3, vbBinaryCompare) <> 0 Then
         Exit Function
     End If
 
@@ -1448,6 +1588,10 @@ Private Function TryBuildLedgerEntry( _
         entry("QueryTime") = Empty
     End If
     entry("AdapterSource") = UnescapeLedgerText(LedgerField(fields, 14))
+    If LedgerField(fields, WRITEBACK_LEDGER_ORIGINAL_OWNER_FIELD) <> vbNullString Then
+        entry("OriginalDateDeviceKey") = UnescapeLedgerText( _
+            LedgerField(fields, WRITEBACK_LEDGER_ORIGINAL_OWNER_FIELD))
+    End If
 
     ' 历次校准区间；没有该字段的早期记录按顶层字段补出当前这一段，结论与旧版一致
     Set entry("Intervals") = DecodeWritebackIntervals( _
@@ -1660,10 +1804,10 @@ End Sub
 
 ' 台账载荷：版本 + 判定依据 + 更新记录展示字段，字段间用竖线分隔。
 ' 日期一律存序列号，文本字段先转义，分隔符、方括号、引号和换行都不会原样出现。
-' 末尾第 16 个字段是历次校准区间表，见 EncodeWritebackIntervals。
+' 末尾第 16 个字段是历次校准区间表（见 EncodeWritebackIntervals），第 17 个可选字段是原有效期归属设备键。
 Private Function EncodeWritebackEntry(ByVal entry As Object) As String
 
-    Dim fields(0 To 15) As String
+    Dim fields(0 To 16) As String
 
     If entry Is Nothing Then Exit Function
 
@@ -1687,6 +1831,8 @@ Private Function EncodeWritebackEntry(ByVal entry As Object) As String
     fields(13) = LedgerSerialText(entry("QueryTime"))
     fields(14) = EscapeLedgerText(CStr(entry("AdapterSource")))
     fields(WRITEBACK_LEDGER_INTERVAL_FIELD) = EncodeWritebackIntervals(entry)
+    fields(WRITEBACK_LEDGER_ORIGINAL_OWNER_FIELD) = EscapeLedgerText( _
+        LedgerOptionalText(entry, "OriginalDateDeviceKey"))
 
     EncodeWritebackEntry = Join(fields, WRITEBACK_LEDGER_SEPARATOR)
 End Function
@@ -2050,8 +2196,8 @@ End Function
 
 ' 解析区段内的设备编号列、设备名称列和有效期表头，按区段缓存，避免逐行全列扫描
 ' 返回 Dictionary：
-'   NumberHeaders / NameHeaders 元素为 Array(表头行, 表头列, 优先级)
-'   ExpiryHeaders 元素为 Array(表头行, 起始列, 结束列)，用于切分并排设备表
+'   NumberHeaders / NameHeaders 元素为 Array(表头首行, 表头列, 优先级, 表头末行)
+'   ExpiryHeaders 元素为 Array(表头首行, 起始列, 结束列, 表头末行)，用于切分并排设备表
 Private Function ResolveSectionHeaders( _
     ByVal ws As Worksheet, _
     ByVal sectionStartRow As Long, _
@@ -2108,13 +2254,15 @@ Private Function ResolveSectionHeaders( _
                         If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
                             currentCell) Then
                             numberHeaders.Add Array( _
-                                currentCell.Row, currentCell.Column, rank)
+                                currentCell.Row, currentCell.Column, rank, _
+                                MergedCellLastRow(currentCell))
                         End If
                     ElseIf modEquipmentTableScan.IsEquipmentNameHeaderRawText(headerText) Then
                         If Not modEquipmentTableScan.MergedAreaHasHiddenRowsOrColumns( _
                             currentCell) Then
                             nameHeaders.Add Array( _
-                                currentCell.Row, currentCell.Column, 1)
+                                currentCell.Row, currentCell.Column, 1, _
+                                MergedCellLastRow(currentCell))
                         End If
                     ElseIf modEquipmentTableScan.IsCalibrationValidityHeaderCell( _
                         ws, currentCell, sectionStartRow, sectionEndRow) Then
@@ -2123,7 +2271,8 @@ Private Function ResolveSectionHeaders( _
                             expiryHeaders.Add Array( _
                                 currentCell.Row, _
                                 modEquipmentTableScan.MergedFirstColumn(currentCell), _
-                                modEquipmentTableScan.MergedLastColumn(currentCell))
+                                modEquipmentTableScan.MergedLastColumn(currentCell), _
+                                MergedCellLastRow(currentCell))
                         End If
                     End If
                 End If
@@ -2161,6 +2310,9 @@ Private Function FindHeaderColumnForRow( _
     Dim bestCol As Long
     Dim leftBound As Long
     Dim rightBound As Long
+    Dim anchorFirstRow As Long
+    Dim anchorLastRow As Long
+    Dim entryLastRow As Long
 
     If headers Is Nothing Then Exit Function
     If Not headers.Exists(headerListKey) Then Exit Function
@@ -2169,21 +2321,28 @@ Private Function FindHeaderColumnForRow( _
 
     ResolveAnchorTableColumnBounds headers, anchorHeaderRow, anchorHeaderColumn, _
         leftBound, rightBound
+    ResolveAnchorHeaderRowSpan headers, anchorHeaderRow, anchorHeaderColumn, _
+        anchorFirstRow, anchorLastRow
 
     For i = 1 To headerList.Count
         entry = headerList(i)
-        If entry(0) < deviceRow And entry(1) >= leftBound And _
-           (rightBound = 0 Or entry(1) <= rightBound) Then
+        entryLastRow = CLng(entry(3))
+        If entry(0) < deviceRow And entryLastRow < deviceRow And _
+           entry(1) >= leftBound And (rightBound = 0 Or entry(1) <= rightBound) Then
 
             band = 1
-            If anchorHeaderColumn > 0 And entry(0) = anchorHeaderRow Then band = 0
+            If anchorHeaderColumn > 0 And _
+               HeaderRowSpansOverlap(CLng(entry(0)), entryLastRow, _
+                   anchorFirstRow, anchorLastRow) Then
+                band = 0
+            End If
 
             If bestCol = 0 Or band < bestBand Or _
                (band = bestBand And entry(2) < bestRank) Or _
-               (band = bestBand And entry(2) = bestRank And entry(0) > bestRow) Then
+               (band = bestBand And entry(2) = bestRank And entryLastRow > bestRow) Then
                 bestBand = band
                 bestRank = entry(2)
-                bestRow = entry(0)
+                bestRow = entryLastRow
                 bestCol = entry(1)
             End If
         End If
@@ -2191,6 +2350,55 @@ Private Function FindHeaderColumnForRow( _
 
     FindHeaderColumnForRow = bestCol
 End Function
+
+Private Function MergedCellLastRow(ByVal targetCell As Range) As Long
+    If targetCell Is Nothing Then Exit Function
+    If targetCell.MergeCells Then
+        MergedCellLastRow = targetCell.MergeArea.Row + targetCell.MergeArea.Rows.Count - 1
+    Else
+        MergedCellLastRow = targetCell.Row
+    End If
+End Function
+
+Private Function HeaderRowSpansOverlap( _
+    ByVal startA As Long, _
+    ByVal endA As Long, _
+    ByVal startB As Long, _
+    ByVal endB As Long) As Boolean
+
+    HeaderRowSpansOverlap = (startA <= endB And endA >= startB)
+End Function
+
+Private Sub ResolveAnchorHeaderRowSpan( _
+    ByVal headers As Object, _
+    ByVal anchorHeaderRow As Long, _
+    ByVal anchorHeaderColumn As Long, _
+    ByRef anchorFirstRow As Long, _
+    ByRef anchorLastRow As Long)
+
+    Dim expiryHeaders As Collection
+    Dim entry As Variant
+    Dim i As Long
+
+    anchorFirstRow = anchorHeaderRow
+    anchorLastRow = anchorHeaderRow
+    If headers Is Nothing Then Exit Sub
+    If anchorHeaderColumn <= 0 Then Exit Sub
+    If Not headers.Exists("ExpiryHeaders") Then Exit Sub
+
+    Set expiryHeaders = headers("ExpiryHeaders")
+    If expiryHeaders Is Nothing Then Exit Sub
+
+    For i = 1 To expiryHeaders.Count
+        entry = expiryHeaders(i)
+        If anchorHeaderRow >= CLng(entry(0)) And anchorHeaderRow <= CLng(entry(3)) And _
+           anchorHeaderColumn >= CLng(entry(1)) And anchorHeaderColumn <= CLng(entry(2)) Then
+            anchorFirstRow = CLng(entry(0))
+            anchorLastRow = CLng(entry(3))
+            Exit For
+        End If
+    Next i
+End Sub
 
 ' 计算锚点有效期表头所属设备表的列边界，返回 [leftBound, rightBound]；
 ' rightBound = 0 表示右侧不设边界。
@@ -2212,6 +2420,10 @@ Private Sub ResolveAnchorTableColumnBounds( _
     Dim i As Long
     Dim anchorFirst As Long
     Dim anchorLast As Long
+    Dim anchorFirstRow As Long
+    Dim anchorLastRow As Long
+    Dim bandFirstRow As Long
+    Dim bandLastRow As Long
     Dim tableStart As Long
 
     leftBound = 1
@@ -2223,31 +2435,48 @@ Private Sub ResolveAnchorTableColumnBounds( _
     Set expiryHeaders = headers("ExpiryHeaders")
     If expiryHeaders Is Nothing Then Exit Sub
 
-    ' 锚点自身的合并区域：并排表共用表头行时，合并列区间才是本表有效期列的范围
+    ' 锚点自身的合并区域：并排表共用表头行时，合并行列区间才是本表有效期列的范围
     anchorFirst = anchorHeaderColumn
     anchorLast = anchorHeaderColumn
+    anchorFirstRow = anchorHeaderRow
+    anchorLastRow = anchorHeaderRow
     For i = 1 To expiryHeaders.Count
         entry = expiryHeaders(i)
-        If entry(0) = anchorHeaderRow And _
-           anchorHeaderColumn >= entry(1) And anchorHeaderColumn <= entry(2) Then
-            anchorFirst = entry(1)
-            anchorLast = entry(2)
+        If anchorHeaderRow >= CLng(entry(0)) And anchorHeaderRow <= CLng(entry(3)) And _
+           anchorHeaderColumn >= CLng(entry(1)) And anchorHeaderColumn <= CLng(entry(2)) Then
+            anchorFirst = CLng(entry(1))
+            anchorLast = CLng(entry(2))
+            anchorFirstRow = CLng(entry(0))
+            anchorLastRow = CLng(entry(3))
             Exit For
         End If
     Next i
 
     For i = 1 To expiryHeaders.Count
         entry = expiryHeaders(i)
-        If entry(0) = anchorHeaderRow Then
+        If HeaderRowSpansOverlap(CLng(entry(0)), CLng(entry(3)), _
+            anchorFirstRow, anchorLastRow) Then
+
+            If CLng(entry(0)) < anchorFirstRow Then
+                bandFirstRow = CLng(entry(0))
+            Else
+                bandFirstRow = anchorFirstRow
+            End If
+            If CLng(entry(3)) > anchorLastRow Then
+                bandLastRow = CLng(entry(3))
+            Else
+                bandLastRow = anchorLastRow
+            End If
+
             If entry(2) < anchorFirst Then
                 ' 左侧另有一张表：本表从两者之间的第一列身份列开始
                 tableStart = FirstIdentityHeaderColumnBetween( _
-                    headers, anchorHeaderRow, entry(2), anchorFirst)
+                    headers, bandFirstRow, bandLastRow, CLng(entry(2)), anchorFirst)
                 If tableStart > leftBound Then leftBound = tableStart
             ElseIf entry(1) > anchorLast Then
                 ' 右侧另有一张表：那张表从两者之间的第一列身份列开始，本表到其前一列为止
                 tableStart = FirstIdentityHeaderColumnBetween( _
-                    headers, anchorHeaderRow, anchorLast, entry(1))
+                    headers, bandFirstRow, bandLastRow, anchorLast, CLng(entry(1)))
                 If tableStart > 0 Then
                     If rightBound = 0 Or tableStart - 1 < rightBound Then
                         rightBound = tableStart - 1
@@ -2258,20 +2487,21 @@ Private Sub ResolveAnchorTableColumnBounds( _
     Next i
 End Sub
 
-' 取同一表头行上、(lowColumn, highColumn) 开区间内最靠左的身份列
-' （设备编号或设备名称）表头列；没有则返回 0
+' 取同一表头行带 [headerFirstRow, headerLastRow] 上、(lowColumn, highColumn) 开区间内
+' 最靠左的身份列（设备编号或设备名称）表头列；没有则返回 0
 Private Function FirstIdentityHeaderColumnBetween( _
     ByVal headers As Object, _
-    ByVal headerRow As Long, _
+    ByVal headerFirstRow As Long, _
+    ByVal headerLastRow As Long, _
     ByVal lowColumn As Long, _
     ByVal highColumn As Long) As Long
 
     Dim result As Long
 
     result = LeftmostHeaderColumnBetween( _
-        headers, "NumberHeaders", headerRow, lowColumn, highColumn, 0)
+        headers, "NumberHeaders", headerFirstRow, headerLastRow, lowColumn, highColumn, 0)
     result = LeftmostHeaderColumnBetween( _
-        headers, "NameHeaders", headerRow, lowColumn, highColumn, result)
+        headers, "NameHeaders", headerFirstRow, headerLastRow, lowColumn, highColumn, result)
 
     FirstIdentityHeaderColumnBetween = result
 End Function
@@ -2279,7 +2509,8 @@ End Function
 Private Function LeftmostHeaderColumnBetween( _
     ByVal headers As Object, _
     ByVal headerListKey As String, _
-    ByVal headerRow As Long, _
+    ByVal headerFirstRow As Long, _
+    ByVal headerLastRow As Long, _
     ByVal lowColumn As Long, _
     ByVal highColumn As Long, _
     ByVal currentBest As Long) As Long
@@ -2296,7 +2527,9 @@ Private Function LeftmostHeaderColumnBetween( _
 
     For i = 1 To headerList.Count
         entry = headerList(i)
-        If entry(0) = headerRow And entry(1) > lowColumn And entry(1) < highColumn Then
+        If HeaderRowSpansOverlap(CLng(entry(0)), CLng(entry(3)), _
+            headerFirstRow, headerLastRow) And _
+           entry(1) > lowColumn And entry(1) < highColumn Then
             If LeftmostHeaderColumnBetween = 0 Or _
                entry(1) < LeftmostHeaderColumnBetween Then
                 LeftmostHeaderColumnBetween = entry(1)
@@ -2318,6 +2551,9 @@ Private Function ReadDeviceNumber( _
 
     Dim headers As Object
     Dim numberCol As Long
+    Dim leftBound As Long
+    Dim rightBound As Long
+    Dim targetCell As Range
 
     Set headers = ResolveSectionHeaders(ws, sectionStartRow, sectionEndRow)
     If headers Is Nothing Then Exit Function
@@ -2326,8 +2562,20 @@ Private Function ReadDeviceNumber( _
         headers, "NumberHeaders", deviceRow, anchorHeaderRow, anchorHeaderColumn)
     If numberCol = 0 Then Exit Function
 
+    ResolveAnchorTableColumnBounds headers, anchorHeaderRow, anchorHeaderColumn, _
+        leftBound, rightBound
+    Set targetCell = ws.Cells(deviceRow, numberCol)
+    If targetCell.MergeCells Then
+        If targetCell.MergeArea.Column < leftBound Then Exit Function
+        If rightBound > 0 And _
+           (targetCell.MergeArea.Column + targetCell.MergeArea.Columns.Count - 1) > rightBound Then
+            Exit Function
+        End If
+        Set targetCell = targetCell.MergeArea.Cells(1, 1)
+    End If
+
     ReadDeviceNumber = NormalizeDeviceNumberText( _
-        ReadDeviceNumberCellText(ws.Cells(deviceRow, numberCol)))
+        ReadDeviceNumberCellText(targetCell))
 End Function
 
 ' 出厂编号只做首尾去空白，不剥离部件后缀、不截取前缀、不转数字：
@@ -2480,6 +2728,7 @@ Private Function ReadDeviceNumberCellText(ByVal cell As Range) As String
     Dim shownText As String
 
     If cell Is Nothing Then Exit Function
+    If cell.MergeCells Then Set cell = cell.MergeArea.Cells(1, 1)
     If IsError(cell.Value2) Then Exit Function
     Select Case VarType(cell.Value2)
         Case vbDouble, vbSingle, vbLong, vbInteger, vbCurrency, vbDecimal
@@ -2639,18 +2888,21 @@ Private Function CollectExpiredDevicesInSection( _
     ByRef scanWindowTruncated As Boolean, _
     ByRef scanTimedOut As Boolean, _
     ByRef scanWindowDiagnostic As String, _
-    Optional ByVal recordFormCategory As String = vbNullString) As Collection
+    Optional ByVal recordFormCategory As String = vbNullString, _
+    Optional ByRef outScanResult As Object) As Collection
 
     Dim results As New Collection
     Dim scanResult As Object
     Dim scanEvent As Object
 
     Set CollectExpiredDevicesInSection = results
+    Set outScanResult = Nothing
 
     ' 返回 Nothing 表示区段不可扫描（工作表不可见或无可用打印范围），静默跳过。
     Set scanResult = modEquipmentTableScan.ScanRecordSectionValidityCandidates( _
         ws, sectionStartRow, sectionEndRow)
     If scanResult Is Nothing Then Exit Function
+    Set outScanResult = scanResult
 
     For Each scanEvent In scanResult("Events")
         Select Case CStr(scanEvent("Event"))
@@ -3332,7 +3584,8 @@ Private Function ApplyDeviceRefreshResult( _
             ' 计量系统没有返回校准日期的，无法确认，同样不替换。三种情况都保留原值并阻断。
             If Not EvaluateValidityAtTestDate( _
                 CBool(result("CalibrationDateAvailable")), result("CalibrationDate"), _
-                newExpiryDate, testEndDates, gateStatus, gateDetail) Then
+                newExpiryDate, testEndDates, gateStatus, gateDetail, _
+                BuildPriorBasisEntry(ws, valueCell, expiryDate, result)) Then
                 result("WriteStatus") = gateStatus
                 result("StatusDetail") = gateDetail
                 result("Blocking") = True

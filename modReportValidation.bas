@@ -13,10 +13,16 @@ Public Function ValidateReportPackage( _
     Optional ByVal selectedReportNumber As String = vbNullString) As Object
 
     Dim result As Object
-    Dim reportSheet As Worksheet
     Dim recordSheet As Worksheet
-    Dim configuredReportName As String
-    Dim resolvedReportNumber As String
+    Dim activeReports As Collection
+    Dim reportEntry As Variant
+    Dim entrySheetName As String
+    Dim entryConfiguredName As String
+    Dim entryReportNumber As String
+    Dim sectionMatchState As Object
+    Dim dummyStart As Long
+    Dim dummyEnd As Long
+    Dim isSingleScope As Boolean
 
     If workbook Is Nothing Then
         Err.Raise vbObjectError + 3401, "ValidateReportPackage", _
@@ -26,28 +32,35 @@ Public Function ValidateReportPackage( _
 
     Set result = CreateValidationResult(scope)
     Set recordSheet = FindRecordWorksheet(workbook)
+    Set sectionMatchState = CreateObject("Scripting.Dictionary")
+    sectionMatchState.CompareMode = vbTextCompare
+    Set activeReports = modEmissionReportCore.CollectConfiguredActiveReports(workbook)
+    isSingleScope = (StrComp(Trim$(scope), "SINGLE", vbTextCompare) = 0)
 
-    If StrComp(Trim$(scope), "SINGLE", vbTextCompare) = 0 Then
-        If modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
-            workbook, selectedReportSheetName, configuredReportName, _
-            resolvedReportNumber) Then
+    For Each reportEntry In activeReports
+        entrySheetName = CStr(reportEntry("SheetName"))
+        entryConfiguredName = CStr(reportEntry("ConfiguredName"))
+        entryReportNumber = CStr(reportEntry("ReportNumber"))
 
-            AppendIssues result, ValidateRecordReportConsistency( _
-                workbook, selectedReportSheetName, resolvedReportNumber, recordSheet, _
-                configuredReportName)
-        End If
-    Else
-        For Each reportSheet In workbook.Worksheets
-            configuredReportName = vbNullString
-            If modEmissionReportCore.TryGetConfiguredReportNameForWorksheet( _
-                workbook, reportSheet.Name, configuredReportName, _
-                resolvedReportNumber) Then
+        If isSingleScope Then
+            If StrComp(entrySheetName, selectedReportSheetName, vbTextCompare) = 0 Then
                 AppendIssues result, ValidateRecordReportConsistency( _
-                    workbook, reportSheet.Name, resolvedReportNumber, recordSheet, _
-                    configuredReportName)
+                    workbook, entrySheetName, entryReportNumber, recordSheet, _
+                    entryConfiguredName, sectionMatchState)
+                Exit For
+            ElseIf Not recordSheet Is Nothing Then
+                If modEmissionReportCore.IsReportNumberEligibleForPdf(entryReportNumber) Then
+                    Call modEmissionReportCore.TryGetRecordSectionBoundsForReport( _
+                        recordSheet, entryConfiguredName, entrySheetName, _
+                        dummyStart, dummyEnd, sectionMatchState)
+                End If
             End If
-        Next reportSheet
-    End If
+        Else
+            AppendIssues result, ValidateRecordReportConsistency( _
+                workbook, entrySheetName, entryReportNumber, recordSheet, _
+                entryConfiguredName, sectionMatchState)
+        End If
+    Next reportEntry
 
     Set ValidateReportPackage = result
 End Function
@@ -57,7 +70,9 @@ Public Function ValidateRecordReportConsistency( _
     ByVal reportSheetName As String, _
     ByVal reportNumber As String, _
     Optional ByVal recordSheet As Worksheet, _
-    Optional ByVal configuredReportName As String = vbNullString) As Collection
+    Optional ByVal configuredReportName As String = vbNullString, _
+    Optional ByVal sectionMatchState As Object = Nothing, _
+    Optional ByVal skipSlotLayoutCheck As Boolean = False) As Collection
 
     Dim issues As New Collection
     Dim reportSheet As Worksheet
@@ -98,7 +113,59 @@ Public Function ValidateRecordReportConsistency( _
         Exit Function
     End If
 
+    lookupName = Trim$(configuredReportName)
+    If lookupName = vbNullString Then lookupName = reportSheetName
+
     If recordSheet Is Nothing Then Set effectiveRecordSheet = FindRecordWorksheet(workbook) Else Set effectiveRecordSheet = recordSheet
+
+    ' CONTEXT.md: multi-vehicle slot reports maintain record forms manually and
+    ' must skip VIN consistency validation instead of comparing slot 1# against the record form.
+    If Not skipSlotLayoutCheck Then
+        Dim slotStateBySheet As Long
+        Dim slotStateByLookup As Long
+        Dim partialActual As String
+        Dim partialSummary As String
+        Dim lookupPartialActual As String
+        Dim lookupPartialSummary As String
+
+        slotStateBySheet = modEmissionReportCore.InspectMultiVehicleSlotLayoutState( _
+            reportSheet, reportSheetName, partialActual, partialSummary)
+        If StrComp(reportSheetName, lookupName, vbBinaryCompare) = 0 Then
+            slotStateByLookup = slotStateBySheet
+            lookupPartialActual = partialActual
+            lookupPartialSummary = partialSummary
+        Else
+            slotStateByLookup = modEmissionReportCore.InspectMultiVehicleSlotLayoutState( _
+                reportSheet, lookupName, lookupPartialActual, lookupPartialSummary)
+        End If
+
+        If slotStateBySheet = 2 Or slotStateByLookup = 2 Then
+            If Not effectiveRecordSheet Is Nothing And Not sectionMatchState Is Nothing Then
+                Call modEmissionReportCore.TryGetRecordSectionBoundsForReport( _
+                    effectiveRecordSheet, lookupName, reportSheetName, _
+                    recordSectionStartRow, recordSectionEndRow, sectionMatchState)
+            End If
+            Set ValidateRecordReportConsistency = issues
+            Exit Function
+        ElseIf slotStateBySheet = 1 Or slotStateByLookup = 1 Then
+            If Not effectiveRecordSheet Is Nothing And Not sectionMatchState Is Nothing Then
+                Call modEmissionReportCore.TryGetRecordSectionBoundsForReport( _
+                    effectiveRecordSheet, lookupName, reportSheetName, _
+                    recordSectionStartRow, recordSectionEndRow, sectionMatchState)
+            End If
+            If partialActual = vbNullString Then
+                partialActual = lookupPartialActual
+                partialSummary = lookupPartialSummary
+            End If
+            issues.Add CreateIssue("MULTI_VEHICLE_SLOT_LAYOUT_PARTIAL", SEVERITY_BLOCKING, _
+                reportNumber, reportSheetName, partialActual, _
+                modEmissionReportCore.DecodeUnicodeText( _
+                    "591A,8F66,62A5,544A,5168,90E8,8F66,8F86,5B57,6BB5,5747,987B,5177,5907,6837,8F66,5E8F,53F7,6807,7B7E,3002"), _
+                partialSummary)
+            Set ValidateRecordReportConsistency = issues
+            Exit Function
+        End If
+    End If
 
     If effectiveRecordSheet Is Nothing Then
         issues.Add CreateIssue("RECORD_SHEET_NOT_FOUND", SEVERITY_BLOCKING, _
@@ -109,12 +176,9 @@ Public Function ValidateRecordReportConsistency( _
         Exit Function
     End If
 
-    lookupName = Trim$(configuredReportName)
-    If lookupName = vbNullString Then lookupName = reportSheetName
-
     If Not modEmissionReportCore.TryGetRecordSectionBoundsForReport( _
         effectiveRecordSheet, lookupName, reportSheetName, _
-        recordSectionStartRow, recordSectionEndRow) Then
+        recordSectionStartRow, recordSectionEndRow, sectionMatchState) Then
 
         issues.Add CreateIssue("RECORD_SECTION_NOT_FOUND", SEVERITY_BLOCKING, _
             reportNumber, effectiveRecordSheet.Name, lookupName, _
@@ -272,15 +336,26 @@ Private Function FindFieldValue( _
     Optional ByVal sectionEndRow As Long = 0) As String
 
     Dim labels As Variant
-    Dim labelItem As Variant
+    Dim labelMap As Object
+    Dim labelBuckets() As Collection
+    Dim labelIdx As Long
+    Dim labelCount As Long
     Dim searchRange As Range
-    Dim foundCell As Range
-    Dim nextCell As Range
-    Dim candidate As Range
-    Dim firstAddress As String
     Dim sectionRows As Range
+    Dim rawValues As Variant
+    Dim baseRow As Long
+    Dim baseCol As Long
+    Dim rowCount As Long
+    Dim colCount As Long
+    Dim r As Long
+    Dim c As Long
+    Dim cellVal As Variant
+    Dim hitCoord As Variant
+    Dim foundCell As Range
+    Dim candidate As Range
 
     Set searchRange = worksheet.UsedRange
+    If searchRange Is Nothing Then Exit Function
     If sectionStartRow > 0 Then
         If sectionEndRow < sectionStartRow Then Exit Function
 
@@ -291,40 +366,64 @@ Private Function FindFieldValue( _
         On Error GoTo 0
         If searchRange Is Nothing Then Exit Function
     End If
-    labels = FieldLabels(fieldName)
-    For Each labelItem In labels
-        Set foundCell = Nothing
-        On Error Resume Next
-        Set foundCell = searchRange.Find(What:=CStr(labelItem), _
-            After:=searchRange.Cells(searchRange.Cells.Count), _
-            LookIn:=xlValues, LookAt:=xlWhole, SearchOrder:=xlByRows, _
-            SearchDirection:=xlNext, MatchCase:=False)
-        On Error GoTo 0
 
-        If Not foundCell Is Nothing Then
-            firstAddress = foundCell.Address
-            Do
-                If IsVisibleRecordCell(foundCell) Then
-                    Set candidate = FirstUsableSameRowValueCell( _
-                        foundCell)
-                    If Not candidate Is Nothing Then
-                        If Not IsError(candidate.Value2) Then
-                            FindFieldValue = Trim$(CStr(candidate.Value2))
-                            locationText = worksheet.Name & "!" & candidate.Address(False, False)
-                            Exit Function
-                        End If
+    labels = FieldLabels(fieldName)
+    If IsEmpty(labels) Then Exit Function
+    labelCount = UBound(labels) - LBound(labels) + 1
+    If labelCount <= 0 Then Exit Function
+
+    Set labelMap = CreateObject("Scripting.Dictionary")
+    labelMap.CompareMode = vbTextCompare
+    ReDim labelBuckets(0 To labelCount - 1)
+    For labelIdx = 0 To labelCount - 1
+        Set labelBuckets(labelIdx) = New Collection
+        If Not labelMap.Exists(CStr(labels(LBound(labels) + labelIdx))) Then
+            labelMap.Add CStr(labels(LBound(labels) + labelIdx)), labelIdx
+        End If
+    Next labelIdx
+
+    baseRow = searchRange.Row
+    baseCol = searchRange.Column
+    rawValues = searchRange.Value2
+
+    If Not IsArray(rawValues) Then
+        If VarType(rawValues) = vbString Then
+            If labelMap.Exists(CStr(rawValues)) Then
+                labelBuckets(CLng(labelMap(CStr(rawValues)))).Add Array(baseRow, baseCol)
+            End If
+        End If
+    Else
+        rowCount = UBound(rawValues, 1)
+        colCount = UBound(rawValues, 2)
+        For r = 1 To rowCount
+            For c = 1 To colCount
+                cellVal = rawValues(r, c)
+                If VarType(cellVal) = vbString Then
+                    If labelMap.Exists(CStr(cellVal)) Then
+                        labelBuckets(CLng(labelMap(CStr(cellVal)))).Add _
+                            Array(baseRow + r - 1, baseCol + c - 1)
                     End If
                 End If
+            Next c
+        Next r
+    End If
 
-                Set nextCell = Nothing
-                On Error Resume Next
-                Set nextCell = searchRange.FindNext(After:=foundCell)
-                On Error GoTo 0
-                Set foundCell = nextCell
-                If foundCell Is Nothing Then Exit Do
-            Loop While StrComp(foundCell.Address, firstAddress, vbTextCompare) <> 0
-        End If
-    Next labelItem
+    For labelIdx = 0 To labelCount - 1
+        For Each hitCoord In labelBuckets(labelIdx)
+            Set foundCell = worksheet.Cells(CLng(hitCoord(0)), CLng(hitCoord(1)))
+            If IsVisibleRecordCell(foundCell) Then
+                Set candidate = FirstUsableSameRowValueCell( _
+                    foundCell, rawValues, baseRow, baseCol, rowCount, colCount)
+                If Not candidate Is Nothing Then
+                    If Not IsError(candidate.Value2) Then
+                        FindFieldValue = Trim$(CStr(candidate.Value2))
+                        locationText = worksheet.Name & "!" & candidate.Address(False, False)
+                        Exit Function
+                    End If
+                End If
+            End If
+        Next hitCoord
+    Next labelIdx
 End Function
 
 Private Function FieldLabels(ByVal fieldName As String) As Variant
@@ -342,12 +441,24 @@ Private Function FieldLabels(ByVal fieldName As String) As Variant
 End Function
 
 Private Function FirstUsableSameRowValueCell( _
-    ByVal labelCell As Range) As Range
+    ByVal labelCell As Range, _
+    Optional ByVal rawValues As Variant, _
+    Optional ByVal baseRow As Long = 0, _
+    Optional ByVal baseCol As Long = 0, _
+    Optional ByVal rowCount As Long = 0, _
+    Optional ByVal colCount As Long = 0) As Range
 
     Dim candidate As Range
     Dim firstValueColumn As Long
     Dim columnOffset As Long
+    Dim targetRow As Long
+    Dim targetCol As Long
+    Dim relRow As Long
+    Dim relCol As Long
+    Dim cellVal As Variant
+    Dim hasArray As Boolean
 
+    targetRow = labelCell.Row
     If labelCell.MergeCells Then
         firstValueColumn = labelCell.MergeArea.Column + _
             labelCell.MergeArea.Columns.Count
@@ -355,14 +466,34 @@ Private Function FirstUsableSameRowValueCell( _
         firstValueColumn = labelCell.Column + 1
     End If
 
+    hasArray = IsArray(rawValues) And rowCount > 0 And colCount > 0
+    relRow = targetRow - baseRow + 1
+
     For columnOffset = 0 To VIN_VALUE_SEARCH_COLUMNS - 1
-        Set candidate = labelCell.Worksheet.Cells( _
-            labelCell.Row, firstValueColumn + columnOffset)
-        If IsVisibleRecordCell(candidate) Then
-            If Not IsError(candidate.Value2) Then
-                If IsLikelyVin(CStr(candidate.Value2)) Then
-                    Set FirstUsableSameRowValueCell = candidate
-                    Exit Function
+        targetCol = firstValueColumn + columnOffset
+        relCol = targetCol - baseCol + 1
+
+        If hasArray And relRow >= 1 And relRow <= rowCount And _
+           relCol >= 1 And relCol <= colCount Then
+            cellVal = rawValues(relRow, relCol)
+            If Not IsEmpty(cellVal) And Not IsError(cellVal) Then
+                If IsLikelyVin(CStr(cellVal)) Then
+                    Set candidate = labelCell.Worksheet.Cells(targetRow, targetCol)
+                    If IsVisibleRecordCell(candidate) Then
+                        Set FirstUsableSameRowValueCell = candidate
+                        Exit Function
+                    End If
+                End If
+            End If
+        Else
+            Set candidate = labelCell.Worksheet.Cells(targetRow, targetCol)
+            cellVal = candidate.Value2
+            If Not IsEmpty(cellVal) And Not IsError(cellVal) Then
+                If IsLikelyVin(CStr(cellVal)) Then
+                    If IsVisibleRecordCell(candidate) Then
+                        Set FirstUsableSameRowValueCell = candidate
+                        Exit Function
+                    End If
                 End If
             End If
         End If
@@ -417,6 +548,7 @@ Private Function NormalizeVin(ByVal valueText As String) As String
     valueText = Replace(valueText, " ", vbNullString)
     valueText = Replace(valueText, "-", vbNullString)
     valueText = Replace(valueText, Chr$(160), vbNullString)
+    valueText = Replace(valueText, ChrW$(&H00A0), vbNullString)
     valueText = Replace(valueText, ChrW$(&H3000), vbNullString)
     valueText = Replace(valueText, ChrW$(&HFF0D), vbNullString)
     valueText = Replace(valueText, vbTab, vbNullString)

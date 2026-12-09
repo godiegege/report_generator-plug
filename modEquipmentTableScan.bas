@@ -58,9 +58,20 @@ Private Const EXPIRY_CACHE_DATE_INDEX As Long = 1
 Private mScanElapsedMs As Double
 Private mScanSegmentStart As Double
 Private mScanSegmentDepth As Long
-Private mScanRoundStarted As Boolean
 ' 受控夹具：强制判定扫描预算已耗尽（跨轮保留，由自测显式开关）
 Private mForcedScanBudgetExpired As Boolean
+
+Private Type ValiditySectionScanState
+    Sheet As Worksheet
+    SectionEndRow As Long
+    SectionLastCol As Long
+    PrintableRange As Range
+    Events As Collection
+    ReportedCandidates As Object
+    ParsedExpiryCache As Object
+    TruncationReported As Boolean
+    Complete As Boolean
+End Type
 
 ' 一轮校对开始时由 modDeviceExpiryRefresh.InitializeDeviceRefreshRound 调用一次，
 ' 与整轮查询预算同时起算、各自计时。强制耗尽夹具跨轮保留，不在这里清除。
@@ -68,7 +79,6 @@ Public Sub InitializeCalibrationScanRound()
     mScanElapsedMs = 0#
     mScanSegmentStart = 0#
     mScanSegmentDepth = 0
-    mScanRoundStarted = True
 End Sub
 
 ' 扫描预算按“轮”计，不按“趟”计：一轮校对会对每个区段各跑一遍设备刷新扫描和
@@ -113,11 +123,6 @@ Public Sub EndCalibrationScanSegment()
     mScanElapsedMs = mScanElapsedMs + ElapsedMsSince(mScanSegmentStart)
 End Sub
 
-' 当前是否处在扫描计时段内
-Public Function IsCalibrationScanSegmentOpen() As Boolean
-    IsCalibrationScanSegmentOpen = (mScanSegmentDepth > 0)
-End Function
-
 Private Function ElapsedMsSince(ByVal startTick As Double) As Double
     Dim elapsedSec As Double
 
@@ -136,11 +141,6 @@ Public Sub EndForcedScanBudgetExpiredFixture()
     mForcedScanBudgetExpired = False
 End Sub
 
-Public Sub EnsureScanRoundClock()
-    If mScanRoundStarted Then Exit Sub
-    mScanRoundStarted = True
-End Sub
-
 ' 两条扫描路径共用设备表边界：下一个同列有效期表头开始新表；其前只有带设备名的
 ' 有效期/疑似日期填写才延长本表。空白、普通测量值和隐藏行不表示设备遗漏。
 ' 表头行右侧不属于设备数据行，所以打印区更宽本身不构成扫描截断。
@@ -152,7 +152,8 @@ Public Sub ResolveCalibrationScanWindow( _
     ByVal ws As Worksheet, ByVal headerCell As Range, _
     ByVal sectionEndRow As Long, ByVal sectionLastCol As Long, _
     ByRef scanLastRow As Long, ByRef scanLastCol As Long, _
-    ByRef windowTruncated As Boolean, ByRef scanTimedOut As Boolean)
+    ByRef windowTruncated As Boolean, ByRef scanTimedOut As Boolean, _
+    Optional ByVal printableRange As Range = Nothing)
 
     Dim firstCol As Long, lastCol As Long, lastEquipmentRow As Long
     Dim r As Long, c As Long, cellKey As String
@@ -167,6 +168,8 @@ Public Sub ResolveCalibrationScanWindow( _
     scanLastRow = headerCell.Row
     windowTruncated = False
     Set seen = CreateObject("Scripting.Dictionary")
+    If printableRange Is Nothing Then Set printableRange = GetSectionPrintableRange(ws)
+    If printableRange Is Nothing Then Exit Sub
 
     BeginCalibrationScanSegment
     On Error GoTo WindowFailed
@@ -184,7 +187,8 @@ Public Sub ResolveCalibrationScanWindow( _
             If Not seen.Exists(cellKey) Then
                 seen.Add cellKey, True
                 If valueCell.Row > headerCell.Row And _
-                   Not MergedAreaHasHiddenRowsOrColumns(valueCell) Then
+                   Not AnchorHasHiddenRowsOrColumns(valueCell) And _
+                   Not Intersect(printableRange, valueCell) Is Nothing Then
                     ' 先保留设备日期，避免“有效期至”等数据文本被当成下一表头。
                     If IsCalibrationExpiryScanCandidate( _
                         ws, headerCell, valueCell) Then
@@ -260,6 +264,7 @@ Public Function NormalizeLayoutHeaderText(ByVal sourceText As String) As String
     result = Replace(result, " ", vbNullString)
     result = Replace(result, vbTab, vbNullString)
     result = Replace(result, Chr$(160), vbNullString)
+    result = Replace(result, ChrW$(&H00A0), vbNullString)
     result = Replace(result, ChrW$(&H3000), vbNullString)
     result = Replace(result, ChrW$(&HFF1A), ":")
     result = Replace(result, ChrW$(&HFF0C), ",")
@@ -955,17 +960,13 @@ Public Function ScanRecordSectionValidityCandidates( _
 
     Dim printableRange As Range
     Dim sectionRange As Range
-    Dim currentCell As Range
+    Dim sectionArea As Range
     Dim headerCell As Range
     Dim seenHeaders As Object
-    Dim scanEvents As Collection
-    Dim reportedCandidates As Object
-    Dim parsedExpiryCache As Object
     Dim result As Object
     Dim headerCount As Long
-    Dim scanComplete As Boolean
-    Dim sectionLastCol As Long
-    Dim truncationReported As Boolean
+    Dim areaLastCol As Long
+    Dim scanState As ValiditySectionScanState
 
     Set printableRange = GetSectionPrintableRange(ws)
     If printableRange Is Nothing Then Exit Function
@@ -975,55 +976,63 @@ Public Function ScanRecordSectionValidityCandidates( _
         printableRange, ws.Rows(CStr(startRow) & ":" & CStr(endRow)))
     On Error GoTo 0
     If sectionRange Is Nothing Then Exit Function
-    sectionLastCol = sectionRange.Column + sectionRange.Columns.Count - 1
+    For Each sectionArea In sectionRange.Areas
+        areaLastCol = sectionArea.Column + sectionArea.Columns.Count - 1
+        If areaLastCol > scanState.SectionLastCol Then scanState.SectionLastCol = areaLastCol
+    Next sectionArea
 
     BeginCalibrationScanSegment
     On Error GoTo ScanFailed
 
-    Set scanEvents = New Collection
+    Set scanState.Sheet = ws
+    scanState.SectionEndRow = endRow
+    Set scanState.PrintableRange = printableRange
+    Set scanState.Events = New Collection
     Set seenHeaders = CreateObject("Scripting.Dictionary")
     seenHeaders.CompareMode = vbTextCompare
-    Set reportedCandidates = CreateObject("Scripting.Dictionary")
-    reportedCandidates.CompareMode = vbTextCompare
-    Set parsedExpiryCache = CreateObject("Scripting.Dictionary")
-    parsedExpiryCache.CompareMode = vbTextCompare
+    Set scanState.ReportedCandidates = CreateObject("Scripting.Dictionary")
+    scanState.ReportedCandidates.CompareMode = vbTextCompare
+    Set scanState.ParsedExpiryCache = CreateObject("Scripting.Dictionary")
+    scanState.ParsedExpiryCache.CompareMode = vbTextCompare
+    scanState.Complete = True
 
     ' seenHeaders 已经按合并锚点去重：未合并单元格的 key 与自身地址相同，
     ' 合并区更是收敛到同一个锚点，再按单元格地址去重一次不会改变任何结果。
-    scanComplete = True
-    For Each currentCell In sectionRange.Cells
-        If IsCalibrationScanBudgetExpired() Then
-            scanComplete = False
-            Exit For
-        End If
+    If IsCalibrationScanBudgetExpired() Then
+        scanState.Complete = False
+    Else
+        Dim candidateHeaders As Collection
+        Dim candidateIndex As Long
+        Set candidateHeaders = CollectSectionValidityHeaderAnchors( _
+            ws, sectionRange, seenHeaders, scanState.Complete)
 
-        Set headerCell = currentCell
-        If currentCell.MergeCells Then _
-            Set headerCell = currentCell.MergeArea.Cells(1, 1)
-
-        If Not seenHeaders.Exists(headerCell.Address(False, False)) Then
-            seenHeaders.Add headerCell.Address(False, False), True
-
-            If Not AnchorHasHiddenRowsOrColumns(headerCell) Then
-                If IsCalibrationValidityHeaderCell( _
-                    ws, headerCell, startRow, endRow) Then
-
-                    headerCount = headerCount + 1
-                    WalkValiditySectionHeader ws, headerCell, endRow, sectionLastCol, _
-                        scanEvents, reportedCandidates, parsedExpiryCache, _
-                        truncationReported, scanComplete
-                    If Not scanComplete Then Exit For
+        If scanState.Complete And Not candidateHeaders Is Nothing Then
+            For candidateIndex = 1 To candidateHeaders.Count
+                If IsCalibrationScanBudgetExpired() Then
+                    scanState.Complete = False
+                    Exit For
                 End If
-            End If
+
+                Set headerCell = candidateHeaders(candidateIndex)
+                If Not AnchorHasHiddenRowsOrColumns(headerCell) Then
+                    If IsCalibrationValidityHeaderCell( _
+                        ws, headerCell, startRow, endRow) Then
+
+                        headerCount = headerCount + 1
+                        WalkValiditySectionHeader scanState, headerCell
+                        If Not scanState.Complete Then Exit For
+                    End If
+                End If
+            Next candidateIndex
         End If
-    Next currentCell
+    End If
 
     EndCalibrationScanSegment
 
     Set result = CreateObject("Scripting.Dictionary")
-    result.Add "Complete", scanComplete
+    result.Add "Complete", scanState.Complete
     result.Add "HeaderCount", headerCount
-    result.Add "Events", scanEvents
+    result.Add "Events", scanState.Events
     Set ScanRecordSectionValidityCandidates = result
     Exit Function
 
@@ -1032,20 +1041,223 @@ ScanFailed:
     Err.Raise Err.Number, Err.Source, Err.Description
 End Function
 
+' 批量读取 Value2 数组筛出可能命中有效期表头的锚点，并按 sectionRange.Areas 的逐格遍历顺序去重产出。
+' 任何合法有效期表头在 NormalizeValidityHeaderText 后必含"有效"或"到期"，空白与无关数值/文本
+' 直接在内存中排除，避免对数万个空白/普通单元格逐一发起 COM Range 调用。
+Private Function CollectSectionValidityHeaderAnchors( _
+    ByVal ws As Worksheet, _
+    ByVal sectionRange As Range, _
+    ByVal seenHeaders As Object, _
+    ByRef scanComplete As Boolean) As Collection
+
+    Dim results As New Collection
+    Dim oneArea As Range
+    Dim usedRng As Range
+    Dim maxRow As Long
+    Dim maxCol As Long
+    Dim usedEndRow As Long
+    Dim usedEndCol As Long
+    Dim readLastRow As Long
+    Dim readLastCol As Long
+    Dim rawValues As Variant
+    Dim r As Long
+    Dim c As Long
+    Dim cellVal As Variant
+    Dim normText As String
+    Dim tokenValid As String
+    Dim tokenDue As String
+    Dim charYou As String
+    Dim charDao As String
+    Dim rawText As String
+    Dim matchRows() As Long
+    Dim matchCols() As Long
+    Dim matchCount As Long
+    Dim matchCap As Long
+    Dim i As Long
+    Dim j As Long
+    Dim anchorCells() As Range
+    Dim anchorKeys() As String
+    Dim r1() As Long
+    Dim r2() As Long
+    Dim c1() As Long
+    Dim c2() As Long
+    Dim fullArea As Range
+    Dim ar1 As Long
+    Dim ar2 As Long
+    Dim ac1 As Long
+    Dim ac2 As Long
+    Dim hitRow As Long
+    Dim hitCol As Long
+    Dim hitIdx() As Long
+    Dim hitKeys() As Double
+    Dim hitCount As Long
+    Dim tmpIdx As Long
+    Dim tmpKey As Double
+
+    Set CollectSectionValidityHeaderAnchors = results
+    If ws Is Nothing Or sectionRange Is Nothing Then Exit Function
+
+    For Each oneArea In sectionRange.Areas
+        If oneArea.Row + oneArea.Rows.Count - 1 > maxRow Then
+            maxRow = oneArea.Row + oneArea.Rows.Count - 1
+        End If
+        If oneArea.Column + oneArea.Columns.Count - 1 > maxCol Then
+            maxCol = oneArea.Column + oneArea.Columns.Count - 1
+        End If
+    Next oneArea
+
+    Set usedRng = ws.UsedRange
+    If usedRng Is Nothing Then Exit Function
+    usedEndRow = usedRng.Row + usedRng.Rows.Count - 1
+    usedEndCol = usedRng.Column + usedRng.Columns.Count - 1
+
+    readLastRow = maxRow
+    If readLastRow > usedEndRow Then readLastRow = usedEndRow
+    readLastCol = maxCol
+    If readLastCol > usedEndCol Then readLastCol = usedEndCol
+    If readLastRow < 1 Or readLastCol < 1 Then Exit Function
+
+    tokenValid = U("6709,6548")
+    tokenDue = U("5230,671F")
+    charYou = U("6709")
+    charDao = U("5230")
+    rawValues = ws.Range(ws.Cells(1, 1), ws.Cells(readLastRow, readLastCol)).Value2
+
+    If readLastRow = 1 And readLastCol = 1 And Not IsArray(rawValues) Then
+        If VarType(rawValues) = vbString Then
+            rawText = CStr(rawValues)
+            If InStr(1, rawText, charYou, vbBinaryCompare) > 0 Or _
+               InStr(1, rawText, charDao, vbBinaryCompare) > 0 Then
+                normText = NormalizeValidityHeaderText(rawText)
+                If normText <> vbNullString Then
+                    If InStr(1, normText, tokenValid, vbTextCompare) > 0 Or _
+                       InStr(1, normText, tokenDue, vbTextCompare) > 0 Then
+                        matchCount = 1
+                        ReDim matchRows(1 To 1)
+                        ReDim matchCols(1 To 1)
+                        matchRows(1) = 1
+                        matchCols(1) = 1
+                    End If
+                End If
+            End If
+        End If
+    ElseIf IsArray(rawValues) Then
+        For r = 1 To readLastRow
+            If (r And 63) = 0 Then
+                If IsCalibrationScanBudgetExpired() Then
+                    scanComplete = False
+                    Exit Function
+                End If
+            End If
+            For c = 1 To readLastCol
+                cellVal = rawValues(r, c)
+                If VarType(cellVal) = vbString Then
+                    rawText = CStr(cellVal)
+                    If InStr(1, rawText, charYou, vbBinaryCompare) > 0 Or _
+                       InStr(1, rawText, charDao, vbBinaryCompare) > 0 Then
+                        normText = NormalizeValidityHeaderText(rawText)
+                        If normText <> vbNullString Then
+                            If InStr(1, normText, tokenValid, vbTextCompare) > 0 Or _
+                               InStr(1, normText, tokenDue, vbTextCompare) > 0 Then
+                                matchCount = matchCount + 1
+                                If matchCount > matchCap Then
+                                    matchCap = matchCap * 2 + 16
+                                    ReDim Preserve matchRows(1 To matchCap)
+                                    ReDim Preserve matchCols(1 To matchCap)
+                                End If
+                                matchRows(matchCount) = r
+                                matchCols(matchCount) = c
+                            End If
+                        End If
+                    End If
+                End If
+            Next c
+        Next r
+    End If
+
+    If matchCount = 0 Then Exit Function
+
+    ReDim anchorCells(1 To matchCount)
+    ReDim anchorKeys(1 To matchCount)
+    ReDim r1(1 To matchCount)
+    ReDim r2(1 To matchCount)
+    ReDim c1(1 To matchCount)
+    ReDim c2(1 To matchCount)
+
+    For i = 1 To matchCount
+        If IsCalibrationScanBudgetExpired() Then
+            scanComplete = False
+            Exit Function
+        End If
+        Set anchorCells(i) = ws.Cells(matchRows(i), matchCols(i))
+        If anchorCells(i).MergeCells Then
+            Set fullArea = anchorCells(i).MergeArea
+            Set anchorCells(i) = fullArea.Cells(1, 1)
+            r1(i) = fullArea.Row
+            r2(i) = fullArea.Row + fullArea.Rows.Count - 1
+            c1(i) = fullArea.Column
+            c2(i) = fullArea.Column + fullArea.Columns.Count - 1
+        Else
+            r1(i) = matchRows(i)
+            r2(i) = matchRows(i)
+            c1(i) = matchCols(i)
+            c2(i) = matchCols(i)
+        End If
+        anchorKeys(i) = anchorCells(i).Address(False, False)
+    Next i
+
+    ReDim hitIdx(1 To matchCount)
+    ReDim hitKeys(1 To matchCount)
+
+    For Each oneArea In sectionRange.Areas
+        If IsCalibrationScanBudgetExpired() Then
+            scanComplete = False
+            Exit Function
+        End If
+        ar1 = oneArea.Row
+        ar2 = oneArea.Row + oneArea.Rows.Count - 1
+        ac1 = oneArea.Column
+        ac2 = oneArea.Column + oneArea.Columns.Count - 1
+        hitCount = 0
+
+        For i = 1 To matchCount
+            If Not seenHeaders.Exists(anchorKeys(i)) Then
+                If r1(i) > ar1 Then hitRow = r1(i) Else hitRow = ar1
+                If c1(i) > ac1 Then hitCol = c1(i) Else hitCol = ac1
+                If hitRow <= r2(i) And hitRow <= ar2 And _
+                   hitCol <= c2(i) And hitCol <= ac2 Then
+                    hitCount = hitCount + 1
+                    hitIdx(hitCount) = i
+                    hitKeys(hitCount) = CDbl(hitRow) * 100000# + CDbl(hitCol)
+                End If
+            End If
+        Next i
+
+        For i = 1 To hitCount - 1
+            For j = i + 1 To hitCount
+                If hitKeys(j) < hitKeys(i) Then
+                    tmpKey = hitKeys(i): hitKeys(i) = hitKeys(j): hitKeys(j) = tmpKey
+                    tmpIdx = hitIdx(i): hitIdx(i) = hitIdx(j): hitIdx(j) = tmpIdx
+                End If
+            Next j
+        Next i
+
+        For i = 1 To hitCount
+            If Not seenHeaders.Exists(anchorKeys(hitIdx(i))) Then
+                seenHeaders.Add anchorKeys(hitIdx(i)), True
+                results.Add anchorCells(hitIdx(i))
+            End If
+        Next i
+    Next oneArea
+End Function
+
 ' 单个有效期表头的窗口内遍历（议题 04 迁自报告核心原有的逐表头遍历）：
 ' 表头本身与向右的填写行号不大于表头行，本就不参与校准判断，只保留逐格预算检查，使
 ' 扫描截断时机与现有实现一致；窗口截断诊断的产出点也保持在右扫之后、下扫之前。
 ' 窗口解析沿用共享实现 ResolveCalibrationScanWindow，语义不变。
 Private Sub WalkValiditySectionHeader( _
-    ByVal ws As Worksheet, _
-    ByVal expiryHeaderCell As Range, _
-    ByVal sectionEndRow As Long, _
-    ByVal sectionLastCol As Long, _
-    ByVal scanEvents As Collection, _
-    ByVal reportedCandidates As Object, _
-    ByVal parsedExpiryCache As Object, _
-    ByRef truncationReported As Boolean, _
-    ByRef scanComplete As Boolean)
+    ByRef state As ValiditySectionScanState, _
+    ByVal expiryHeaderCell As Range)
 
     Dim firstCol As Long
     Dim lastCol As Long
@@ -1065,14 +1277,16 @@ Private Sub WalkValiditySectionHeader( _
     End If
 
     If IsCalibrationScanBudgetExpired() Then
-        scanComplete = False
+        state.Complete = False
         Exit Sub
     End If
 
-    ResolveCalibrationScanWindow ws, expiryHeaderCell, sectionEndRow, sectionLastCol, _
-        scanLastRow, scanLastCol, headerWindowTruncated, windowTimedOut
+    ResolveCalibrationScanWindow state.Sheet, expiryHeaderCell, _
+        state.SectionEndRow, state.SectionLastCol, _
+        scanLastRow, scanLastCol, headerWindowTruncated, windowTimedOut, _
+        state.PrintableRange
     If windowTimedOut Then
-        scanComplete = False
+        state.Complete = False
         Exit Sub
     End If
 
@@ -1080,24 +1294,25 @@ Private Sub WalkValiditySectionHeader( _
     ' 只保留逐格预算检查，维持截断时机与现有实现一致。
     For c = lastCol + 1 To scanLastCol
         If IsCalibrationScanBudgetExpired() Then
-            scanComplete = False
+            state.Complete = False
             Exit Sub
         End If
     Next c
 
-    If headerWindowTruncated And Not truncationReported Then
-        scanEvents.Add BuildValidityTruncationEvent(expiryHeaderCell, scanLastRow)
-        truncationReported = True
+    If headerWindowTruncated And Not state.TruncationReported Then
+        EndCalibrationScanSegment
+        state.Events.Add BuildValidityTruncationEvent(expiryHeaderCell, scanLastRow)
+        state.TruncationReported = True
+        BeginCalibrationScanSegment
     End If
 
     For r = expiryHeaderCell.Row + 1 To scanLastRow
         For c = firstCol To lastCol
             If IsCalibrationScanBudgetExpired() Then
-                scanComplete = False
+                state.Complete = False
                 Exit Sub
             End If
-            AppendValiditySectionCandidate ws, expiryHeaderCell, ws.Cells(r, c), _
-                scanEvents, reportedCandidates, parsedExpiryCache
+            AppendValiditySectionCandidate state, expiryHeaderCell, state.Sheet.Cells(r, c)
         Next c
     Next r
 End Sub
@@ -1106,12 +1321,9 @@ End Sub
 ' 过滤后交给共享的单元格判定，每个锚点至多产出一条候选（跨表头去重）。
 ' 已得出最终判定的锚点直接跳过，与原实现“已识别日期的格跨表头不再重评”一致。
 Private Sub AppendValiditySectionCandidate( _
-    ByVal ws As Worksheet, _
+    ByRef state As ValiditySectionScanState, _
     ByVal expiryHeaderCell As Range, _
-    ByVal candidateCell As Range, _
-    ByVal scanEvents As Collection, _
-    ByVal reportedCandidates As Object, _
-    ByVal parsedExpiryCache As Object)
+    ByVal candidateCell As Range)
 
     Dim valueCell As Range
     Dim anchorKey As String
@@ -1123,12 +1335,13 @@ Private Sub AppendValiditySectionCandidate( _
         Set valueCell = candidateCell.MergeArea.Cells(1, 1)
 
     anchorKey = valueCell.Address(False, False)
-    If reportedCandidates.Exists(anchorKey) Then
-        If CLng(reportedCandidates(anchorKey)) <> EXPIRY_REJECT_NO_EQUIPMENT_NAME Then _
+    If state.ReportedCandidates.Exists(anchorKey) Then
+        If CLng(state.ReportedCandidates(anchorKey)) <> EXPIRY_REJECT_NO_EQUIPMENT_NAME Then _
             Exit Sub
     End If
 
     If AnchorHasHiddenRowsOrColumns(valueCell) Then Exit Sub
+    If Intersect(state.PrintableRange, valueCell) Is Nothing Then Exit Sub
     If IsError(valueCell.Value) Then Exit Sub
     If valueCell.Row <= expiryHeaderCell.Row Then Exit Sub
 
@@ -1136,9 +1349,11 @@ Private Sub AppendValiditySectionCandidate( _
     ' 是否登记、如何提示由消费方按口径决定（无日期语义与无设备名称两类不参与校准
     ' 判断，登记侧应维持静默）。
     TryGetCalibrationExpiryDateForValidationCached _
-        ws, expiryHeaderCell, valueCell, expiryDate, rejectReason, parsedExpiryCache
-    PutValidityCandidate scanEvents, reportedCandidates, anchorKey, _
-        valueCell, expiryHeaderCell, rejectReason, expiryDate
+        state.Sheet, expiryHeaderCell, valueCell, expiryDate, rejectReason, _
+        state.ParsedExpiryCache
+    EndCalibrationScanSegment
+    PutValidityCandidate state, anchorKey, valueCell, expiryHeaderCell, rejectReason, expiryDate
+    BeginCalibrationScanSegment
 End Sub
 
 ' 每个锚点至多一条候选，位于它首次得出最终判定的遍历位置。设备名判定依赖所属表头，
@@ -1147,25 +1362,24 @@ End Sub
 ' 产出，否则同一锚点不再产出。登记侧由此与原实现逐条一致：已识别日期的格跨表头只计
 ' 一次，疑似填写按格登记且登记顺序不变，无设备名称的行维持静默。
 Private Sub PutValidityCandidate( _
-    ByVal scanEvents As Collection, _
-    ByVal reportedCandidates As Object, _
+    ByRef state As ValiditySectionScanState, _
     ByVal anchorKey As String, _
     ByVal valueCell As Range, _
     ByVal expiryHeaderCell As Range, _
     ByVal rejectReason As Long, _
     ByVal expiryDate As Date)
 
-    If reportedCandidates.Exists(anchorKey) Then
-        If CLng(reportedCandidates(anchorKey)) <> EXPIRY_REJECT_NO_EQUIPMENT_NAME Then _
+    If state.ReportedCandidates.Exists(anchorKey) Then
+        If CLng(state.ReportedCandidates(anchorKey)) <> EXPIRY_REJECT_NO_EQUIPMENT_NAME Then _
             Exit Sub
         If rejectReason = EXPIRY_REJECT_NO_EQUIPMENT_NAME Then Exit Sub
-        scanEvents.Remove anchorKey
-        reportedCandidates(anchorKey) = rejectReason
+        state.Events.Remove anchorKey
+        state.ReportedCandidates(anchorKey) = rejectReason
     Else
-        reportedCandidates.Add anchorKey, rejectReason
+        state.ReportedCandidates.Add anchorKey, rejectReason
     End If
 
-    scanEvents.Add BuildValidityCandidateEvent( _
+    state.Events.Add BuildValidityCandidateEvent( _
         valueCell, expiryHeaderCell, rejectReason, expiryDate), anchorKey
 End Sub
 

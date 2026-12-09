@@ -3,6 +3,22 @@ Option Explicit
 Option Private Module
 
 Private Const MSO_AUTOMATION_SECURITY_FORCE_DISABLE As Long = 3
+Private mForcedRestoreFailure As Boolean
+Private mForcedRestoreSkipCount As Long
+
+Public Sub BeginForcedRestoreFailureFixture(Optional ByVal skipCount As Long = 0)
+    mForcedRestoreFailure = True
+    If skipCount > 0 Then
+        mForcedRestoreSkipCount = skipCount
+    Else
+        mForcedRestoreSkipCount = 0
+    End If
+End Sub
+
+Public Sub EndForcedRestoreFailureFixture()
+    mForcedRestoreFailure = False
+    mForcedRestoreSkipCount = 0
+End Sub
 
 Public Function CaptureExcelState() As Object
 
@@ -47,12 +63,47 @@ Public Sub RestoreExcelState(ByVal state As Object)
     AppendRestoreFailure failureText, "StatusBar"
     On Error GoTo 0
 
+    If mForcedRestoreFailure Then
+        If mForcedRestoreSkipCount > 0 Then
+            mForcedRestoreSkipCount = mForcedRestoreSkipCount - 1
+        Else
+            If failureText <> vbNullString Then failureText = failureText & ", "
+            failureText = failureText & "ForcedRestoreFixture"
+        End If
+    End If
+
     If failureText <> vbNullString Then
         Err.Raise vbObjectError + 3311, "RestoreExcelState", _
             modEmissionReportCore.DecodeUnicodeText( _
                 "0045,0078,0063,0065,006C,0020,72B6,6001,6062,590D,5931,8D25,FF1A") & failureText
     End If
 End Sub
+
+Public Function TryRestoreExcelStateOnce( _
+    ByRef state As Object, _
+    ByRef restoreFailureText As String) As Boolean
+
+    Dim pendingState As Object
+
+    restoreFailureText = vbNullString
+    If state Is Nothing Then
+        TryRestoreExcelStateOnce = True
+        Exit Function
+    End If
+
+    Set pendingState = state
+    Set state = Nothing
+
+    On Error Resume Next
+    RestoreExcelState pendingState
+    If Err.Number <> 0 Then
+        restoreFailureText = Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+
+    TryRestoreExcelStateOnce = (restoreFailureText = vbNullString)
+End Function
 
 Public Function OpenWorkbookSafely( _
     ByVal filePath As String, _

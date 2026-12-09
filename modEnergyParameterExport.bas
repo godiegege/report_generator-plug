@@ -434,8 +434,7 @@ Public Function ExportEnergyParameterDocument( _
 
                         If Not valueCell2 Is Nothing Then
                             If Not tableTouched Then
-                                originalColumnWidths = CaptureTableColumnWidths( _
-                                    tbl, IIf(tableIndexed, tableIsRectangular, True))
+                                originalColumnWidths = CaptureTableColumnWidths(tbl)
                                 LockWordTableLayout tbl
                                 If tableIndexed And tableIsRectangular Then
                                     tableUniformColor = GetUniformRangeFontColor(tbl.Range)
@@ -1423,6 +1422,7 @@ Private Function IndexWordTableFast( _
     Dim inCol1 As Boolean
     Dim prevRow As Long
     Dim rowsMonotonic As Boolean
+    Dim verifiedRectangular As Boolean
 
     maxRow = 0
     hasBulkTexts = False
@@ -1432,6 +1432,7 @@ Private Function IndexWordTableFast( _
     outFieldsHiddenOk = False
     outTableIsRectangular = False
     outUseLazyCells = False
+    verifiedRectangular = False
     Set col1Cells = CreateObject("Scripting.Dictionary")
     Set col2Cells = CreateObject("Scripting.Dictionary")
     Set col3Cells = CreateObject("Scripting.Dictionary")
@@ -1462,6 +1463,7 @@ Private Function IndexWordTableFast( _
             End If
         Next cIdx
 
+        verifiedRectangular = True
         outTableIsRectangular = True
         totalCells = actualCellsCount
         ReDim rowCounts(1 To maxRow)
@@ -1507,6 +1509,7 @@ Private Function IndexWordTableFast( _
     End If
 
 RectangularFallback:
+    On Error GoTo -1
     Err.Clear
     On Error GoTo IndexFailed
     maxRow = 0
@@ -1518,7 +1521,7 @@ RectangularFallback:
     hiddenFieldCount = 0
     hasNonFormTextFields = False
     hasBulkTexts = False
-    outTableIsRectangular = False
+    outTableIsRectangular = verifiedRectangular
     outUseLazyCells = False
     col1Cells.RemoveAll
     col2Cells.RemoveAll
@@ -4563,18 +4566,10 @@ ContentControlWriteFailed:
     End If
 End Sub
 
-Private Function CaptureTableColumnWidths( _
-    ByVal wordTable As Object, _
-    Optional ByVal tableIsRectangular As Boolean = True) As Variant
-
+Private Function CaptureTableColumnWidths(ByVal wordTable As Object) As Variant
     Dim widths() As Single
     Dim i As Long
     Dim columnCount As Long
-
-    If Not tableIsRectangular Then
-        CaptureTableColumnWidths = Empty
-        Exit Function
-    End If
 
     On Error Resume Next
     Err.Clear

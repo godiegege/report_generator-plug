@@ -69,6 +69,13 @@ Public Function RunLinkSourceDisplayProbe( _
     Dim key As String
     Dim errorText As String
     Dim validationLog As String
+    Dim importLog As String
+    Dim issueLog As String
+    Dim replacedCount As Long
+    Dim skippedCount As Long
+    Dim attemptedCount As Long
+    Dim fileUrlNewSource As String
+    Dim customFrontLabel As String
     Dim links As Variant
     Dim changeDetail As String
 
@@ -160,6 +167,9 @@ Public Function RunLinkSourceDisplayProbe( _
     End If
 
     RebaseLinkMappingRowToCurrentSource ws, 5, newSource
+    If CStr(ws.Cells(5, "D").Value2) <> LinkSourceFileName(oldSource) Then
+        FailProbe "front label changed on rebase"
+    End If
     WriteCustomLinkCheckSheet ThisWorkbook, vbNullString, vbNullString
     If Len(CStr(ThisWorkbook.Worksheets(CHECK_SHEET).Cells(6, "D").Value2)) > 0 Then
         FailProbe "completed keep filename"
@@ -168,7 +178,103 @@ Public Function RunLinkSourceDisplayProbe( _
         FailProbe "completed keep path"
     End If
 
+    ' Re-running link replacement on an unchanged completed link must skip directly
+    ' and keep the front-most column label (D) unchanged.
+    importLog = vbNullString
+    issueLog = vbNullString
+    ApplyConfiguredLinkMappings ThisWorkbook, importLog, issueLog, _
+        replacedCount, skippedCount, attemptedCount
+    If replacedCount <> 0 Or attemptedCount <> 0 Or skippedCount <> 1 Then
+        FailProbe "completed keep row not skipped"
+    End If
+    If CStr(ws.Cells(5, "J").Value2) <> U("94FE,63A5,672A,6539,53D8,FF0C,5DF2,8DF3,8FC7") Then
+        FailProbe "skipped status on keep row"
+    End If
+    If CStr(ws.Cells(5, "D").Value2) <> LinkSourceFileName(oldSource) Then
+        FailProbe "front label changed on skip"
+    End If
+
     ws.Cells(5, "E").Value2 = U("66FF,6362")
+    importLog = vbNullString
+    issueLog = vbNullString
+    ApplyConfiguredLinkMappings ThisWorkbook, importLog, issueLog, _
+        replacedCount, skippedCount, attemptedCount
+    If replacedCount <> 0 Or attemptedCount <> 0 Or skippedCount <> 1 Then
+        FailProbe "same-source replace row not skipped"
+    End If
+    If CStr(ws.Cells(5, "E").Value2) <> U("4FDD,7559") Then
+        FailProbe "same-source replace action not normalized"
+    End If
+    If CStr(ws.Cells(5, "J").Value2) <> U("94FE,63A5,672A,6539,53D8,FF0C,5DF2,8DF3,8FC7") Then
+        FailProbe "skipped status on replace row"
+    End If
+    If CStr(ws.Cells(5, "D").Value2) <> LinkSourceFileName(oldSource) Then
+        FailProbe "front label changed on same-source replace"
+    End If
+
+    ws.Cells(5, "C").Value2 = oldSource
+    ws.Cells(5, "E").Value2 = U("66FF,6362")
+    ws.Cells(5, "F").Value2 = newSource
+    importLog = vbNullString
+    issueLog = vbNullString
+    ApplyConfiguredLinkMappings ThisWorkbook, importLog, issueLog, _
+        replacedCount, skippedCount, attemptedCount
+    If replacedCount <> 0 Or attemptedCount <> 0 Or skippedCount <> 1 Then
+        FailProbe "already-replaced unrebased row not skipped"
+    End If
+    If StrComp(CStr(ws.Cells(5, "C").Value2), newSource, vbTextCompare) <> 0 Then
+        FailProbe "unrebased row current source not synced"
+    End If
+    If CStr(ws.Cells(5, "D").Value2) <> LinkSourceFileName(oldSource) Then
+        FailProbe "front label changed on unrebased sync"
+    End If
+
+    If Not TryChangeWorkbookLink( _
+        ThisWorkbook, newSource, newSource, xlLinkTypeExcelLinks, changeDetail) Then
+        FailProbe "unchanged TryChangeWorkbookLink failed"
+    End If
+    If changeDetail <> U("94FE,63A5,672A,6539,53D8,FF0C,5DF2,8DF3,8FC7") Then
+        FailProbe "unchanged TryChangeWorkbookLink detail"
+    End If
+
+    ' file:/// URL and local path must match consistently across link lookup helpers.
+    fileUrlNewSource = "file:///" & Replace(Replace(newSource, "\", "/"), " ", "%20")
+    If Not IsCompletedLinkMappingSource(newSource, fileUrlNewSource) Then
+        FailProbe "file URL IsCompletedLinkMappingSource mismatch"
+    End If
+    If StrComp(ExactCurrentLinkSource(ThisWorkbook, fileUrlNewSource, xlLinkTypeExcelLinks), _
+               newSource, vbTextCompare) <> 0 Then
+        FailProbe "file URL ExactCurrentLinkSource mismatch"
+    End If
+    If StrComp(ResolveCurrentLinkSource(ThisWorkbook, fileUrlNewSource, xlLinkTypeExcelLinks), _
+               newSource, vbTextCompare) <> 0 Then
+        FailProbe "file URL ResolveCurrentLinkSource mismatch"
+    End If
+
+    If HasPendingOrInvalidLinkMappings(ThisWorkbook) Then
+        FailProbe "completed keep-only sheet should not require pre-replacement save"
+    End If
+
+    importLog = vbNullString
+    If Not ReplaceLinkByAnchor(ThisWorkbook, "ReportFixture", "A1", newSource, importLog) Then
+        FailProbe "unchanged ReplaceLinkByAnchor returned False"
+    End If
+    If InStr(1, importLog, U("5DF2,8DF3,8FC7,FF08,94FE,63A5,672A,6539,53D8,FF09,FF1A"), _
+             vbBinaryCompare) = 0 Then
+        FailProbe "unchanged ReplaceLinkByAnchor skip log missing"
+    End If
+
+    customFrontLabel = "CustomFrontLinkLabel"
+    ws.Cells(5, "D").Value2 = customFrontLabel
+    RebaseLinkMappingRowToCurrentSource ws, 5, newSource
+    If CStr(ws.Cells(5, "D").Value2) <> customFrontLabel Then
+        FailProbe "custom front label changed on rebase"
+    End If
+
+    ws.Cells(5, "E").Value2 = U("66FF,6362")
+    If Not HasPendingOrInvalidLinkMappings(ThisWorkbook) Then
+        FailProbe "pending replace row must require pre-replacement save"
+    End If
     SaveExternalLinkMappings
     If CStr(ws.Cells(5, "E").Value2) <> U("4FDD,7559") Then FailProbe "manual action"
     If CStr(ws.Cells(5, "F").Value2) <> newSource Then FailProbe "manual source"
@@ -188,6 +294,9 @@ Public Function RunLinkSourceDisplayProbe( _
     ws.Cells(5, "E").Value2 = U("66FF,6362")
     RefreshAllExternalLinks
     Set ws = ThisWorkbook.Worksheets(LinkMapSheetName())
+    If CStr(ws.Cells(5, "D").Value2) <> customFrontLabel Then
+        FailProbe "custom front label changed on rescan"
+    End If
     If CStr(ws.Cells(5, "E").Value2) <> U("4FDD,7559") Then FailProbe "rescan action"
     If CStr(ws.Cells(5, "F").Value2) <> newSource Then FailProbe "rescan source"
     If Not ValidateAllLinkMappings(ThisWorkbook, validationLog) Then
